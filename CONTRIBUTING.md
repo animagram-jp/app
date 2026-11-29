@@ -19,7 +19,7 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 - データは[u8]として定義し、比較は幅を固定したbit rangeをuN(Nは8の倍数に限らない)のscalarとして解釈して行う。タプル・配列・derive(Ord)の辞書順(先頭が最上位)で比較しない。
 - 整数演算のオーバーフローは、全profileで`overflow-checks = true`としてpanicで検出する。素の算術演算子は、オーバーフローしないことを不変条件として表す。
 - オーバーフローしうる演算は、剰余算が仕様のものは`wrapping_*`、外部入力に依存し失敗を返すものは`checked_*`、境界値で止めるものは`saturating_*`から選択する。
-- プロジェクト内で定義する全ての語彙は、英語(または対応する言語)の語義語源に適うかを適切さの基準とし、これをCSなど、より狭い文脈の含意より優先する。プロジェクトを構成する語彙集合は、プロジェクトのどの段階でも常に最適な構成への構造的修正を検討・実行し続ける。
+- プロジェクト内で定義する全ての語彙は、英語(または対応する言語)の語義語源に適うかを適切さの基準とし、これをCSなど、より狭い文脈の含意より優先する。プロジェクトを構成する語彙集合は、プロジェクトのどの段階でも常に最適な構成への構造的修正を検討・実行し続ける。[Schema.md](./reference/Schema.md)を参照。
 - hrefの値は、相対パスは"./"または"../"、絶対パスは"/"で必ず始める。原則、相対パスに統一する。
 - HTMLは各アプリごとにindex.html 1ファイル完結とする。
 - FOUC防止のためHTMLのbodyにhidden属性を付与しておくのが望ましい。
@@ -28,10 +28,6 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 - divは原則使用せず、セマンティックタグを使用する。
 - HTMLの記述順と、レンダリング時のデフォルトの配置・挙動の方向は一致しなければならない。
 - 将来的な集合内の列操作向けSoAレイアウトに必要な並びとストライド設計は、bit.rsの外で行う。
-
-## Import・export境界としてのJSON
-
-Export時は、[JSON-LD 1.1](https://www.w3.org/TR/json-ld11/))の`@context`を使って各フィールドの定義をURIを指定する。特にメタデータは、[DCMI Metadata Terms](https://www.dublincore.org/specifications/dublin-core/dcmi-terms/)の該当があれば、これに従う。e.g., created, modified, ...
 
 # Links
 
