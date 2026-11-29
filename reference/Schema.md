@@ -13,10 +13,16 @@ translations: none
 
 | Field | Reference | IRI |
 |-|-|-|
-| created | Dublin Core Metadata Initiative Terms[^1] | http://purl.org/dc/terms/created |
+| audience | Dublin Core Metadata Initiative Terms[^1] | http://purl.org/dc/terms/audience |
+| conformsTo | | http://purl.org/dc/terms/conformsTo |
+| created | | http://purl.org/dc/terms/created |
 | creator | | http://purl.org/dc/terms/creator |
-| identifier | | http://purl.org/dc/terms/identifier | 
+| extent | | http://purl.org/dc/terms/extent |
+| identifier | | http://purl.org/dc/terms/identifier |
+| license | | http://purl.org/dc/terms/license |
 | modified | | http://purl.org/dc/terms/modified |
+| publisher | | http://purl.org/dc/terms/publisher |
+| source | | http://purl.org/dc/terms/source |
 | title | | http://purl.org/dc/terms/title |
 
 | Value | Reference | IRI |
@@ -26,6 +32,7 @@ translations: none
 | integer >0 | | http://www.w3.org/2001/XMLSchema#positiveInteger |
 | float (decimal) | | http://www.w3.org/2001/XMLSchema#decimal |
 | float (binary64) | | http://www.w3.org/2001/XMLSchema#double |
+| hex string (even length) | | http://www.w3.org/2001/XMLSchema#hexBinary |
 | `name <email@address.com>` | RFC 5322 | https://www.rfc-editor.org/rfc/rfc5322#section-3.4 |
 
 # JSON-LD export
@@ -37,8 +44,8 @@ translations: none
         "xsd": "http://www.w3.org/2001/XMLSchema#",
         "created": {
             "@id": "dcterms:created",
-            "@type": "docterms:W3CDTF"
-        }
+            "@type": "dcterms:W3CDTF"
+        },
         "creator": { 
             "@id": "dcterms:creator", 
             "@type": "https://www.rfc-editor.org/rfc/rfc5322#section-3.4" 
@@ -48,13 +55,13 @@ translations: none
             "@type": "xsd:hexBinary"
         },
         "modified": {
-            "@id": "docterms:modified",
-            "@type": "docterms:W3CDTF"
+            "@id": "dcterms:modified",
+            "@type": "dcterms:W3CDTF"
         }
     },
     "created": "2026-11-29",
     "creator": "Andyou <andyou@animagram.jp>",
-    "identifier": "2161826296292531075989349983556059638",
+    "identifier": "632ef743c7bdc94b1bb0265a5d9c760d",
     "modified": "2026-11-29"
 }
 ```
