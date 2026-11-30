@@ -414,7 +414,7 @@ mod ring_tests {
     };
 
     use super::*;
-    use crate::Rng;
+    use crate::{Rng, host::init_js};
 
     const TEST_RING: Ring = Ring { start: 0, data_size: 256, frame_max: 100 };
 
@@ -438,42 +438,37 @@ mod ring_tests {
         (0..length).map(|index| (seed as usize * 31 + index) as u8).collect()
     }
 
-    fn js_number(name: &str) -> usize {
-        let init_js = include_str!("../distribution/init.js");
-        let head = format!("const {name} = ");
-        let start = init_js.find(&head).unwrap_or_else(|| panic!("{name} not found")) + head.len();
-        let end = start + init_js[start..].find(';').unwrap();
-        init_js[start..end].parse().unwrap()
-    }
-
     fn js_ring_number(ring: &str, field: &str) -> usize {
-        let init_js = include_str!("../distribution/init.js");
-        let head = format!("const {ring} = {{");
-        let body_start =
-            init_js.find(&head).unwrap_or_else(|| panic!("{ring} not found")) + head.len();
-        let body = &init_js[body_start..body_start + init_js[body_start..].find("};").unwrap()];
-        let key = format!("{field}: ");
-        let start =
-            body.find(&key).unwrap_or_else(|| panic!("{ring}.{field} not found")) + key.len();
-        let end = start + body[start..].find(',').unwrap();
-        body[start..end].parse().unwrap()
+        let (_, value) = init_js::object(ring)
+            .into_iter()
+            .find(|(key, _)| *key == field)
+            .unwrap_or_else(|| panic!("{ring}.{field} not found"));
+        value.parse().unwrap()
     }
 
     #[test]
     fn layout_constants_match_init_js() {
-        assert_eq!(js_number("COUNTER_WRITE_OFFSET"), COUNTER_WRITE_OFFSET);
-        assert_eq!(js_number("COUNTER_READ_OFFSET"), COUNTER_READ_OFFSET);
-        assert_eq!(js_number("DATA_OFFSET"), DATA_OFFSET);
-        assert_eq!(js_number("LENGTH_PREFIX"), LENGTH_PREFIX);
-        assert_eq!(js_number("ALIGNMENT"), size_of::<u32>());
+        assert!(
+            init_js::INIT_JS
+                .contains(&format!("const COUNTER_WRITE_OFFSET = {};", COUNTER_WRITE_OFFSET))
+        );
+        assert!(
+            init_js::INIT_JS
+                .contains(&format!("const COUNTER_READ_OFFSET = {};", COUNTER_READ_OFFSET))
+        );
+        assert!(init_js::INIT_JS.contains(&format!("const DATA_OFFSET = {};", DATA_OFFSET)));
+        assert!(init_js::INIT_JS.contains(&format!("const LENGTH_PREFIX = {};", LENGTH_PREFIX)));
+        assert!(init_js::INIT_JS.contains(&format!("const ALIGNMENT = {};", size_of::<u32>())));
         assert_eq!(js_ring_number("EVENT_RING", "start"), EVENT_RING.start);
         assert_eq!(js_ring_number("EVENT_RING", "data_size"), EVENT_RING.data_size);
         assert_eq!(js_ring_number("EVENT_RING", "frame_max"), EVENT_RING.frame_max);
         assert_eq!(js_ring_number("COMMAND_RING", "data_size"), COMMAND_RING.data_size);
         assert_eq!(js_ring_number("COMMAND_RING", "frame_max"), COMMAND_RING.frame_max);
-        let init_js = include_str!("../distribution/init.js");
-        assert!(init_js.contains(&format!("const PADDING_MARK = {:#X};", PADDING_MARK)));
-        assert!(init_js.contains("start: EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size,"));
+        assert!(init_js::INIT_JS.contains(&format!("const PADDING_MARK = {:#X};", PADDING_MARK)));
+        assert!(
+            init_js::object("COMMAND_RING")
+                .contains(&("start", "EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size"))
+        );
         assert_eq!(COMMAND_RING.start, EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size);
     }
 
@@ -550,7 +545,7 @@ mod worker_tests {
     };
 
     use super::*;
-    use crate::host::identifier;
+    use crate::host::init_js;
 
     const RESTARTS: u32 = 4;
     const TIMEOUT_IN_MS: i32 = 20_000;
@@ -662,7 +657,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         initialize();
         // SAFETY: same as `process_event`; no worker is running yet.
         if unsafe { (*slot).is_some() } {
-            write_event(&[identifier::event("PAGE_HIDE")]);
+            write_event(&[init_js::event("PAGE_HIDE")]);
             process_event();
         }
         // SAFETY: same as above.
@@ -671,7 +666,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         for restart in 0..RESTARTS {
             let worker = spawn();
             assert_ne!(receive(&worker, "ready", restart).await, 0.0, "restart {restart}");
-            write_event(&[identifier::event("PAGE_HIDE")]);
+            write_event(&[init_js::event("PAGE_HIDE")]);
             assert_eq!(receive(&worker, "done", restart).await, 0.0, "restart {restart}");
             // SAFETY: same as `process_event`; the worker has ended.
             assert!(unsafe { (*slot).is_none() }, "restart {restart}");

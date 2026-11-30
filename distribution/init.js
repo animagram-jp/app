@@ -62,13 +62,10 @@ const RELOAD_WINDOW_IN_MS = 60000;
 const RELOAD_LIMIT = 3;
 
 /**
- *  MUST sync with -Clink-arg=--max-memory=134217728, 128MiB = 2048 pages
+ * 128MiB = 2048 pages
  */
 const MEMORY_MAXIMUM_PAGES = 2048;
 
-/**
- *  MUST sync with host.rs::PointerButton
- */
 const BUTTONS = [
     "main",
     "auxiliary",
@@ -93,7 +90,7 @@ const ROOTS = ["header", "main", "dialog", "form", "toast"]
     .map(id => document.getElementById(id));
 
 /**
- *  DOM event type. index == host.rs:EventType::decode_u8
+ * DOM event type.
  */
 const EVENT_TYPES = [
     null,
@@ -120,7 +117,7 @@ const EVENT_TYPES = [
 ];
 
 /**
- *  Key name. index == host.rs:KeyName::decode_u8
+ * Key name.
  */
 const KEY_NAMES = [
     null,
@@ -229,7 +226,7 @@ const KEY_NAMES = [
 ];
 
 /**
- *  Tag name. index == host.rs:dom::Tag::encode_u8
+ * Tag name.
  */
 const TAGS = [
     "",
@@ -284,7 +281,7 @@ const TAGS = [
 ];
 
 /**
- *  HTML attribute name. index == host.rs:Attribute
+ * HTML attribute name.
  */
 const ATTRIBUTES = [
     null,
@@ -304,7 +301,7 @@ const ATTRIBUTES = [
 ];
 
 /**
- *  CSS class name. index == host.rs:ClassName
+ * CSS class name.
  */
 const CLASS_NAMES = [
     null,
@@ -356,7 +353,7 @@ const STYLE_UNITS = [
 ];
 
 /**
- *  js_fn key. index == host.rs:FnName
+ * js_fn key.
  */
 const FN_NAMES = [
     null,
@@ -533,7 +530,7 @@ function drain() {
 }
 
 /**
- *  Execute command (1 octets) recieved from app.
+ * Execute command received from app.
  */
 function execute(frame) {
     const command_identifier = frame[0];
@@ -757,7 +754,6 @@ const js_fn = {
  * Send Event to app
  *
  * @param {*} e - Web APIs Event
- * @returns
  */
 function send(e) {
     const root = root_of(e.target);
@@ -888,8 +884,8 @@ function encode_timeout_event(frame, request) {
 /**
  * Write 1 event and call_app.
  *
- * @param {Uint8Array} - frame
- * @returns {boolean} - result
+ * @param {Uint8Array} frame
+ * @returns {boolean} result
  */
 function write_event(frame) {
     view();
@@ -982,7 +978,6 @@ function view() {
 }
 
 /**
- *
  * @param {{start: number, data_size: number, frame_max: number}} ring
  * @param {Uint8Array} source - frame to write
  * @returns {boolean} whether it was appended
@@ -1022,7 +1017,6 @@ function write_ring(ring, source) {
 }
 
 /**
- *
  * @param {{start: number, data_size: number, frame_max: number}} ring
  * @param {Uint8Array} destination - copy destination
  * @returns {number} bytes copied

@@ -250,7 +250,7 @@ mod tests {
         Output, Rng, block_on,
         event::{ResponseChunk, gesture::Gesture},
         file_store::Mount,
-        host::{dom, identifier},
+        host::{dom, init_js},
     };
 
     const POINTER_DOWN: u8 = 16;
@@ -288,7 +288,7 @@ mod tests {
         button: PointerButton,
     ) -> Vec<u8> {
         let mut frame = Vec::new();
-        frame.push(identifier::event("CANVAS"));
+        frame.push(init_js::event("CANVAS"));
         frame.push(event_type);
         id.encode(&mut frame);
         frame.push(0);
@@ -406,7 +406,7 @@ mod tests {
     #[cfg(feature = "calendar")]
     fn fetch_frame(request: u32, status: u16, last: bool, bytes: &[u8]) -> Vec<u8> {
         let mut frame = Vec::new();
-        frame.push(identifier::event("RESPONSE_CHUNK"));
+        frame.push(init_js::event("RESPONSE_CHUNK"));
         request.encode(&mut frame);
         frame.extend_from_slice(&status.to_le_bytes());
         frame.push(last as u8);
@@ -512,7 +512,7 @@ mod tests {
                         let length = rng.below(20);
                         let bytes = rng.bytes(length);
                         let mut frame = Vec::new();
-                        frame.push(identifier::event("RESPONSE_CHUNK"));
+                        frame.push(init_js::event("RESPONSE_CHUNK"));
                         (1 + rng.below(3) as u32).encode(&mut frame);
                         frame.extend_from_slice(&(200 + rng.below(300) as u16).to_le_bytes());
                         frame.push(rng.below(2) as u8);

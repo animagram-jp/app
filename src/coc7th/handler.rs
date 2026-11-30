@@ -563,7 +563,7 @@ mod tests {
         app::App,
         arena::{ARENA, COMMAND_RING, EVENT_RING, initialize, process_event},
         coc7th::page::Page,
-        host::{EventType, identifier},
+        host::{EventType, init_js},
         object::ToastPart,
     };
 
@@ -579,7 +579,7 @@ mod tests {
         }
 
         let mut frame = Vec::new();
-        frame.push(identifier::event("CANVAS"));
+        frame.push(init_js::event("CANVAS"));
         frame.push(CLICK);
         Page::Toast(ToastPart::Slot(1)).to_dom().encode(&mut frame);
         frame.push(0);
@@ -600,7 +600,7 @@ mod tests {
             command_identifiers.push(command[0]);
             ARENA.advance_ring(COMMAND_RING);
         }
-        assert_eq!(command_identifiers, [identifier::command("JS_FN")]);
+        assert_eq!(command_identifiers, [init_js::command("JS_FN")]);
     }
 }
 
