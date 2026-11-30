@@ -657,12 +657,12 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
     }
 
     #[wasm_bindgen_test]
-    async fn every_worker_ends_on_pagehide_freeing_its_stack_and_app() {
+    async fn every_worker_ends_on_page_hide_freeing_its_stack_and_app() {
         let slot: *mut Option<App> = &raw mut APP;
         initialize();
         // SAFETY: same as `process_event`; no worker is running yet.
         if unsafe { (*slot).is_some() } {
-            write_event(&[identifier::event("PAGEHIDE")]);
+            write_event(&[identifier::event("PAGE_HIDE")]);
             process_event();
         }
         // SAFETY: same as above.
@@ -671,7 +671,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         for restart in 0..RESTARTS {
             let worker = spawn();
             assert_ne!(receive(&worker, "ready", restart).await, 0.0, "restart {restart}");
-            write_event(&[identifier::event("PAGEHIDE")]);
+            write_event(&[identifier::event("PAGE_HIDE")]);
             assert_eq!(receive(&worker, "done", restart).await, 0.0, "restart {restart}");
             // SAFETY: same as `process_event`; the worker has ended.
             assert!(unsafe { (*slot).is_none() }, "restart {restart}");

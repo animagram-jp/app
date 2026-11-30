@@ -15,7 +15,7 @@ use crate::{
     event::{Event, ResponseChunk, WindowEvent},
 };
 
-// === send operation ===
+// === send commands ===
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -256,7 +256,6 @@ impl CanvasEvent {
 }
 
 crate::enumerate! {
-    /// init.js key_flags BUTTONS
     pub PointerButton(u2) {
         Other,
         Auxiliary,
@@ -638,7 +637,7 @@ mod event_frame_tests {
             "VISIBILITY",
             "RESPONSE_CHUNK",
             "FULLSCREEN",
-            "PAGEHIDE",
+            "PAGE_HIDE",
             "TIMEOUT",
         ];
         assert_eq!(identifier::names("EVENT_IDENTIFIER"), names);
@@ -760,27 +759,19 @@ mod event_frame_tests {
                     };
                     assert_eq!(decoded, request);
                 }
-                _ => assert!(matches!(
-                    decode_event(&[identifier::event("PAGEHIDE")]),
+                "PAGE_HIDE" => assert!(matches!(
+                    decode_event(&[identifier::event("PAGE_HIDE")]),
                     Some(Event::Window(WindowEvent::PageHide))
                 )),
+                name => panic!("{name} not decoded"),
             }
         }
     }
 
     #[test]
     fn arbitrary_bytes_never_panic_and_unknown_kinds_are_rejected() {
-        let known = [
-            "CANVAS",
-            "RESIZE",
-            "SCROLL",
-            "VISIBILITY",
-            "RESPONSE_CHUNK",
-            "FULLSCREEN",
-            "PAGEHIDE",
-            "TIMEOUT",
-        ]
-        .map(identifier::event);
+        let known: Vec<u8> =
+            identifier::names("EVENT_IDENTIFIER").into_iter().map(identifier::event).collect();
         for seed in 0..2000 {
             let mut rng = Rng::new(seed);
             let length = rng.below(80);
@@ -1445,8 +1436,8 @@ mod wire_tests {
     #[test]
     fn commands_encode_to_their_documented_layouts() {
         let id = header_button_3();
-        let with_id = |operation: u8, tail: &[u8]| {
-            let mut frame = vec![operation];
+        let with_id = |command_identifier: u8, tail: &[u8]| {
+            let mut frame = vec![command_identifier];
             frame.extend_from_slice(&id_bytes());
             frame.extend_from_slice(tail);
             frame

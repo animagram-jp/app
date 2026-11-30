@@ -53,7 +53,7 @@ const EVENT_IDENTIFIER = Object.freeze({
     VISIBILITY: 4,
     RESPONSE_CHUNK: 5,
     FULLSCREEN: 6,
-    PAGEHIDE: 8,
+    PAGE_HIDE: 8,
     TIMEOUT: 9,
 });
 
@@ -62,12 +62,12 @@ const RELOAD_WINDOW_IN_MS = 60000;
 const RELOAD_LIMIT = 3;
 
 /**
- *  MUST Sync with talc allocator -Clink-arg=--max-memory=134217728, 128MiB = 2048 pages
+ *  MUST sync with -Clink-arg=--max-memory=134217728, 128MiB = 2048 pages
  */
 const MEMORY_MAXIMUM_PAGES = 2048;
 
 /**
- *  Pointer button. index == MouseEvent.button
+ *  MUST sync with host.rs::PointerButton
  */
 const BUTTONS = [
     "main",
@@ -536,8 +536,8 @@ function drain() {
  *  Execute command (1 octets) recieved from app.
  */
 function execute(frame) {
-    const operation = frame[0];
-    if (operation === COMMAND_IDENTIFIER.ERROR) {
+    const command_identifier = frame[0];
+    if (command_identifier === COMMAND_IDENTIFIER.ERROR) {
         const [depth, first] = get_u8(frame, 1);
         const identifiers = [];
         let next = first;
@@ -550,7 +550,7 @@ function execute(frame) {
         console.error(`[wasm] error ${identifiers.join(".")}:`, detail ?? "");
         return;
     }
-    if (operation === COMMAND_IDENTIFIER.FETCH) {
+    if (command_identifier === COMMAND_IDENTIFIER.FETCH) {
         const [request, after_request] = get_u32(frame, 1);
         const [method, after_method] = get_u8(frame, after_request);
         const [path, after_path] = get_str(frame, after_method);
@@ -560,7 +560,7 @@ function execute(frame) {
         return;
     }
 
-    if (operation === COMMAND_IDENTIFIER.RELOAD) {
+    if (command_identifier === COMMAND_IDENTIFIER.RELOAD) {
         try {
             const now_in_ms = Date.now();
             const log = JSON.parse(sessionStorage.getItem(RELOAD_LOG_KEY) ?? "[]")
@@ -579,7 +579,7 @@ function execute(frame) {
         return true;
     }
 
-    if (operation === COMMAND_IDENTIFIER.SET_QUERY_PARAMETER) {
+    if (command_identifier === COMMAND_IDENTIFIER.SET_QUERY_PARAMETER) {
         const [query] = get_str(frame, 1);
         if (query === undefined) return;
         const url = new URL(location.href);
@@ -588,7 +588,7 @@ function execute(frame) {
         return;
     }
 
-    if (operation === COMMAND_IDENTIFIER.SET_TIMEOUT) {
+    if (command_identifier === COMMAND_IDENTIFIER.SET_TIMEOUT) {
         const [request, after_request] = get_u32(frame, 1);
         const [delay_in_ms] = get_u32(frame, after_request);
         if (request === undefined || delay_in_ms === undefined) return;
@@ -599,7 +599,7 @@ function execute(frame) {
     const [id, offset] = get_id(frame, 1);
     const el = document.getElementById(id);
     if (!el) return;
-    switch (operation) {
+    switch (command_identifier) {
         case COMMAND_IDENTIFIER.SET_TEXT: el.textContent = get_str(frame, offset)[0] ?? ""; break;
         case COMMAND_IDENTIFIER.SET_VALUE:
             if (el !== composing_element) el.value = get_str(frame, offset)[0] ?? "";
@@ -645,9 +645,9 @@ function execute(frame) {
     }
 }
 
-function execute_attribute(operation, id, attribute, value) {
+function execute_attribute(command_identifier, id, attribute, value) {
     const frame = new Uint8Array(EVENT_RING.frame_max);
-    let offset = set_u8(frame, 0, operation);
+    let offset = set_u8(frame, 0, command_identifier);
     offset = set_id(frame, offset, id);
     offset = set_u16(frame, offset, ATTRIBUTES.indexOf(attribute));
     if (value !== undefined) offset = set_str(frame, offset, value);
@@ -874,8 +874,8 @@ function encode_response_chunk_event(frame, request, status, last, bytes) {
     return frame.subarray(0, offset);
 }
 
-function encode_pagehide_event(frame) {
-    const offset = set_u8(frame, 0, EVENT_IDENTIFIER.PAGEHIDE);
+function encode_page_hide_event(frame) {
+    const offset = set_u8(frame, 0, EVENT_IDENTIFIER.PAGE_HIDE);
     return frame.subarray(0, offset);
 }
 
@@ -948,7 +948,7 @@ function bind() {
 
     window.addEventListener("pagehide", (e) => {
         if (e.persisted) return;
-        write_event(encode_pagehide_event(S.event_frame));
+        write_event(encode_page_hide_event(S.event_frame));
     });
 
     for (const type of FULLSCREEN_EVENTS.slice(1)) {

@@ -595,12 +595,12 @@ mod tests {
 
         process_event();
 
-        let mut operations = Vec::new();
+        let mut command_identifiers = Vec::new();
         while let Some(command) = ARENA.read_ring(COMMAND_RING) {
-            operations.push(command[0]);
+            command_identifiers.push(command[0]);
             ARENA.advance_ring(COMMAND_RING);
         }
-        assert_eq!(operations, [identifier::command("JS_FN")]);
+        assert_eq!(command_identifiers, [identifier::command("JS_FN")]);
     }
 }
 
