@@ -574,6 +574,7 @@ function execute(frame) {
         case  4: {
             const name = ATTRIBUTES[get_u16(frame, offset)[0]];
             if (name === "checked") el.checked = false;
+            else if (name === "hidden" && el === document.body) document.fonts.ready.then(() => el.removeAttribute(name));
             else el.removeAttribute(name);
             break;
         }
