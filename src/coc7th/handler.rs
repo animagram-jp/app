@@ -261,7 +261,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         (events, commands)
     }
 
-    fn process_fetched(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
+    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
         if response.request != IMPORT_REQUEST {
             return (vec![], vec![]);
         }
@@ -563,7 +563,7 @@ mod tests {
         app::App,
         arena::{ARENA, COMMAND_RING, EVENT_RING, initialize, process_event},
         coc7th::page::Page,
-        host::{EVENT_CANVAS, EventType, OPERATION_JS_FN},
+        host::{EventType, identifier},
         object::ToastPart,
     };
 
@@ -573,13 +573,13 @@ mod tests {
     async fn process_event_emits_one_frame_per_command() {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
-        App::init(false, 0.0, 0.0, 16.0, 0, 0, String::new()).await;
+        App::init(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new()).await;
         while ARENA.read_ring(COMMAND_RING).is_some() {
             ARENA.advance_ring(COMMAND_RING);
         }
 
         let mut frame = Vec::new();
-        frame.push(EVENT_CANVAS);
+        frame.push(identifier::event("CANVAS"));
         frame.push(CLICK);
         Page::Toast(ToastPart::Slot(1)).to_dom().encode(&mut frame);
         frame.push(0);
@@ -600,7 +600,7 @@ mod tests {
             operations.push(command[0]);
             ARENA.advance_ring(COMMAND_RING);
         }
-        assert_eq!(operations, [OPERATION_JS_FN]);
+        assert_eq!(operations, [identifier::command("JS_FN")]);
     }
 }
 
@@ -814,7 +814,7 @@ mod handler_tests {
     #[test]
     fn an_imported_sheet_stays_unsaved_until_the_sync_checkbox_saves_it() {
         let mut handler = ready();
-        let (events, commands) = handler.process_fetched(&response(STATUS_OK));
+        let (events, commands) = handler.process_response(&response(STATUS_OK));
         assert!(events.is_empty());
         let [
             Command::SetText { id, value },
@@ -862,7 +862,7 @@ mod handler_tests {
     #[test]
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
         let mut handler = ready();
-        handler.process_fetched(&response(STATUS_OK));
+        handler.process_response(&response(STATUS_OK));
         change(&mut handler, Page::Preservation);
         handler.investigator = Record::new(0, Investigator::ZERO);
         let (_, commands) = handler.initial_draw();
@@ -877,12 +877,12 @@ mod handler_tests {
     #[test]
     fn an_unreadable_file_is_reported_and_other_requests_are_ignored() {
         let mut handler = ready();
-        let commands = handler.process_fetched(&response(0)).1;
+        let commands = handler.process_response(&response(0)).1;
         assert!(commands.iter().any(|command| matches!(command,
             Command::SetText { value, .. } if value == "データを読み込めませんでした")));
         assert_eq!(handler.investigators.as_ref().unwrap().pending().len(), 0);
         let other = Response { request: 9, status: STATUS_OK, body: Vec::new() };
-        assert!(handler.process_fetched(&other).1.is_empty());
+        assert!(handler.process_response(&other).1.is_empty());
     }
 
     #[test]

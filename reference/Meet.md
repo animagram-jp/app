@@ -46,7 +46,7 @@ translations: none
 
 `from` はサーバーがセッションの `peer` から埋める。`peer` はログインごとに発行される u64 で、相手の `peer` を知る経路はこの設計の範囲外。
 
-app 側では、この順序と表現への整合を `Command::Fetch` の組み立て直前(`Outgoing::encode`)と `Event::Fetched` のデコード直後(`Signal::decode`)でのみ取る。`Meet` の状態遷移は型付きの `Signal` / `Payload` だけを扱い、バイト列を見ない。
+app 側では、この順序と表現への整合を `Command::Fetch` の組み立て直前(`Outgoing::encode`)と `Event::Response` のデコード直後(`Signal::decode`)でのみ取る。`Meet` の状態遷移は型付きの `Signal` / `Payload` だけを扱い、バイト列を見ない。
 
 ---
 
@@ -56,7 +56,7 @@ app 側では、この順序と表現への整合を `Command::Fetch` の組み�
 
 ```
 init.js (Window)
-  ├── fetch_request()            Command::Fetch → fetch → Event::FetchChunk
+  ├── fetch_request()            Command::Fetch → fetch → Event::ResponseChunk
   ├── open_connection(peer, role)   GET /v1/meet/ice → new RTCPeerConnection
   │     ├── onicecandidate       → Event::Candidate
   │     ├── Offerer なら createOffer → setLocalDescription → Event::Description(offer)
@@ -96,7 +96,7 @@ pub enum Command {
 }
 
 pub enum Event {
-    Fetched(Response),
+    Response(Response),
     Description { peer: u64, kind: Kind, sdp: String },
     Candidate { peer: u64, media_line: u16, media_id: String, candidate: String },
     Data { peer: u64, data: Vec<u8> },
@@ -342,7 +342,7 @@ impl Meet {
 }
 ```
 
-`app.rs` は `Event::Fetched(response)` を受けたとき、`meet.is_polled(response.request)` かつ `status == 200` なら `decode_polled(&response.body)` の各 `Signal` を `meet.on_signal` に渡す。
+`app.rs` は `Event::Response(response)` を受けたとき、`meet.is_polled(response.request)` かつ `status == 200` なら `decode_polled(&response.body)` の各 `Signal` を `meet.on_signal` に渡す。
 
 ### init.js
 

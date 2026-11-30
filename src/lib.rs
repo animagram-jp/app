@@ -82,7 +82,7 @@ fn panic(info: &PanicInfo) -> ! {
 
     use crate::{
         arena::{PanicError, emit, report_error},
-        host::OPERATION_RELOAD,
+        host::Command,
     };
 
     let location = match info.location() {
@@ -91,7 +91,9 @@ fn panic(info: &PanicInfo) -> ! {
     };
 
     report_error(Error::Panic(PanicError { location, message: format!("{}", info.message()) }));
-    let _ = emit(&[OPERATION_RELOAD]);
+    let mut frame = Vec::new();
+    Command::Reload.encode(&mut frame);
+    let _ = emit(&frame);
 
     unreachable()
 }

@@ -1777,7 +1777,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         (events, commands)
     }
 
-    fn process_fetched(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
+    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
         if response.request != IMPORT_REQUEST {
             return (vec![], vec![]);
         }
@@ -2433,11 +2433,11 @@ mod tests {
     #[test]
     fn an_imported_calendar_replaces_the_store_unsaved_until_synced() {
         let (mut handler, disk) = with_store();
-        let (_, commands) = handler.process_fetched(&sample_response(1, 200));
+        let (_, commands) = handler.process_response(&sample_response(1, 200));
         assert_eq!(sync_checked(&commands), Some(false));
         assert!(handler.dirty());
         assert!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).next().is_none());
-        handler.process_fetched(&sample_response(1, 200));
+        handler.process_response(&sample_response(1, 200));
         assert_eq!(appointments(&handler).len(), 1116);
         let (events, commands) = save_pressed(&mut handler);
         assert!(events.is_empty());
@@ -2453,7 +2453,7 @@ mod tests {
     fn an_imported_calendar_names_the_resources() {
         let (mut handler, _) = with_store();
         assert!(!handler.loaded());
-        let (_, commands) = handler.process_fetched(&sample_response(1, 200));
+        let (_, commands) = handler.process_response(&sample_response(1, 200));
         assert_eq!(appointments(&handler).len(), 1116);
         assert_eq!(text_of(&commands, &Target::ResourceName(1).to_dom()).unwrap(), "Studio 1");
         assert_eq!(text_of(&commands, &Target::ResourceName(6).to_dom()).unwrap(), "Studio 2");
@@ -2471,12 +2471,12 @@ mod tests {
     #[test]
     fn an_unreadable_file_keeps_nothing() {
         let (mut handler, _) = with_store();
-        let (_, commands) = handler.process_fetched(&sample_response(1, 404));
+        let (_, commands) = handler.process_response(&sample_response(1, 404));
         assert!(matches!(commands.as_slice(),
             [Command::SetText { value, .. }, Command::JsFn { name: FnName::ShowToast, .. }]
                 if value == UNREADABLE));
         let broken = Response { request: 1, status: 200, body: b"{".to_vec() };
-        let (_, commands) = handler.process_fetched(&broken);
+        let (_, commands) = handler.process_response(&broken);
         assert!(matches!(
             commands.as_slice(),
             [Command::SetText { .. }, Command::JsFn { name: FnName::ShowToast, .. }]
@@ -2487,7 +2487,7 @@ mod tests {
     #[test]
     fn fetched_for_another_request_is_ignored() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
-        let (_, commands) = handler.process_fetched(&sample_response(9, 200));
+        let (_, commands) = handler.process_response(&sample_response(9, 200));
         assert!(commands.is_empty());
         assert!(!handler.loaded());
     }
@@ -2663,7 +2663,7 @@ mod tests {
     #[test]
     fn sample_week_places_every_visible_appointment() {
         let (mut handler, _) = with_store();
-        let (_, commands) = handler.process_fetched(&sample_response(1, 200));
+        let (_, commands) = handler.process_response(&sample_response(1, 200));
         let expected = appointments(&handler)
             .iter()
             .flat_map(|a| a.places.iter())
@@ -4185,7 +4185,7 @@ mod tests {
     }
 
     fn import_saved<S: Mount>(handler: &mut Handler<S>) {
-        handler.process_fetched(&sample_response(1, 200));
+        handler.process_response(&sample_response(1, 200));
         save_pressed(handler);
     }
 
@@ -4498,7 +4498,7 @@ mod tests {
     #[test]
     fn options_follow_the_loaded_statuses_and_resources() {
         let (mut handler, _) = with_store();
-        let commands = handler.process_fetched(&sample_response(1, 200)).1;
+        let commands = handler.process_response(&sample_response(1, 200)).1;
         assert_eq!(text_of(&commands, &Target::StatusOption(2).to_dom()).unwrap(), "C");
         assert_eq!(text_of(&commands, &Target::ResourceOption(4).to_dom()).unwrap(), "Studio 4");
         assert_eq!(text_of(&commands, &Target::CategoryOption(2).to_dom()).unwrap(), "Follow-up");

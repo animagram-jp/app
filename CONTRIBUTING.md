@@ -147,7 +147,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | `str, [u8]` | `[bytes: u16][u8; bytes]` |
 | `[T; count]` | `[count: u16][T; count]` |
 | `lib.rs::Error` | `[depth: u8][identifier: u16; depth][detail: str]` |
-| `host::Command::Error` | `[OPERATION_ERROR: u8][Error]` |
+| `host::Command::Error` | `[COMMAND_IDENTIFIER.ERROR: u8][Error]` |
 
 ## Error
 
@@ -183,7 +183,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。 |
 | host.rs | ホストとの境界。Command, Eventのフレーム形式(operation番号 / event種別)、DOM語彙(dom::Id、Attribute、StyleProperty など)。 |
 |-|-|
-| event.rs | appが受け取るeventの型(Canvas / Gesture / Window / FetchChunk / Fetched / StoreLost), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`. |
+| event.rs | appが受け取るeventの型(Canvas / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`. |
 | credential.rs | 認証プロトコル。email の正規化、`salt` / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
 | vault.rs | `root_key` の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、`key` を AAD に束ねる)。 |
 |-|-|
@@ -268,8 +268,8 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 この形が使えるのは OPFS が同期ハンドルを返すからであり、一般解ではない。
 接続後も継続的にコールバックが来る WebSocket / WebRTC / WebGPU は外部化し、
-コールバックからイベントリングへ `EVENT_*` フレームを push する。
-Wasm からの要求は `OPERATION_*` としてコマンドリングへ出す。
+コールバックからイベントリングへ `EVENT_IDENTIFIER` のフレームを push する。
+Wasm からの要求は `COMMAND_IDENTIFIER` のフレームとしてコマンドリングへ出す。
 各機能は、予測が妥当なホスト側の失敗時の復帰操作も設計する必要がある。
 
 | API | 必要なもの |

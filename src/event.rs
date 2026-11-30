@@ -56,15 +56,15 @@ pub enum Event {
     /// A recognized gesture. Pushed by `dispatch` itself.
     Gesture(Gesture),
     Window(WindowEvent),
-    FetchChunk(FetchChunk),
-    Fetched(Response),
+    ResponseChunk(ResponseChunk),
+    Response(Response),
     StoreLost(StoreId),
     Timeout(u32),
 }
 
 pub type Opened<S> = Result<<S as FileStore>::Handle, FileStoreError>;
 
-pub struct FetchChunk {
+pub struct ResponseChunk {
     pub request: u32,
     pub status:  u16,
     pub last:    bool,
@@ -220,7 +220,7 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
-    fn process_fetched(&mut self, _response: &Response) -> (Vec<Event>, Vec<Command>) {
+    fn process_response(&mut self, _response: &Response) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 

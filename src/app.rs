@@ -114,7 +114,7 @@ impl App {
             }
             Event::Window(WindowEvent::Visibility { state }) => handler.process_visibility(state),
             Event::Window(WindowEvent::Fullscreen(event)) => handler.process_fullscreen(event),
-            Event::FetchChunk(chunk) => {
+            Event::ResponseChunk(chunk) => {
                 let body = responses.entry(chunk.request).or_default();
                 body.extend_from_slice(&chunk.bytes);
                 if !chunk.last {
@@ -122,10 +122,10 @@ impl App {
                 }
                 let body = responses.remove(&chunk.request).unwrap_or_default();
                 let response = Response { request: chunk.request, status: chunk.status, body };
-                (vec![Event::Fetched(response)], vec![])
+                (vec![Event::Response(response)], vec![])
             }
             #[cfg(feature = "vault")]
-            Event::Fetched(response)
+            Event::Response(response)
                 if matches!(
                     response.request,
                     LOGIN_REQUEST | LOGOUT_REQUEST | REGISTER_REQUEST
@@ -133,7 +133,7 @@ impl App {
             {
                 handler.process_session(&response)
             }
-            Event::Fetched(response) => handler.process_fetched(&response),
+            Event::Response(response) => handler.process_response(&response),
             Event::StoreLost(id) => {
                 self.reopen = Some(id);
                 handler.process_lost()
@@ -248,9 +248,9 @@ mod tests {
     use crate::file_store::{FileStore, MemoryHandles};
     use crate::{
         Output, Rng, block_on,
-        event::{FetchChunk, gesture::Gesture},
+        event::{ResponseChunk, gesture::Gesture},
         file_store::Mount,
-        host::{EVENT_CANVAS, EVENT_FETCH, dom},
+        host::{dom, identifier},
     };
 
     const POINTER_DOWN: u8 = 16;
@@ -288,7 +288,7 @@ mod tests {
         button: PointerButton,
     ) -> Vec<u8> {
         let mut frame = Vec::new();
-        frame.push(EVENT_CANVAS);
+        frame.push(identifier::event("CANVAS"));
         frame.push(event_type);
         id.encode(&mut frame);
         frame.push(0);
@@ -308,7 +308,7 @@ mod tests {
     }
 
     fn chunk(request: u32, status: u16, last: bool, bytes: &[u8]) -> Event {
-        Event::FetchChunk(FetchChunk { request, status, last, bytes: bytes.to_vec() })
+        Event::ResponseChunk(ResponseChunk { request, status, last, bytes: bytes.to_vec() })
     }
 
     #[test]
@@ -406,7 +406,7 @@ mod tests {
     #[cfg(feature = "calendar")]
     fn fetch_frame(request: u32, status: u16, last: bool, bytes: &[u8]) -> Vec<u8> {
         let mut frame = Vec::new();
-        frame.push(EVENT_FETCH);
+        frame.push(identifier::event("RESPONSE_CHUNK"));
         request.encode(&mut frame);
         frame.extend_from_slice(&status.to_le_bytes());
         frame.push(last as u8);
@@ -472,7 +472,7 @@ mod tests {
                 let (events, commands) = app.dispatch(chunk(*request, *status, last, &bytes));
                 assert!(commands.is_empty(), "seed {seed}");
                 for event in events {
-                    let Event::Fetched(response) = event else {
+                    let Event::Response(response) = event else {
                         panic!("seed {seed}: not a response")
                     };
                     assert!(last, "seed {seed}: delivered before the last chunk");
@@ -512,7 +512,7 @@ mod tests {
                         let length = rng.below(20);
                         let bytes = rng.bytes(length);
                         let mut frame = Vec::new();
-                        frame.push(EVENT_FETCH);
+                        frame.push(identifier::event("RESPONSE_CHUNK"));
                         (1 + rng.below(3) as u32).encode(&mut frame);
                         frame.extend_from_slice(&(200 + rng.below(300) as u16).to_le_bytes());
                         frame.push(rng.below(2) as u8);

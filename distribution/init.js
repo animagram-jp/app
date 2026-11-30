@@ -25,14 +25,37 @@ const COMMAND_RING = {
 
 const ARENA_SIZE = COMMAND_RING.start + DATA_OFFSET + COMMAND_RING.data_size;
 
-const EVENT_CANVAS = 1;
-const EVENT_RESIZE = 2;
-const EVENT_SCROLL = 3;
-const EVENT_VISIBILITY = 4;
-const EVENT_FETCH = 5;
-const EVENT_FULLSCREEN = 6;
-const EVENT_PAGEHIDE = 8;
-const EVENT_TIMEOUT = 9;
+const COMMAND_IDENTIFIER = Object.freeze({
+    SET_TEXT: 1,
+    SET_VALUE: 2,
+    SET_ATTRIBUTE: 3,
+    REMOVE_ATTRIBUTE: 4,
+    ADD_CLASS: 5,
+    REMOVE_CLASS: 6,
+    SET_STYLE: 7,
+    REMOVE_STYLE: 8,
+    SHOW_MODAL: 9,
+    CLOSE: 10,
+    FOCUS: 11,
+    JS_FN: 12,
+    ERROR: 13,
+    FETCH: 14,
+    RELOAD: 15,
+    READ_FILE: 16,
+    SET_QUERY_PARAMETER: 17,
+    SET_TIMEOUT: 18,
+});
+
+const EVENT_IDENTIFIER = Object.freeze({
+    CANVAS: 1,
+    RESIZE: 2,
+    SCROLL: 3,
+    VISIBILITY: 4,
+    RESPONSE_CHUNK: 5,
+    FULLSCREEN: 6,
+    PAGEHIDE: 8,
+    TIMEOUT: 9,
+});
 
 const RELOAD_LOG_KEY = "app:reload-log";
 const RELOAD_WINDOW_IN_MS = 60000;
@@ -463,7 +486,7 @@ async function start() {
 
         w.addEventListener("error", (e) => {
             console.error("[worker] reload:", e.message);
-            execute(Uint8Array.of(15));
+            execute(Uint8Array.of(COMMAND_IDENTIFIER.RELOAD));
         });
 
         w.postMessage({
@@ -492,7 +515,7 @@ async function try_recover_to_worker_thread() {
     if (!(await sw_registration)) return false;
 
     await navigator.serviceWorker.ready.catch(() => {});
-    return execute(Uint8Array.of(15)) === true;
+    return execute(Uint8Array.of(COMMAND_IDENTIFIER.RELOAD)) === true;
 }
 
 function update_device_pixel() {
@@ -514,7 +537,7 @@ function drain() {
  */
 function execute(frame) {
     const operation = frame[0];
-    if (operation === 13) {
+    if (operation === COMMAND_IDENTIFIER.ERROR) {
         const [depth, first] = get_u8(frame, 1);
         const identifiers = [];
         let next = first;
@@ -527,7 +550,7 @@ function execute(frame) {
         console.error(`[wasm] error ${identifiers.join(".")}:`, detail ?? "");
         return;
     }
-    if (operation === 14) {
+    if (operation === COMMAND_IDENTIFIER.FETCH) {
         const [request, after_request] = get_u32(frame, 1);
         const [method, after_method] = get_u8(frame, after_request);
         const [path, after_path] = get_str(frame, after_method);
@@ -537,7 +560,7 @@ function execute(frame) {
         return;
     }
 
-    if (operation === 15) {
+    if (operation === COMMAND_IDENTIFIER.RELOAD) {
         try {
             const now_in_ms = Date.now();
             const log = JSON.parse(sessionStorage.getItem(RELOAD_LOG_KEY) ?? "[]")
@@ -556,7 +579,7 @@ function execute(frame) {
         return true;
     }
 
-    if (operation === 17) {
+    if (operation === COMMAND_IDENTIFIER.SET_QUERY_PARAMETER) {
         const [query] = get_str(frame, 1);
         if (query === undefined) return;
         const url = new URL(location.href);
@@ -565,7 +588,7 @@ function execute(frame) {
         return;
     }
 
-    if (operation === 18) {
+    if (operation === COMMAND_IDENTIFIER.SET_TIMEOUT) {
         const [request, after_request] = get_u32(frame, 1);
         const [delay_in_ms] = get_u32(frame, after_request);
         if (request === undefined || delay_in_ms === undefined) return;
@@ -577,27 +600,27 @@ function execute(frame) {
     const el = document.getElementById(id);
     if (!el) return;
     switch (operation) {
-        case  1: el.textContent = get_str(frame, offset)[0] ?? ""; break;
-        case  2:
+        case COMMAND_IDENTIFIER.SET_TEXT: el.textContent = get_str(frame, offset)[0] ?? ""; break;
+        case COMMAND_IDENTIFIER.SET_VALUE:
             if (el !== composing_element) el.value = get_str(frame, offset)[0] ?? "";
             break;
-        case  3: {
+        case COMMAND_IDENTIFIER.SET_ATTRIBUTE: {
             const [attribute, after] = get_u16(frame, offset);
             // checked: the attribute is only the default. Once the user has toggled, only the property counts.
             if (ATTRIBUTES[attribute] === "checked") el.checked = true;
             else el.setAttribute(ATTRIBUTES[attribute], get_str(frame, after)[0] ?? "");
             break;
         }
-        case  4: {
+        case COMMAND_IDENTIFIER.REMOVE_ATTRIBUTE: {
             const name = ATTRIBUTES[get_u16(frame, offset)[0]];
             if (name === "checked") el.checked = false;
             else if (name === "hidden" && el === document.body) document.fonts.ready.then(() => el.removeAttribute(name));
             else el.removeAttribute(name);
             break;
         }
-        case  5: el.classList.add(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
-        case  6: el.classList.remove(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
-        case  7: {
+        case COMMAND_IDENTIFIER.ADD_CLASS: el.classList.add(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
+        case COMMAND_IDENTIFIER.REMOVE_CLASS: el.classList.remove(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
+        case COMMAND_IDENTIFIER.SET_STYLE: {
             const [property, after] = get_u16(frame, offset);
             const [value] = get_style_value(frame, after);
             if (STYLE_PROPERTIES[property] && value !== undefined) {
@@ -605,16 +628,16 @@ function execute(frame) {
             }
             break;
         }
-        case  8: {
+        case COMMAND_IDENTIFIER.REMOVE_STYLE: {
             const name = STYLE_PROPERTIES[get_u16(frame, offset)[0]];
             if (name) el.style.removeProperty(name);
             break;
         }
-        case  9: el.showModal(); break;
-        case 10: el.close(); break;
-        case 11: el.focus(); break;
-        case 12: js_fn[FN_NAMES[get_u16(frame, offset)[0]]]?.(el); break;
-        case 16: {
+        case COMMAND_IDENTIFIER.SHOW_MODAL: el.showModal(); break;
+        case COMMAND_IDENTIFIER.CLOSE: el.close(); break;
+        case COMMAND_IDENTIFIER.FOCUS: el.focus(); break;
+        case COMMAND_IDENTIFIER.JS_FN: js_fn[FN_NAMES[get_u16(frame, offset)[0]]]?.(el); break;
+        case COMMAND_IDENTIFIER.READ_FILE: {
             const [request] = get_u32(frame, offset);
             if (request !== undefined) read_file(request, el);
             break;
@@ -632,7 +655,7 @@ function execute_attribute(operation, id, attribute, value) {
 }
 
 function toggle_password(checkbox) {
-    execute_attribute(3, checkbox.getAttribute("aria-controls"), "type", checkbox.checked ? "text" : "password");
+    execute_attribute(COMMAND_IDENTIFIER.SET_ATTRIBUTE, checkbox.getAttribute("aria-controls"), "type", checkbox.checked ? "text" : "password");
 }
 
 async function fetch_request(request, method, path, body) {
@@ -652,7 +675,7 @@ async function fetch_request(request, method, path, body) {
         status = 0;
         bytes = TEXT_ENCODER.encode(String(err?.message ?? err));
     }
-    await write_fetched(request, status, bytes);
+    await write_response(request, status, bytes);
 }
 
 async function read_file(request, el) {
@@ -668,17 +691,17 @@ async function read_file(request, el) {
         bytes = TEXT_ENCODER.encode(String(err?.message ?? err));
     }
     el.value = "";
-    await write_fetched(request, status, bytes);
+    await write_response(request, status, bytes);
 }
 
-async function write_fetched(request, status, bytes) {
+async function write_response(request, status, bytes) {
     const chunk_size = S.event_frame.length - FETCH_HEADER;
     let offset = 0;
     do {
         const chunk = bytes.subarray(offset, offset + chunk_size);
         offset += chunk.length;
         const last = offset >= bytes.length;
-        while (!write_event(encode_fetch_event(S.event_frame, request, status, last, chunk))) {
+        while (!write_event(encode_response_chunk_event(S.event_frame, request, status, last, chunk))) {
             await new Promise((resolve) => setTimeout(resolve, 0));
         }
     } while (offset < bytes.length);
@@ -801,7 +824,7 @@ function event_value(e) {
 }
 
 function encode_canvas_event(frame, e, client_x, client_y, local_x, local_y) {
-    let offset = set_u8(frame, 0, EVENT_CANVAS);
+    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.CANVAS);
     offset = set_u8(frame, offset, Math.max(EVENT_TYPES.indexOf(e.type), 0));
     offset = set_id(frame, offset, e.target.id ?? "");
     offset = set_u8(frame, offset, key_index(e));
@@ -817,33 +840,33 @@ function encode_canvas_event(frame, e, client_x, client_y, local_x, local_y) {
 }
 
 function encode_resize_event(frame, width, height) {
-    let offset = set_u8(frame, 0, EVENT_RESIZE);
+    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.RESIZE);
     offset = set_f32(frame, offset, width);
     offset = set_f32(frame, offset, height);
     return frame.subarray(0, offset);
 }
 
 function encode_scroll_event(frame, x, y) {
-    let offset = set_u8(frame, 0, EVENT_SCROLL);
+    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.SCROLL);
     offset = set_f32(frame, offset, x);
     offset = set_f32(frame, offset, y);
     return frame.subarray(0, offset);
 }
 
 function encode_visibility_event(frame, state) {
-    let offset = set_u8(frame, 0, EVENT_VISIBILITY);
+    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.VISIBILITY);
     offset = set_u8(frame, offset, Math.max(VISIBILITY_STATES.indexOf(state), 0));
     return frame.subarray(0, offset);
 }
 
 function encode_fullscreen_event(frame, type) {
-    let offset = set_u8(frame, 0, EVENT_FULLSCREEN);
+    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.FULLSCREEN);
     offset = set_u8(frame, offset, Math.max(FULLSCREEN_EVENTS.indexOf(type), 0));
     return frame.subarray(0, offset);
 }
 
-function encode_fetch_event(frame, request, status, last, bytes) {
-    let offset = set_u8(frame, 0, EVENT_FETCH);
+function encode_response_chunk_event(frame, request, status, last, bytes) {
+    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.RESPONSE_CHUNK);
     offset = set_u32(frame, offset, request);
     offset = set_u16(frame, offset, status);
     offset = set_u8(frame, offset, last ? 1 : 0);
@@ -852,12 +875,12 @@ function encode_fetch_event(frame, request, status, last, bytes) {
 }
 
 function encode_pagehide_event(frame) {
-    const offset = set_u8(frame, 0, EVENT_PAGEHIDE);
+    const offset = set_u8(frame, 0, EVENT_IDENTIFIER.PAGEHIDE);
     return frame.subarray(0, offset);
 }
 
 function encode_timeout_event(frame, request) {
-    let offset = set_u8(frame, 0, EVENT_TIMEOUT);
+    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.TIMEOUT);
     offset = set_u32(frame, offset, request);
     return frame.subarray(0, offset);
 }
@@ -901,7 +924,7 @@ function bind() {
     document.addEventListener("close", (e) => {
         for (const checkbox of e.target.querySelectorAll(PASSWORD_TOGGLE)) {
             if (!checkbox.checked) continue;
-            execute_attribute(4, checkbox.id, "checked");
+            execute_attribute(COMMAND_IDENTIFIER.REMOVE_ATTRIBUTE, checkbox.id, "checked");
             toggle_password(checkbox);
         }
     }, true);

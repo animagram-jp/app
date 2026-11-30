@@ -550,7 +550,7 @@ mod worker_tests {
     };
 
     use super::*;
-    use crate::host::EVENT_PAGEHIDE;
+    use crate::host::identifier;
 
     const RESTARTS: u32 = 4;
     const TIMEOUT_IN_MS: i32 = 20_000;
@@ -662,7 +662,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         initialize();
         // SAFETY: same as `process_event`; no worker is running yet.
         if unsafe { (*slot).is_some() } {
-            write_event(&[EVENT_PAGEHIDE]);
+            write_event(&[identifier::event("PAGEHIDE")]);
             process_event();
         }
         // SAFETY: same as above.
@@ -671,7 +671,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         for restart in 0..RESTARTS {
             let worker = spawn();
             assert_ne!(receive(&worker, "ready", restart).await, 0.0, "restart {restart}");
-            write_event(&[EVENT_PAGEHIDE]);
+            write_event(&[identifier::event("PAGEHIDE")]);
             assert_eq!(receive(&worker, "done", restart).await, 0.0, "restart {restart}");
             // SAFETY: same as `process_event`; the worker has ended.
             assert!(unsafe { (*slot).is_none() }, "restart {restart}");
