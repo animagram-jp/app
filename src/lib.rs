@@ -62,7 +62,7 @@ pub mod time;
 #[cfg(feature = "vault")]
 pub mod vault;
 
-// === Global allocator ===
+// --- Global allocator ---
 
 #[cfg(target_arch = "wasm32")]
 use talc::{sync::TalcLock, wasm::*};
@@ -72,7 +72,7 @@ use talc::{sync::TalcLock, wasm::*};
 static ALLOCATOR: TalcLock<spinning_top::RawSpinlock, WasmGrowAndClaim, WasmBinning> =
     TalcLock::new(WasmGrowAndClaim);
 
-// === Panic handler ===
+// --- Panic handler ---
 
 #[cfg(all(target_arch = "wasm32", not(test)))]
 #[panic_handler]
@@ -424,7 +424,7 @@ pub fn stringify<T: Output + ?Sized>(value: &T) -> String {
     String::from_utf8(output).unwrap_or_default()
 }
 
-// === Language ===
+// --- Language ---
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -459,7 +459,7 @@ impl Language {
     }
 }
 
-// === ColorScheme ===
+// --- ColorScheme ---
 
 enumerate! {
     pub ColorScheme(u8) {
@@ -706,7 +706,7 @@ mod error_tests {
     }
 }
 
-// === For test ===
+// --- For test ---
 
 #[cfg(test)]
 fn block_on<F: Future>(future: F) -> F::Output {
