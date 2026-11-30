@@ -45,572 +45,6 @@ const RELOAD_LIMIT = 3;
 const MEMORY_MAXIMUM_PAGES = 2048;
 
 /**
- * Common state all over the module
- *
- * typed array view must be regenerated when memory.buffer changes.
- */
-const S = {
-    memory: null,
-    arena_offset: 0,
-    buffer: null,
-    int32: null,
-    uint8: null,
-    data_view: null,
-    event_frame: new Uint8Array(EVENT_RING.frame_max),
-    command_frame: new Uint8Array(COMMAND_RING.frame_max),
-    call_app: () => {},
-    style: null,
-};
-
-const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
-
-let composing_element = null;
-
-const sw_registration = "serviceWorker" in navigator
-    ? navigator.serviceWorker.register(SW_URL).catch((err) => {
-        console.warn("SW registration failed:", err);
-        return null;
-    })
-    : Promise.resolve(null);
-
-// === start ===
-
-async function start() {
-    const params = new URLSearchParams(location.search);
-    if (params.has("eruda")) {
-        const s = document.createElement("script");
-        s.src = "https://cdn.jsdelivr.net/npm/eruda@3.4.3/eruda.js";
-        s.integrity = "sha384-weDBY9jeIj4NqaiZF9f6PMAMMY4lIu+0CAI+TjBIE73RctCQOxDoEHltYnstRszI";
-        s.crossOrigin = "anonymous";
-        s.onload = () => eruda.init();
-        document.body.appendChild(s);
-    }
-
-    S.style = start_style();
-    const rem_in_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    const now_in_ms = Date.now();
-    const timezone_offset_minutes = -new Date().getTimezoneOffset();
-    const module = await WebAssembly.compileStreaming(fetch(new URL("app_bg.wasm?v={version}", APP_DIRECTORY)));
-
-    if (!WebAssembly.Module.imports(module).some((i) => i.kind === "memory")) {
-        (async () => {
-            const { default: init, App, arena_offset, initialize, process_event } =
-                await import(new URL("app.js?v={version}", APP_DIRECTORY).href);
-            const wasm = await init({ module_or_path: module });
-
-            S.memory = wasm.memory;
-            S.buffer = null;
-            initialize();
-            S.arena_offset = arena_offset();
-
-            S.call_app = () => { process_event(); drain(); };
-
-            await App.init(
-                window.matchMedia("(pointer: coarse)").matches,
-                document.documentElement.clientWidth,
-                window.innerHeight,
-                rem_in_px,
-                BigInt(now_in_ms),
-                timezone_offset_minutes,
-                preferred_color_scheme(),
-            );
-            bind();
-            S.call_app();
-        })();
-        return;
-    }
-
-    if (!crossOriginIsolated) {
-        try_recover_to_worker_thread().then((reloading) => {
-            if (!reloading) console.error("[init] cross-origin isolation unavailable");
-        });
-        return;
-    }
-
-    S.memory = new WebAssembly.Memory({
-        initial: Math.ceil(ARENA_SIZE / 65536) + 256,
-        maximum: MEMORY_MAXIMUM_PAGES,
-        shared: true,
-    });
-    let serving = false;
-
-    const spawn = () => {
-        const w = new Worker(new URL("./worker.js?v={version}", import.meta.url), { type: "module" });
-
-        w.addEventListener("message", async (e) => {
-            if (e.data.type === "done") {
-                w.terminate();
-                spawn();
-                return;
-            }
-            if (e.data.type !== "ready") return;
-            S.arena_offset = e.data.arena_offset;
-            if (serving) return;
-            serving = true;
-
-            for (;;) {
-                view();
-                const index = (S.arena_offset + COMMAND_RING.start) >> 2;
-                const write = Atomics.load(S.int32, index);
-                drain();
-                const result = Atomics.waitAsync(S.int32, index, write);
-                if (result.async) await result.value;
-            }
-        });
-
-        w.addEventListener("error", (e) => {
-            console.error("[worker] reload:", e.message);
-            execute(Uint8Array.of(15));
-        });
-
-        w.postMessage({
-            type: "init",
-            payload: {
-                module,
-                memory: S.memory,
-                pointer_coarse: window.matchMedia("(pointer: coarse)").matches,
-                viewport_width_in_px: document.documentElement.clientWidth,
-                viewport_height_in_px: window.innerHeight,
-                rem_in_px,
-                now_in_ms: BigInt(Date.now()),
-                timezone_offset_minutes,
-                color_scheme: preferred_color_scheme(),
-                app_url: new URL("app.js?v={version}", APP_DIRECTORY).href,
-            },
-        });
-    };
-
-    spawn();
-    bind();
-}
-
-async function try_recover_to_worker_thread() {
-    if (!(await sw_registration)) return false;
-
-    await navigator.serviceWorker.ready.catch(() => {});
-    return execute(Uint8Array.of(15)) === true;
-}
-
-// === execute command ===
-
-function drain() {
-    view();
-    for (;;) {
-        const length = copy_and_advance_ring(COMMAND_RING, S.command_frame);
-        if (length === 0) return;
-        execute(S.command_frame.subarray(0, length));
-    }
-}
-
-/**
- *  Execute command (1 octets) recieved from app.
- */
-function execute(frame) {
-    const operation = frame[0];
-    if (operation === 13) {
-        const [depth, first] = get_u8(frame, 1);
-        const identifiers = [];
-        let next = first;
-        for (let i = 0; i < (depth ?? 0); i++) {
-            let identifier;
-            [identifier, next] = get_u16(frame, next);
-            identifiers.push(identifier);
-        }
-        const [detail] = get_str(frame, next);
-        console.error(`[wasm] error ${identifiers.join(".")}:`, detail ?? "");
-        return;
-    }
-    if (operation === 14) {
-        const [request, after_request] = get_u32(frame, 1);
-        const [method, after_method] = get_u8(frame, after_request);
-        const [path, after_path] = get_str(frame, after_method);
-        const [body] = get_bytes(frame, after_path);
-        if (request === undefined || !METHODS[method] || path === undefined || body === undefined) return;
-        fetch_request(request, METHODS[method], path, body.slice());
-        return;
-    }
-
-    if (operation === 15) {
-        try {
-            const now_in_ms = Date.now();
-            const log = JSON.parse(sessionStorage.getItem(RELOAD_LOG_KEY) ?? "[]")
-                .filter((time_in_ms) => now_in_ms - time_in_ms < RELOAD_WINDOW_IN_MS);
-            if (log.length >= RELOAD_LIMIT) {
-                console.error("[reload] suppressed:", log.length);
-                return false;
-            }
-            log.push(now_in_ms);
-            sessionStorage.setItem(RELOAD_LOG_KEY, JSON.stringify(log));
-        } catch (err) {
-            console.error("[reload] suppressed:", err);
-            return false;
-        }
-        location.reload();
-        return true;
-    }
-
-    const [id, offset] = get_id(frame, 1);
-    const el = document.getElementById(id);
-    if (!el) return;
-    switch (operation) {
-        case  1: el.textContent = get_str(frame, offset)[0] ?? ""; break;
-        case  2:
-            if (el !== composing_element) el.value = get_str(frame, offset)[0] ?? "";
-            break;
-        case  3: {
-            const [attribute, after] = get_u16(frame, offset);
-            // checked: the attribute is only the default. Once the user has toggled, only the property counts.
-            if (ATTRIBUTES[attribute] === "checked") el.checked = true;
-            else el.setAttribute(ATTRIBUTES[attribute], get_str(frame, after)[0] ?? "");
-            break;
-        }
-        case  4: {
-            const name = ATTRIBUTES[get_u16(frame, offset)[0]];
-            if (name === "checked") el.checked = false;
-            else el.removeAttribute(name);
-            break;
-        }
-        case  5: el.classList.add(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
-        case  6: el.classList.remove(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
-        case  7: {
-            const [property, after] = get_u16(frame, offset);
-            const [value] = get_style_value(frame, after);
-            if (STYLE_PROPERTIES[property] && value !== undefined) {
-                el.style.setProperty(STYLE_PROPERTIES[property], value);
-            }
-            break;
-        }
-        case  8: {
-            const name = STYLE_PROPERTIES[get_u16(frame, offset)[0]];
-            if (name) el.style.removeProperty(name);
-            break;
-        }
-        case  9: el.showModal(); break;
-        case 10: el.close(); break;
-        case 11: el.focus(); break;
-        case 12: js_fn[FN_NAMES[get_u16(frame, offset)[0]]]?.(el); break;
-        case 16: {
-            const [request] = get_u32(frame, offset);
-            if (request !== undefined) read_file(request, el);
-            break;
-        }
-    }
-}
-
-function execute_attribute(operation, id, attribute, value) {
-    const frame = new Uint8Array(EVENT_RING.frame_max);
-    let offset = set_u8(frame, 0, operation);
-    offset = set_id(frame, offset, id);
-    offset = set_u16(frame, offset, ATTRIBUTES.indexOf(attribute));
-    if (value !== undefined) offset = set_str(frame, offset, value);
-    execute(frame.subarray(0, offset));
-}
-
-function toggle_password(checkbox) {
-    execute_attribute(3, checkbox.getAttribute("aria-controls"), "type", checkbox.checked ? "text" : "password");
-}
-
-async function fetch_request(request, method, path, body) {
-    let status;
-    let bytes;
-    try {
-        const response = await fetch(`${API_BASE}${path}`, {
-            method,
-            credentials: "same-origin",
-            ...(body.length > 0
-                ? { headers: { "Content-Type": "application/octet-stream" }, body }
-                : {}),
-        });
-        status = response.status;
-        bytes = new Uint8Array(await response.arrayBuffer());
-    } catch (err) {
-        status = 0;
-        bytes = TEXT_ENCODER.encode(String(err?.message ?? err));
-    }
-    await write_fetched(request, status, bytes);
-}
-
-async function read_file(request, el) {
-    const file = el.files?.[0];
-    if (!file) return;
-    let status;
-    let bytes;
-    try {
-        bytes = new Uint8Array(await file.arrayBuffer());
-        status = 200;
-    } catch (err) {
-        status = 0;
-        bytes = TEXT_ENCODER.encode(String(err?.message ?? err));
-    }
-    el.value = "";
-    await write_fetched(request, status, bytes);
-}
-
-async function write_fetched(request, status, bytes) {
-    const chunk_size = S.event_frame.length - FETCH_HEADER;
-    let offset = 0;
-    do {
-        const chunk = bytes.subarray(offset, offset + chunk_size);
-        offset += chunk.length;
-        const last = offset >= bytes.length;
-        while (!write_event(encode_fetch_event(S.event_frame, request, status, last, chunk))) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-        }
-    } while (offset < bytes.length);
-}
-
-const js_fn = {
-    copy_text: (el) => {
-        navigator.clipboard.writeText(el.value ?? el.textContent).catch((err) => {
-            console.warn("clipboard write failed:", err);
-        });
-    },
-    exit_fullscreen: () => {
-        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    },
-    request_fullscreen: (el) => {
-        el.requestFullscreen?.()?.catch(() => {});
-    },
-    show_toast: (el) => {
-        cancel_toast_cycle(el);
-        el.classList.remove("hide");
-        el.hidden = false;
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-            el.classList.add("show");
-            const timer = setTimeout(() => js_fn.hide_toast(el), 3000);
-            toast_cycles.set(el, { timer, controller: new AbortController() });
-        }));
-    },
-    hide_toast: (el) => {
-        cancel_toast_cycle(el);
-        const controller = new AbortController();
-        const finish = () => {
-            clearTimeout(fallback);
-            el.classList.remove("hide");
-            el.hidden = true;
-        };
-        el.classList.replace("show", "hide");
-        el.addEventListener("transitionend", finish, { once: true, signal: controller.signal });
-        const fallback = setTimeout(finish, 250);
-        toast_cycles.set(el, { timer: fallback, controller });
-    },
-};
-
-const cancel_toast_cycle = (el) => {
-    const cycle = toast_cycles.get(el);
-    if (!cycle) return;
-    clearTimeout(cycle.timer);
-    cycle.controller.abort();
-};
-
-const toast_cycles = new WeakMap();
-
-// === send event ===
-
-/**
- * Send Event to app
- *
- * @param {*} e - Web APIs Event
- * @returns
- */
-function send(e) {
-    const root = root_of(e.target);
-    if (!root && !(e.type.startsWith("key") && [document.body, document.documentElement].includes(e.target))) return;
-    if (e.type === "submit") e.preventDefault();
-
-    const client_x = e.clientX ?? 0;
-    const client_y = e.clientY ?? 0;
-    const rect = e.clientX === undefined ? null : root.getBoundingClientRect();
-    write_event(encode_canvas_event(S.event_frame, e, client_x, client_y, rect ? client_x - rect.left : 0, rect ? client_y - rect.top : 0));
-}
-
-function send_key(e) {
-    const target = e.target;
-    if (e.isComposing || e.keyCode === 229 || target === composing_element) return;
-    if (e.type === "keydown" && e.key === "Enter" && !e.repeat && (e.ctrlKey || e.metaKey)
-        && target instanceof HTMLTextAreaElement && target.form && !target.disabled && !target.readOnly) {
-        e.preventDefault();
-        target.form.requestSubmit();
-        return;
-    }
-    send(e);
-}
-
-function send_scroll(e) {
-    if (e.target === document) {
-        write_event(encode_scroll_event(S.event_frame, window.scrollX, window.scrollY));
-        return;
-    }
-    if (!root_of(e.target)) return;
-
-    write_event(encode_canvas_event(S.event_frame, e, e.target.scrollLeft, e.target.scrollTop, 0, 0));
-}
-
-function key_index(e) {
-    const key = e.key?.length === 1 ? e.key.toLowerCase() : e.key;
-    return Math.max(KEY_NAMES.indexOf(key), 0);
-}
-
-function button_index(e) {
-    if (!(e instanceof PointerEvent)) return 0;
-    return BUTTON_RANKS.indexOf(BUTTONS[e.button]) + 1;
-}
-
-function key_flags(e) {
-    return button_index(e)
-        | (e.altKey ? 1 << 2 : 0)
-        | (e.ctrlKey ? 1 << 3 : 0)
-        | (e.metaKey ? 1 << 4 : 0)
-        | (e.repeat ? 1 << 5 : 0)
-        | (e.shiftKey ? 1 << 6 : 0);
-}
-
-function root_of(target) {
-    return ROOTS.find(r => r && r.contains(target));
-}
-
-function event_value(e) {
-    if (e.type === "paste") return e.clipboardData?.getData("text/plain") ?? "";
-    if (e.target instanceof HTMLFormElement) {
-        return new URLSearchParams(new FormData(e.target)).toString();
-    }
-    return e.target.value ?? "";
-}
-
-function encode_canvas_event(frame, e, client_x, client_y, local_x, local_y) {
-    let offset = set_u8(frame, 0, EVENT_CANVAS);
-    offset = set_u8(frame, offset, Math.max(EVENT_TYPES.indexOf(e.type), 0));
-    offset = set_id(frame, offset, e.target.id ?? "");
-    offset = set_u8(frame, offset, key_index(e));
-    offset = set_u8(frame, offset, key_flags(e));
-    offset = set_str(frame, offset, event_value(e));
-    offset = set_f32(frame, offset, client_x);
-    offset = set_f32(frame, offset, client_y);
-    offset = set_f32(frame, offset, local_x);
-    offset = set_f32(frame, offset, local_y);
-    offset = set_f64(frame, offset, e.timeStamp ?? 0);
-    offset = set_u32(frame, offset, e.pointerId ?? 0);
-    return frame.subarray(0, offset);
-}
-
-function encode_resize_event(frame, width, height) {
-    let offset = set_u8(frame, 0, EVENT_RESIZE);
-    offset = set_f32(frame, offset, width);
-    offset = set_f32(frame, offset, height);
-    return frame.subarray(0, offset);
-}
-
-function encode_scroll_event(frame, x, y) {
-    let offset = set_u8(frame, 0, EVENT_SCROLL);
-    offset = set_f32(frame, offset, x);
-    offset = set_f32(frame, offset, y);
-    return frame.subarray(0, offset);
-}
-
-function encode_visibility_event(frame, state) {
-    let offset = set_u8(frame, 0, EVENT_VISIBILITY);
-    offset = set_u8(frame, offset, Math.max(VISIBILITY_STATES.indexOf(state), 0));
-    return frame.subarray(0, offset);
-}
-
-function encode_fullscreen_event(frame, type) {
-    let offset = set_u8(frame, 0, EVENT_FULLSCREEN);
-    offset = set_u8(frame, offset, Math.max(FULLSCREEN_EVENTS.indexOf(type), 0));
-    return frame.subarray(0, offset);
-}
-
-function encode_fetch_event(frame, request, status, last, bytes) {
-    let offset = set_u8(frame, 0, EVENT_FETCH);
-    offset = set_u32(frame, offset, request);
-    offset = set_u16(frame, offset, status);
-    offset = set_u8(frame, offset, last ? 1 : 0);
-    offset = set_bytes(frame, offset, bytes);
-    return frame.subarray(0, offset);
-}
-
-function encode_pagehide_event(frame) {
-    const offset = set_u8(frame, 0, EVENT_PAGEHIDE);
-    return frame.subarray(0, offset);
-}
-
-/**
- * Write 1 event and call_app.
- *
- * @param {Uint8Array} - frame
- * @returns {boolean} - result
- */
-function write_event(frame) {
-    view();
-    if (!write_ring(EVENT_RING, frame)) return false;
-
-    Atomics.notify(S.int32, (S.arena_offset + EVENT_RING.start) >> 2);
-    S.call_app();
-    return true;
-}
-
-function bind() {
-    bind_style(S.style);
-    const EVENTS = [
-        "change", "click", "contextmenu", "copy", "cut", "focusin", "focusout", "input",
-        "paste", "pointercancel", "pointerdown", "pointerup", "submit"
-    ];
-    for (const type of EVENTS) {
-        document.addEventListener(type, send);
-    }
-    for (const type of ["cancel", "close"]) {
-        document.addEventListener(type, send, true);
-    }
-    document.addEventListener("pointermove", send, { passive: true });
-
-    document.addEventListener("focusin", (e) => {
-        if (e.target.matches('input[inputmode="numeric"][maxlength]')) e.target.select();
-    });
-
-    document.addEventListener("change", (e) => {
-        if (e.target.matches(PASSWORD_TOGGLE)) toggle_password(e.target);
-    });
-    document.addEventListener("close", (e) => {
-        for (const checkbox of e.target.querySelectorAll(PASSWORD_TOGGLE)) {
-            if (!checkbox.checked) continue;
-            execute_attribute(4, checkbox.id, "checked");
-            toggle_password(checkbox);
-        }
-    }, true);
-
-    document.addEventListener("compositionstart", (e) => { composing_element = e.target; });
-    document.addEventListener("compositionend", () => { composing_element = null; });
-    document.addEventListener("focusout", () => { composing_element = null; });
-    for (const type of ["keydown", "keyup"]) {
-        document.addEventListener(type, send_key);
-    }
-
-    let resize_timer;
-    window.addEventListener("resize", () => {
-        clearTimeout(resize_timer);
-        resize_timer = setTimeout(() => {
-            write_event(encode_resize_event(S.event_frame, document.documentElement.clientWidth, window.innerHeight));
-        }, 100);
-    });
-
-    document.addEventListener("scroll", send_scroll, { capture: true, passive: true });
-
-    window.addEventListener("pagehide", (e) => {
-        if (e.persisted) return;
-        write_event(encode_pagehide_event(S.event_frame));
-    });
-
-    for (const type of FULLSCREEN_EVENTS.slice(1)) {
-        document.addEventListener(type, (e) => {
-            write_event(encode_fullscreen_event(S.event_frame, e.type));
-        });
-    }
-
-    document.addEventListener("visibilitychange", () => {
-        write_event(encode_visibility_event(S.event_frame, document.visibilityState));
-    });
-}
-
-/**
  *  Pointer button. index == MouseEvent.button
  */
 const BUTTONS = [
@@ -908,6 +342,581 @@ const FN_NAMES = [
     "show_toast",
 ];
 
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+
+/**
+ * Common state all over the module
+ *
+ * typed array view must be regenerated when memory.buffer changes.
+ */
+const S = {
+    memory: null,
+    arena_offset: 0,
+    buffer: null,
+    int32: null,
+    uint8: null,
+    data_view: null,
+    event_frame: new Uint8Array(EVENT_RING.frame_max),
+    command_frame: new Uint8Array(COMMAND_RING.frame_max),
+    call_app: () => {},
+    style: null,
+};
+
+const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
+
+let composing_element = null;
+
+const sw_registration = "serviceWorker" in navigator
+    ? navigator.serviceWorker.register(SW_URL).catch((err) => {
+        console.warn("SW registration failed:", err);
+        return null;
+    })
+    : Promise.resolve(null);
+
+// === start ===
+
+async function start() {
+    const params = new URLSearchParams(location.search);
+    if (params.has("eruda")) {
+        const s = document.createElement("script");
+        s.src = "https://cdn.jsdelivr.net/npm/eruda@3.4.3/eruda.js";
+        s.integrity = "sha384-weDBY9jeIj4NqaiZF9f6PMAMMY4lIu+0CAI+TjBIE73RctCQOxDoEHltYnstRszI";
+        s.crossOrigin = "anonymous";
+        s.onload = () => eruda.init();
+        document.body.appendChild(s);
+    }
+
+    S.style = start_style();
+    update_device_pixel();
+    const rem_in_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const now_in_ms = Date.now();
+    const timezone_offset_minutes = -new Date().getTimezoneOffset();
+    const module = await WebAssembly.compileStreaming(fetch(new URL("app_bg.wasm?v={version}", APP_DIRECTORY)));
+
+    if (!WebAssembly.Module.imports(module).some((i) => i.kind === "memory")) {
+        (async () => {
+            const { default: init, App, arena_offset, initialize, process_event } =
+                await import(new URL("app.js?v={version}", APP_DIRECTORY).href);
+            const wasm = await init({ module_or_path: module });
+
+            S.memory = wasm.memory;
+            S.buffer = null;
+            initialize();
+            S.arena_offset = arena_offset();
+
+            S.call_app = () => { process_event(); drain(); };
+
+            await App.init(
+                window.matchMedia("(pointer: coarse)").matches,
+                document.documentElement.clientWidth,
+                window.innerHeight,
+                rem_in_px,
+                BigInt(now_in_ms),
+                timezone_offset_minutes,
+                preferred_color_scheme(),
+            );
+            bind();
+            S.call_app();
+        })();
+        return;
+    }
+
+    if (!crossOriginIsolated) {
+        try_recover_to_worker_thread().then((reloading) => {
+            if (!reloading) console.error("[init] cross-origin isolation unavailable");
+        });
+        return;
+    }
+
+    S.memory = new WebAssembly.Memory({
+        initial: Math.ceil(ARENA_SIZE / 65536) + 256,
+        maximum: MEMORY_MAXIMUM_PAGES,
+        shared: true,
+    });
+    let serving = false;
+
+    const spawn = () => {
+        const w = new Worker(new URL("./worker.js?v={version}", import.meta.url), { type: "module" });
+
+        w.addEventListener("message", async (e) => {
+            if (e.data.type === "done") {
+                w.terminate();
+                spawn();
+                return;
+            }
+            if (e.data.type !== "ready") return;
+            S.arena_offset = e.data.arena_offset;
+            if (serving) return;
+            serving = true;
+
+            for (;;) {
+                view();
+                const index = (S.arena_offset + COMMAND_RING.start) >> 2;
+                const write = Atomics.load(S.int32, index);
+                drain();
+                const result = Atomics.waitAsync(S.int32, index, write);
+                if (result.async) await result.value;
+            }
+        });
+
+        w.addEventListener("error", (e) => {
+            console.error("[worker] reload:", e.message);
+            execute(Uint8Array.of(15));
+        });
+
+        w.postMessage({
+            type: "init",
+            payload: {
+                module,
+                memory: S.memory,
+                pointer_coarse: window.matchMedia("(pointer: coarse)").matches,
+                viewport_width_in_px: document.documentElement.clientWidth,
+                viewport_height_in_px: window.innerHeight,
+                rem_in_px,
+                now_in_ms: BigInt(Date.now()),
+                timezone_offset_minutes,
+                color_scheme: preferred_color_scheme(),
+                app_url: new URL("app.js?v={version}", APP_DIRECTORY).href,
+            },
+        });
+    };
+
+    spawn();
+    bind();
+}
+
+async function try_recover_to_worker_thread() {
+    if (!(await sw_registration)) return false;
+
+    await navigator.serviceWorker.ready.catch(() => {});
+    return execute(Uint8Array.of(15)) === true;
+}
+
+function update_device_pixel() {
+    document.documentElement.style.setProperty("--device-pixel", `${1 / devicePixelRatio}px`);
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", update_device_pixel, { once: true });
+}
+
+// === execute command ===
+
+function drain() {
+    view();
+    for (;;) {
+        const length = copy_and_advance_ring(COMMAND_RING, S.command_frame);
+        if (length === 0) return;
+        execute(S.command_frame.subarray(0, length));
+    }
+}
+
+/**
+ *  Execute command (1 octets) recieved from app.
+ */
+function execute(frame) {
+    const operation = frame[0];
+    if (operation === 13) {
+        const [depth, first] = get_u8(frame, 1);
+        const identifiers = [];
+        let next = first;
+        for (let i = 0; i < (depth ?? 0); i++) {
+            let identifier;
+            [identifier, next] = get_u16(frame, next);
+            identifiers.push(identifier);
+        }
+        const [detail] = get_str(frame, next);
+        console.error(`[wasm] error ${identifiers.join(".")}:`, detail ?? "");
+        return;
+    }
+    if (operation === 14) {
+        const [request, after_request] = get_u32(frame, 1);
+        const [method, after_method] = get_u8(frame, after_request);
+        const [path, after_path] = get_str(frame, after_method);
+        const [body] = get_bytes(frame, after_path);
+        if (request === undefined || !METHODS[method] || path === undefined || body === undefined) return;
+        fetch_request(request, METHODS[method], path, body.slice());
+        return;
+    }
+
+    if (operation === 15) {
+        try {
+            const now_in_ms = Date.now();
+            const log = JSON.parse(sessionStorage.getItem(RELOAD_LOG_KEY) ?? "[]")
+                .filter((time_in_ms) => now_in_ms - time_in_ms < RELOAD_WINDOW_IN_MS);
+            if (log.length >= RELOAD_LIMIT) {
+                console.error("[reload] suppressed:", log.length);
+                return false;
+            }
+            log.push(now_in_ms);
+            sessionStorage.setItem(RELOAD_LOG_KEY, JSON.stringify(log));
+        } catch (err) {
+            console.error("[reload] suppressed:", err);
+            return false;
+        }
+        location.reload();
+        return true;
+    }
+
+    const [id, offset] = get_id(frame, 1);
+    const el = document.getElementById(id);
+    if (!el) return;
+    switch (operation) {
+        case  1: el.textContent = get_str(frame, offset)[0] ?? ""; break;
+        case  2:
+            if (el !== composing_element) el.value = get_str(frame, offset)[0] ?? "";
+            break;
+        case  3: {
+            const [attribute, after] = get_u16(frame, offset);
+            // checked: the attribute is only the default. Once the user has toggled, only the property counts.
+            if (ATTRIBUTES[attribute] === "checked") el.checked = true;
+            else el.setAttribute(ATTRIBUTES[attribute], get_str(frame, after)[0] ?? "");
+            break;
+        }
+        case  4: {
+            const name = ATTRIBUTES[get_u16(frame, offset)[0]];
+            if (name === "checked") el.checked = false;
+            else el.removeAttribute(name);
+            break;
+        }
+        case  5: el.classList.add(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
+        case  6: el.classList.remove(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
+        case  7: {
+            const [property, after] = get_u16(frame, offset);
+            const [value] = get_style_value(frame, after);
+            if (STYLE_PROPERTIES[property] && value !== undefined) {
+                el.style.setProperty(STYLE_PROPERTIES[property], value);
+            }
+            break;
+        }
+        case  8: {
+            const name = STYLE_PROPERTIES[get_u16(frame, offset)[0]];
+            if (name) el.style.removeProperty(name);
+            break;
+        }
+        case  9: el.showModal(); break;
+        case 10: el.close(); break;
+        case 11: el.focus(); break;
+        case 12: js_fn[FN_NAMES[get_u16(frame, offset)[0]]]?.(el); break;
+        case 16: {
+            const [request] = get_u32(frame, offset);
+            if (request !== undefined) read_file(request, el);
+            break;
+        }
+    }
+}
+
+function execute_attribute(operation, id, attribute, value) {
+    const frame = new Uint8Array(EVENT_RING.frame_max);
+    let offset = set_u8(frame, 0, operation);
+    offset = set_id(frame, offset, id);
+    offset = set_u16(frame, offset, ATTRIBUTES.indexOf(attribute));
+    if (value !== undefined) offset = set_str(frame, offset, value);
+    execute(frame.subarray(0, offset));
+}
+
+function toggle_password(checkbox) {
+    execute_attribute(3, checkbox.getAttribute("aria-controls"), "type", checkbox.checked ? "text" : "password");
+}
+
+async function fetch_request(request, method, path, body) {
+    let status;
+    let bytes;
+    try {
+        const response = await fetch(`${API_BASE}${path}`, {
+            method,
+            credentials: "same-origin",
+            ...(body.length > 0
+                ? { headers: { "Content-Type": "application/octet-stream" }, body }
+                : {}),
+        });
+        status = response.status;
+        bytes = new Uint8Array(await response.arrayBuffer());
+    } catch (err) {
+        status = 0;
+        bytes = TEXT_ENCODER.encode(String(err?.message ?? err));
+    }
+    await write_fetched(request, status, bytes);
+}
+
+async function read_file(request, el) {
+    const file = el.files?.[0];
+    if (!file) return;
+    let status;
+    let bytes;
+    try {
+        bytes = new Uint8Array(await file.arrayBuffer());
+        status = 200;
+    } catch (err) {
+        status = 0;
+        bytes = TEXT_ENCODER.encode(String(err?.message ?? err));
+    }
+    el.value = "";
+    await write_fetched(request, status, bytes);
+}
+
+async function write_fetched(request, status, bytes) {
+    const chunk_size = S.event_frame.length - FETCH_HEADER;
+    let offset = 0;
+    do {
+        const chunk = bytes.subarray(offset, offset + chunk_size);
+        offset += chunk.length;
+        const last = offset >= bytes.length;
+        while (!write_event(encode_fetch_event(S.event_frame, request, status, last, chunk))) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+    } while (offset < bytes.length);
+}
+
+const toast_cycles = new WeakMap();
+
+const cancel_toast_cycle = (el) => {
+    const cycle = toast_cycles.get(el);
+    if (!cycle) return;
+    clearTimeout(cycle.timer);
+    cycle.controller.abort();
+};
+
+const js_fn = {
+    copy_text: (el) => {
+        navigator.clipboard.writeText(el.value ?? el.textContent).catch((err) => {
+            console.warn("clipboard write failed:", err);
+        });
+    },
+    exit_fullscreen: () => {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    },
+    hide_toast: (el) => {
+        cancel_toast_cycle(el);
+        const controller = new AbortController();
+        const finish = () => {
+            clearTimeout(fallback);
+            el.classList.remove("hide");
+            el.hidden = true;
+        };
+        el.classList.replace("show", "hide");
+        el.addEventListener("transitionend", finish, { once: true, signal: controller.signal });
+        const fallback = setTimeout(finish, 250);
+        toast_cycles.set(el, { timer: fallback, controller });
+    },
+    request_fullscreen: (el) => {
+        el.requestFullscreen?.()?.catch(() => {});
+    },
+    show_toast: (el) => {
+        cancel_toast_cycle(el);
+        el.classList.remove("hide");
+        el.hidden = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            el.classList.add("show");
+            const timer = setTimeout(() => js_fn.hide_toast(el), 3000);
+            toast_cycles.set(el, { timer, controller: new AbortController() });
+        }));
+    },
+};
+
+// === send event ===
+
+/**
+ * Send Event to app
+ *
+ * @param {*} e - Web APIs Event
+ * @returns
+ */
+function send(e) {
+    const root = root_of(e.target);
+    if (!root && !(e.type.startsWith("key") && [document.body, document.documentElement].includes(e.target))) return;
+    if (e.type === "submit") e.preventDefault();
+
+    const client_x = e.clientX ?? 0;
+    const client_y = e.clientY ?? 0;
+    const rect = e.clientX === undefined ? null : root.getBoundingClientRect();
+    write_event(encode_canvas_event(S.event_frame, e, client_x, client_y, rect ? client_x - rect.left : 0, rect ? client_y - rect.top : 0));
+}
+
+function send_key(e) {
+    const target = e.target;
+    if (e.isComposing || e.keyCode === 229 || target === composing_element) return;
+    if (e.type === "keydown" && e.key === "Enter" && !e.repeat && (e.ctrlKey || e.metaKey)
+        && target instanceof HTMLTextAreaElement && target.form && !target.disabled && !target.readOnly) {
+        e.preventDefault();
+        target.form.requestSubmit();
+        return;
+    }
+    send(e);
+}
+
+function send_scroll(e) {
+    if (e.target === document) {
+        write_event(encode_scroll_event(S.event_frame, window.scrollX, window.scrollY));
+        return;
+    }
+    if (!root_of(e.target)) return;
+
+    write_event(encode_canvas_event(S.event_frame, e, e.target.scrollLeft, e.target.scrollTop, 0, 0));
+}
+
+function key_index(e) {
+    const key = e.key?.length === 1 ? e.key.toLowerCase() : e.key;
+    return Math.max(KEY_NAMES.indexOf(key), 0);
+}
+
+function button_index(e) {
+    if (!(e instanceof PointerEvent)) return 0;
+    return BUTTON_RANKS.indexOf(BUTTONS[e.button]) + 1;
+}
+
+function key_flags(e) {
+    return button_index(e)
+        | (e.altKey ? 1 << 2 : 0)
+        | (e.ctrlKey ? 1 << 3 : 0)
+        | (e.metaKey ? 1 << 4 : 0)
+        | (e.repeat ? 1 << 5 : 0)
+        | (e.shiftKey ? 1 << 6 : 0);
+}
+
+function root_of(target) {
+    return ROOTS.find(r => r && r.contains(target));
+}
+
+function event_value(e) {
+    if (e.type === "paste") return e.clipboardData?.getData("text/plain") ?? "";
+    if (e.target instanceof HTMLFormElement) {
+        return new URLSearchParams(new FormData(e.target)).toString();
+    }
+    return e.target.value ?? "";
+}
+
+function encode_canvas_event(frame, e, client_x, client_y, local_x, local_y) {
+    let offset = set_u8(frame, 0, EVENT_CANVAS);
+    offset = set_u8(frame, offset, Math.max(EVENT_TYPES.indexOf(e.type), 0));
+    offset = set_id(frame, offset, e.target.id ?? "");
+    offset = set_u8(frame, offset, key_index(e));
+    offset = set_u8(frame, offset, key_flags(e));
+    offset = set_str(frame, offset, event_value(e));
+    offset = set_f32(frame, offset, client_x);
+    offset = set_f32(frame, offset, client_y);
+    offset = set_f32(frame, offset, local_x);
+    offset = set_f32(frame, offset, local_y);
+    offset = set_f64(frame, offset, e.timeStamp ?? 0);
+    offset = set_u32(frame, offset, e.pointerId ?? 0);
+    return frame.subarray(0, offset);
+}
+
+function encode_resize_event(frame, width, height) {
+    let offset = set_u8(frame, 0, EVENT_RESIZE);
+    offset = set_f32(frame, offset, width);
+    offset = set_f32(frame, offset, height);
+    return frame.subarray(0, offset);
+}
+
+function encode_scroll_event(frame, x, y) {
+    let offset = set_u8(frame, 0, EVENT_SCROLL);
+    offset = set_f32(frame, offset, x);
+    offset = set_f32(frame, offset, y);
+    return frame.subarray(0, offset);
+}
+
+function encode_visibility_event(frame, state) {
+    let offset = set_u8(frame, 0, EVENT_VISIBILITY);
+    offset = set_u8(frame, offset, Math.max(VISIBILITY_STATES.indexOf(state), 0));
+    return frame.subarray(0, offset);
+}
+
+function encode_fullscreen_event(frame, type) {
+    let offset = set_u8(frame, 0, EVENT_FULLSCREEN);
+    offset = set_u8(frame, offset, Math.max(FULLSCREEN_EVENTS.indexOf(type), 0));
+    return frame.subarray(0, offset);
+}
+
+function encode_fetch_event(frame, request, status, last, bytes) {
+    let offset = set_u8(frame, 0, EVENT_FETCH);
+    offset = set_u32(frame, offset, request);
+    offset = set_u16(frame, offset, status);
+    offset = set_u8(frame, offset, last ? 1 : 0);
+    offset = set_bytes(frame, offset, bytes);
+    return frame.subarray(0, offset);
+}
+
+function encode_pagehide_event(frame) {
+    const offset = set_u8(frame, 0, EVENT_PAGEHIDE);
+    return frame.subarray(0, offset);
+}
+
+/**
+ * Write 1 event and call_app.
+ *
+ * @param {Uint8Array} - frame
+ * @returns {boolean} - result
+ */
+function write_event(frame) {
+    view();
+    if (!write_ring(EVENT_RING, frame)) return false;
+
+    Atomics.notify(S.int32, (S.arena_offset + EVENT_RING.start) >> 2);
+    S.call_app();
+    return true;
+}
+
+function bind() {
+    bind_style(S.style);
+    const EVENTS = [
+        "change", "click", "contextmenu", "copy", "cut", "focusin", "focusout", "input",
+        "paste", "pointercancel", "pointerdown", "pointerup", "submit"
+    ];
+    for (const type of EVENTS) {
+        document.addEventListener(type, send);
+    }
+    for (const type of ["cancel", "close"]) {
+        document.addEventListener(type, send, true);
+    }
+    document.addEventListener("pointermove", send, { passive: true });
+
+    document.addEventListener("focusin", (e) => {
+        if (e.target.matches('input[inputmode="numeric"][maxlength]')) e.target.select();
+    });
+
+    document.addEventListener("change", (e) => {
+        if (e.target.matches(PASSWORD_TOGGLE)) toggle_password(e.target);
+    });
+    document.addEventListener("close", (e) => {
+        for (const checkbox of e.target.querySelectorAll(PASSWORD_TOGGLE)) {
+            if (!checkbox.checked) continue;
+            execute_attribute(4, checkbox.id, "checked");
+            toggle_password(checkbox);
+        }
+    }, true);
+
+    document.addEventListener("compositionstart", (e) => { composing_element = e.target; });
+    document.addEventListener("compositionend", () => { composing_element = null; });
+    document.addEventListener("focusout", () => { composing_element = null; });
+    for (const type of ["keydown", "keyup"]) {
+        document.addEventListener(type, send_key);
+    }
+
+    let resize_timer;
+    window.addEventListener("resize", () => {
+        clearTimeout(resize_timer);
+        resize_timer = setTimeout(() => {
+            write_event(encode_resize_event(S.event_frame, document.documentElement.clientWidth, window.innerHeight));
+        }, 100);
+    });
+
+    document.addEventListener("scroll", send_scroll, { capture: true, passive: true });
+
+    window.addEventListener("pagehide", (e) => {
+        if (e.persisted) return;
+        write_event(encode_pagehide_event(S.event_frame));
+    });
+
+    for (const type of FULLSCREEN_EVENTS.slice(1)) {
+        document.addEventListener(type, (e) => {
+            write_event(encode_fullscreen_event(S.event_frame, e.type));
+        });
+    }
+
+    document.addEventListener("visibilitychange", () => {
+        write_event(encode_visibility_event(S.event_frame, document.visibilityState));
+    });
+}
+
 // === arena ===
 
 /**
@@ -1166,9 +1175,6 @@ function get_id(frame, offset) {
     }
     return [segments.join("_"), next];
 }
-
-const TEXT_ENCODER = new TextEncoder();
-const TEXT_DECODER = new TextDecoder();
 
 // === color scheme ===
 
