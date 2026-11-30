@@ -33,6 +33,8 @@ pub const OPERATION_ERROR: u8 = 13;
 pub const OPERATION_FETCH: u8 = 14;
 pub const OPERATION_RELOAD: u8 = 15;
 pub const OPERATION_READ_FILE: u8 = 16;
+pub const OPERATION_SET_QUERY_PARAMETER: u8 = 17;
+pub const OPERATION_SET_TIMEOUT: u8 = 18;
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -52,6 +54,8 @@ pub enum Command {
     Reload,
     Error { error: Error },
     ReadFile { id: dom::Id, request: u32 },
+    SetQueryParameter { value: String },
+    SetTimeout { request: u32, delay_in_ms: u32 },
 }
 
 /// ```
@@ -138,6 +142,15 @@ impl Output for Command {
                 frame.push(OPERATION_READ_FILE);
                 id.encode(frame);
                 request.encode(frame);
+            }
+            Command::SetQueryParameter { ref value } => {
+                frame.push(OPERATION_SET_QUERY_PARAMETER);
+                str::encode(value, frame);
+            }
+            Command::SetTimeout { request, delay_in_ms } => {
+                frame.push(OPERATION_SET_TIMEOUT);
+                request.encode(frame);
+                delay_in_ms.encode(frame);
             }
         }
     }
@@ -275,6 +288,7 @@ crate::enumerate! {
 pub enum Attribute {
     AriaCurrent = 1,
     Checked,
+    Content,
     DataColorScheme,
     DataInlineAlign,
     DataSurround,
@@ -552,6 +566,7 @@ pub const EVENT_VISIBILITY: u8 = 4;
 pub const EVENT_FETCH: u8 = 5;
 pub const EVENT_FULLSCREEN: u8 = 6;
 pub const EVENT_PAGEHIDE: u8 = 8;
+pub const EVENT_TIMEOUT: u8 = 9;
 
 /// ```
 /// # use app::{Input, event::{Event, WindowEvent}, host::EVENT_PAGEHIDE};
@@ -598,6 +613,7 @@ impl Input<'_> for Event {
                 u8::decode(&mut input)?,
             ))),
             EVENT_PAGEHIDE => Event::Window(WindowEvent::PageHide),
+            EVENT_TIMEOUT => Event::Timeout(Input::decode(&mut input)?),
             _ => return None,
         };
         *source = input;
@@ -637,6 +653,7 @@ mod event_frame_tests {
         assert_eq!(js_constant("EVENT_FETCH"), EVENT_FETCH);
         assert_eq!(js_constant("EVENT_FULLSCREEN"), EVENT_FULLSCREEN);
         assert_eq!(js_constant("EVENT_PAGEHIDE"), EVENT_PAGEHIDE);
+        assert_eq!(js_constant("EVENT_TIMEOUT"), EVENT_TIMEOUT);
     }
 
     type Part<'a> = dyn Fn(&mut Vec<u8>) + 'a;
@@ -671,6 +688,7 @@ mod event_frame_tests {
             EVENT_FETCH,
             EVENT_FULLSCREEN,
             EVENT_PAGEHIDE,
+            EVENT_TIMEOUT,
         ];
         for seed in 0..500 {
             let mut rng = Rng::new(seed);
@@ -780,6 +798,15 @@ mod event_frame_tests {
                         (request, status, last != 0, bytes)
                     );
                 }
+                EVENT_TIMEOUT => {
+                    let request = rng.next_u64() as u32;
+                    let frame = pack(EVENT_TIMEOUT, &[&|f| request.encode(f)]);
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::Timeout(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a timeout");
+                    };
+                    assert_eq!(decoded, request);
+                }
                 _ => assert!(matches!(
                     decode_event(&[EVENT_PAGEHIDE]),
                     Some(Event::Window(WindowEvent::PageHide))
@@ -798,6 +825,7 @@ mod event_frame_tests {
             EVENT_FETCH,
             EVENT_FULLSCREEN,
             EVENT_PAGEHIDE,
+            EVENT_TIMEOUT,
         ];
         for seed in 0..2000 {
             let mut rng = Rng::new(seed);
@@ -860,6 +888,7 @@ pub mod dom {
             Label,
             Li,
             Main,
+            Meta,
             Nav,
             Ol,
             Option,
@@ -876,6 +905,7 @@ pub mod dom {
             Textarea,
             Th,
             Thead,
+            Title,
             Toast,
             Tr,
             Ul,
@@ -1161,6 +1191,7 @@ mod wire_tests {
                 vec![
                     (Attribute::AriaCurrent as u16, "aria-current"),
                     (Attribute::Checked as u16, "checked"),
+                    (Attribute::Content as u16, "content"),
                     (Attribute::DataColorScheme as u16, "data-color-scheme"),
                     (Attribute::DataInlineAlign as u16, "data-inline-align"),
                     (Attribute::DataSurround as u16, "data-surround"),
@@ -1250,6 +1281,9 @@ mod wire_tests {
             assert!(INIT_JS.contains(&format!("case {number:>2}:")), "case {number} missing");
         }
         assert_eq!((OPERATION_ERROR, OPERATION_FETCH, OPERATION_RELOAD), (13, 14, 15));
+        assert_eq!((OPERATION_SET_QUERY_PARAMETER, OPERATION_SET_TIMEOUT), (17, 18));
+        assert!(INIT_JS.contains(&format!("operation === {OPERATION_SET_QUERY_PARAMETER}")));
+        assert!(INIT_JS.contains(&format!("operation === {OPERATION_SET_TIMEOUT}")));
         assert!(INIT_JS.contains(&format!("operation === {OPERATION_FETCH}")));
         assert!(INIT_JS.contains(&format!("operation === {OPERATION_ERROR}")));
         assert!(INIT_JS.contains(&format!("operation === {OPERATION_RELOAD}")));
@@ -1442,7 +1476,7 @@ mod wire_tests {
                 attribute: Attribute::Hidden,
                 value:     String::from("x"),
             }),
-            with_id(3, &[7, 0, 1, 0, b'x'])
+            with_id(3, &[8, 0, 1, 0, b'x'])
         );
         assert_eq!(
             encode(Command::AddClass { id: id.clone(), value: ClassName::Show }),
@@ -1527,6 +1561,14 @@ mod wire_tests {
         assert_eq!(
             encode(Command::ReadFile { id: id.clone(), request: 258 }),
             with_id(16, &[2, 1, 0, 0])
+        );
+        assert_eq!(
+            encode(Command::SetQueryParameter { value: String::from("a=1") }),
+            [17, 3, 0, b'a', b'=', b'1']
+        );
+        assert_eq!(
+            encode(Command::SetTimeout { request: 258, delay_in_ms: 1500 }),
+            [18, 2, 1, 0, 0, 220, 5, 0, 0]
         );
         assert_eq!(
             encode(Command::Fetch {

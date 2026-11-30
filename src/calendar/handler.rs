@@ -1729,6 +1729,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         now_in_ms: u64,
         timezone_offset_minutes: i32,
         color_scheme: ColorScheme,
+        _query: String,
     ) -> Self {
         let utc = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
         let offset =
@@ -2131,6 +2132,7 @@ mod tests {
                 now,
                 offset,
                 ColorScheme::Light,
+                String::new(),
             ));
             let (year, month, day) = expected;
             assert_eq!(handler.base(), pack(0, 0, 0, 0, day, month, year, 0, 0), "{now} {offset}");

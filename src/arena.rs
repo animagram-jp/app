@@ -601,6 +601,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         set(&payload, "now_in_ms", &JsValue::bigint_from_str("0"));
         set(&payload, "timezone_offset_minutes", &JsValue::from_f64(0.0));
         set(&payload, "color_scheme", &JsValue::from_str("light"));
+        set(&payload, "query", &JsValue::from_str(""));
         set(&payload, "app_url", &JsValue::from_str(&SCRIPT_URL.with(String::clone)));
         let message = Object::new();
         set(&message, "type", &JsValue::from_str("init"));

@@ -32,6 +32,7 @@ const EVENT_VISIBILITY = 4;
 const EVENT_FETCH = 5;
 const EVENT_FULLSCREEN = 6;
 const EVENT_PAGEHIDE = 8;
+const EVENT_TIMEOUT = 9;
 
 const RELOAD_LOG_KEY = "app:reload-log";
 const RELOAD_WINDOW_IN_MS = 60000;
@@ -236,6 +237,7 @@ const TAGS = [
     "label",
     "li",
     "main",
+    "meta",
     "nav",
     "ol",
     "option",
@@ -252,6 +254,7 @@ const TAGS = [
     "textarea",
     "th",
     "thead",
+    "title",
     "toast",
     "tr",
     "ul",
@@ -264,6 +267,7 @@ const ATTRIBUTES = [
     null,
     "aria-current",
     "checked",
+    "content",
     "data-color-scheme",
     "data-inline-align",
     "data-surround",
@@ -411,6 +415,7 @@ async function start() {
                 BigInt(now_in_ms),
                 timezone_offset_minutes,
                 preferred_color_scheme(),
+                location.search.slice(1),
             );
             bind();
             S.call_app();
@@ -473,6 +478,7 @@ async function start() {
                 now_in_ms: BigInt(Date.now()),
                 timezone_offset_minutes,
                 color_scheme: preferred_color_scheme(),
+                query: location.search.slice(1),
                 app_url: new URL("app.js?v={version}", APP_DIRECTORY).href,
             },
         });
@@ -548,6 +554,23 @@ function execute(frame) {
         }
         location.reload();
         return true;
+    }
+
+    if (operation === 17) {
+        const [query] = get_str(frame, 1);
+        if (query === undefined) return;
+        const url = new URL(location.href);
+        url.search = query;
+        history.replaceState(history.state, "", url);
+        return;
+    }
+
+    if (operation === 18) {
+        const [request, after_request] = get_u32(frame, 1);
+        const [delay_in_ms] = get_u32(frame, after_request);
+        if (request === undefined || delay_in_ms === undefined) return;
+        setTimeout(() => write_event(encode_timeout_event(S.event_frame, request)), delay_in_ms);
+        return;
     }
 
     const [id, offset] = get_id(frame, 1);
@@ -830,6 +853,12 @@ function encode_fetch_event(frame, request, status, last, bytes) {
 
 function encode_pagehide_event(frame) {
     const offset = set_u8(frame, 0, EVENT_PAGEHIDE);
+    return frame.subarray(0, offset);
+}
+
+function encode_timeout_event(frame, request) {
+    let offset = set_u8(frame, 0, EVENT_TIMEOUT);
+    offset = set_u32(frame, offset, request);
     return frame.subarray(0, offset);
 }
 

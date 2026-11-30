@@ -138,6 +138,7 @@ impl App {
                 self.reopen = Some(id);
                 handler.process_lost()
             }
+            Event::Timeout(request) => handler.process_timeout(request),
             Event::Window(WindowEvent::PageHide) => {
                 RUNNING.store(false, Ordering::Relaxed);
                 (vec![], self.handler.close())
@@ -206,6 +207,7 @@ impl App {
         now_in_ms: u64,
         timezone_offset_minutes: i32,
         color_scheme: String,
+        query: String,
     ) {
         let mut app = App::new(
             pointer_coarse,
@@ -216,6 +218,7 @@ impl App {
                 now_in_ms,
                 timezone_offset_minutes,
                 ColorScheme::from_name(&color_scheme).unwrap_or(ColorScheme::Light),
+                query,
             )
             .await,
         );
@@ -254,7 +257,18 @@ mod tests {
     const POINTER_UP: u8 = 18;
 
     fn new_app() -> App {
-        App::new(false, block_on(Handler::<Store>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light)))
+        App::new(
+            false,
+            block_on(Handler::<Store>::ready(
+                0.0,
+                0.0,
+                16.0,
+                0,
+                0,
+                ColorScheme::Light,
+                String::new(),
+            )),
+        )
     }
 
     fn section(n: u32) -> dom::Id {

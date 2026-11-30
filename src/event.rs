@@ -59,6 +59,7 @@ pub enum Event {
     FetchChunk(FetchChunk),
     Fetched(Response),
     StoreLost(StoreId),
+    Timeout(u32),
 }
 
 pub type Opened<S> = Result<<S as FileStore>::Handle, FileStoreError>;
@@ -184,6 +185,7 @@ pub trait Handler: Sized {
         now_in_ms: u64,
         timezone_offset_minutes: i32,
         color_scheme: ColorScheme,
+        query: String,
     ) -> impl Future<Output = Self>;
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>);
     fn close(&self) -> Vec<Command>;
@@ -227,6 +229,10 @@ pub trait Handler: Sized {
     }
 
     fn process_opened(&mut self, _opened: Opened<Self::Store>) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_timeout(&mut self, _request: u32) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 

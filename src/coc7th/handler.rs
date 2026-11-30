@@ -203,6 +203,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         now_in_ms: u64,
         _timezone_offset_minutes: i32,
         color_scheme: ColorScheme,
+        _query: String,
     ) -> Self {
         let mut handler = Self {
             color_scheme,
@@ -654,8 +655,15 @@ mod handler_tests {
 
     #[test]
     fn the_initial_draw_tags_the_language_and_reveals_the_body() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         let (events, commands) = handler.initial_draw();
         assert!(events.is_empty());
         let (texts, reveal) = commands.split_at(commands.len() - 1);
@@ -699,8 +707,15 @@ mod handler_tests {
 
     #[test]
     fn choosing_a_language_tags_the_document() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         let english = Language::En(En::Gb);
         let commands = click(&mut handler, Page::LanguageOption(english).to_dom());
         assert_eq!(
@@ -721,8 +736,15 @@ mod handler_tests {
 
     #[test]
     fn other_targets_and_events_change_nothing() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         assert!(click(&mut handler, Page::Sheet.to_dom()).is_empty());
         assert!(click(&mut handler, Page::Dice.to_dom()).is_empty());
     }
@@ -733,7 +755,15 @@ mod handler_tests {
     }
 
     fn ready() -> Handler<MemoryStore> {
-        block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light))
+        block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ))
     }
 
     fn change(handler: &mut Handler<MemoryStore>, page: Page) -> (Vec<Event>, Vec<Command>) {
@@ -857,8 +887,15 @@ mod handler_tests {
 
     #[test]
     fn closing_the_handler_releases_the_store() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         assert!(handler.save().0.is_empty());
         assert!(handler.close().is_empty());
         let (events, commands) = handler.save();
@@ -873,8 +910,15 @@ mod handler_tests {
     }
     #[test]
     fn a_lost_store_is_replaced_and_the_pending_change_survives() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         handler.investigators.as_mut().unwrap().set(1, b"kept".to_vec());
         let disk = block_on(MemoryStore::open(CHARACTER_STORE, true)).unwrap();
 
@@ -944,8 +988,15 @@ mod handler_tests {
             [(200, accepted.clone(), true), (200, vec![1, 2, 3], false), (401, vec![], false)];
         for seed in 0..8 {
             let mut rng = Rng::new(seed);
-            let mut handler =
-                block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+            let mut handler = block_on(Handler::<MemoryStore>::ready(
+                0.0,
+                0.0,
+                16.0,
+                0,
+                0,
+                ColorScheme::Light,
+                String::new(),
+            ));
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
             for &field in Field::list() {
                 dom.push((Page::Credential(field).to_dom(), Attribute::Hidden, true));
