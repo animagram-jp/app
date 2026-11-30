@@ -1,7 +1,5 @@
 import { start as start_style, bind as bind_style } from "./js/style.js?v={version}";
 
-// === constants ===
-
 const COUNTER_WRITE_OFFSET = 0;
 const COUNTER_READ_OFFSET = 64;
 const DATA_OFFSET = 128;
@@ -374,8 +372,6 @@ const sw_registration = "serviceWorker" in navigator
     })
     : Promise.resolve(null);
 
-// === start ===
-
 async function start() {
     const params = new URLSearchParams(location.search);
     if (params.has("eruda")) {
@@ -497,8 +493,6 @@ function update_device_pixel() {
     document.documentElement.style.setProperty("--device-pixel", `${1 / devicePixelRatio}px`);
     matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", update_device_pixel, { once: true });
 }
-
-// === execute command ===
 
 function drain() {
     view();
@@ -713,8 +707,6 @@ const js_fn = {
     },
 };
 
-// === send event ===
-
 /**
  * Send Event to app
  *
@@ -917,8 +909,6 @@ function bind() {
         write_event(encode_visibility_event(S.event_frame, document.visibilityState));
     });
 }
-
-// === arena ===
 
 /**
  * Rebuilds the typed array views and returns S if the buffer changed.
@@ -1176,8 +1166,6 @@ function get_id(frame, offset) {
     }
     return [segments.join("_"), next];
 }
-
-// === color scheme ===
 
 function preferred_color_scheme() {
     const scheme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
