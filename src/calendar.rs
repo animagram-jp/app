@@ -22,7 +22,6 @@ use crate::{
     bit::Zero,
     file_store::FileStore,
     object::{self, Body, ObjectError, Record},
-    parse,
     time::{Day, Format, Length, Month, Stamp, Unit, YEARS, Year, add, days_in_month, display},
 };
 
@@ -207,8 +206,8 @@ pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
 pub fn check(store: &impl FileStore) -> Result<(), CalendarError> {
     for (id, bytes) in store.range(0, u32::MAX) {
         let decoded = match bytes.first().map(|&kind| Kind::from(kind)) {
-            Some(Kind::Tag) => parse::<Record<Tag>>(bytes).is_some(),
-            Some(Kind::Appointment) => parse::<Record<Appointment>>(bytes).is_some(),
+            Some(Kind::Tag) => Record::<Tag>::decode(id, bytes).is_some(),
+            Some(Kind::Appointment) => Record::<Appointment>::decode(id, bytes).is_some(),
             Some(Kind::Other) => return Err(CalendarError::Kind(bytes[0])),
             None => false,
         };
@@ -475,10 +474,10 @@ mod tests {
         appointment.head.touch(946684860000);
         set(&mut store, &tag);
         set(&mut store, &appointment);
-        assert_eq!(get::<Tag>(&store, tag.head.id), Some(tag.clone()));
-        assert_eq!(get::<Appointment>(&store, appointment.head.id), Some(appointment.clone()));
-        assert_eq!(get::<Appointment>(&store, tag.head.id), None);
-        assert_eq!(get::<Tag>(&store, appointment.head.id), None);
+        assert_eq!(get::<Tag>(&store, tag.id), Some(tag.clone()));
+        assert_eq!(get::<Appointment>(&store, appointment.id), Some(appointment.clone()));
+        assert_eq!(get::<Appointment>(&store, tag.id), None);
+        assert_eq!(get::<Tag>(&store, appointment.id), None);
         assert_eq!(list::<Tag>(&store).unwrap(), [tag]);
         assert_eq!(list::<Appointment>(&store).unwrap(), [appointment]);
     }
@@ -518,14 +517,14 @@ mod tests {
         assert_eq!(list::<Tag>(&store).unwrap().len(), 12);
         let appointments = list::<Appointment>(&store).unwrap();
         assert_eq!(appointments.len(), 1116);
-        let ids: Vec<u32> = appointments.iter().map(|a| a.head.id).collect();
+        let ids: Vec<u32> = appointments.iter().map(|a| a.id).collect();
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
         let resources = tags(&store, Parent::Resource);
         assert_eq!(
             resources.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
             ["Studio 1", "Studio 2", "Studio 3", "Studio 4"]
         );
-        assert_eq!(resources[0].head.id, 1);
+        assert_eq!(resources[0].id, 1);
         assert!(tags(&store, Parent::Status).iter().all(|t| t.uid == 0));
         assert!(resources.iter().all(|t| t.code.is_empty()));
     }

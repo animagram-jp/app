@@ -23,7 +23,6 @@ use crate::{
         Attribute, Command, FnName,
         dom::{Id, Tag},
     },
-    parse,
     time::{Stamp, Zone, from_unix_timestamp_in_ms},
 };
 
@@ -33,8 +32,8 @@ pub enum ObjectError {
 }
 
 /// ```
-/// # use app::object::Head;
-/// let mut head = Head::new(7);
+/// # use app::{bit::Zero, object::Head};
+/// let mut head = Head::ZERO;
 /// head.stamp(946684800000);
 /// let created = head.created;
 /// head.touch(946684860000);
@@ -43,16 +42,15 @@ pub enum ObjectError {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Head {
-    pub id:       u32,
     pub created:  Stamp,
     pub modified: Stamp,
 }
 
-impl Head {
-    pub fn new(id: u32) -> Self {
-        Self { id, created: Stamp::ZERO, modified: Stamp::ZERO }
-    }
+impl Zero for Head {
+    const ZERO: Self = Self { created: Stamp::ZERO, modified: Stamp::ZERO };
+}
 
+impl Head {
     pub fn stamp(&mut self, now_in_ms: u64) {
         self.created = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
         self.modified = self.created;
@@ -65,17 +63,12 @@ impl Head {
 
 impl Input<'_> for Head {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self {
-            id:       u32::decode(input)?,
-            created:  Stamp::decode(input)?,
-            modified: Stamp::decode(input)?,
-        })
+        Some(Self { created: Stamp::decode(input)?, modified: Stamp::decode(input)? })
     }
 }
 
 impl Output for Head {
     fn encode(&self, output: &mut Vec<u8>) {
-        self.id.encode(output);
         self.created.encode(output);
         self.modified.encode(output);
     }
@@ -88,13 +81,23 @@ pub trait Body: Output + for<'a> Input<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record<B: Body> {
+    pub id:   u32,
     pub head: Head,
     pub body: B,
 }
 
 impl<B: Body> Record<B> {
     pub fn new(id: u32, body: B) -> Self {
-        Self { head: Head::new(id), body }
+        Self { id, head: Head::ZERO, body }
+    }
+
+    pub fn decode(id: u32, bytes: &[u8]) -> Option<Self> {
+        let (&kind, mut input) = bytes.split_first()?;
+        if B::Kind::from(kind) != B::KIND {
+            return None;
+        }
+        let record = Self { id, head: Head::decode(&mut input)?, body: B::decode(&mut input)? };
+        input.is_empty().then_some(record)
     }
 }
 
@@ -109,15 +112,6 @@ impl<B: Body> Deref for Record<B> {
 impl<B: Body> DerefMut for Record<B> {
     fn deref_mut(&mut self) -> &mut B {
         &mut self.body
-    }
-}
-
-impl<B: Body> Input<'_> for Record<B> {
-    fn decode(input: &mut &[u8]) -> Option<Self> {
-        if B::Kind::from(u8::decode(input)?) != B::KIND {
-            return None;
-        }
-        Some(Self { head: Head::decode(input)?, body: B::decode(input)? })
     }
 }
 
@@ -142,11 +136,11 @@ pub fn new_uid(now_in_ms: u64) -> u128 {
 // --- store ---
 
 pub fn get<B: Body>(store: &impl FileStore, id: u32) -> Option<Record<B>> {
-    parse(store.get(id)?)
+    Record::decode(id, store.get(id)?)
 }
 
 pub fn set<B: Body>(store: &mut impl FileStore, record: &Record<B>) {
-    store.set(record.head.id, record.to_bytes());
+    store.set(record.id, record.to_bytes());
 }
 
 pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
@@ -154,7 +148,7 @@ pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectErr
     store
         .range(0, u32::MAX)
         .filter(|(_, bytes)| bytes.first() == Some(&kind))
-        .map(|(id, bytes)| parse(bytes).ok_or(ObjectError::Decode(id)))
+        .map(|(id, bytes)| Record::decode(id, bytes).ok_or(ObjectError::Decode(id)))
         .collect()
 }
 

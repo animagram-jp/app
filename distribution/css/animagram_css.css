@@ -319,6 +319,10 @@
         display: block;
         visibility: hidden !important;
     }
+
+    :where(template) {
+        display: none !important;
+    }
 }
 /*
  * SPDX-FileCopyrightText: 2026 Andyou <andyou@animagram.jp>
@@ -584,6 +588,10 @@
         font-style: normal;
         font-variant-ligatures: none; /* per kiso.css:203 */
         font-variation-settings: initial; /* per kiso.css:194 */
+    }
+
+    :where([aria-current]:not([aria-current="false"])) {
+        font-weight: bold;
     }
 
     /* --- forced-color --- */
@@ -852,6 +860,7 @@
 
     *:focus-visible,
     [data-union] > label:has(> input:is([type="radio"], [type="checkbox"]):focus-visible),
+    label:has(> input[type="radio"][role="tab"]:focus-visible),
     :where(input[type="checkbox"], input[type="radio"]):where(:active) {
         outline-color:  var(--color-focus);
         outline-offset: 0;
@@ -3846,14 +3855,30 @@
         opacity:        0;
         pointer-events: none;
         position:       absolute;
+
+        &::after {
+            content: none;
+        }
     }
 
     /* === tablist === */
 
+    label:has(> input[type="radio"][role="tab"]) {
+        position: relative;
+    }
+
     input[type="radio"][role="tab"] {
+        block-size:     100%;
+        inline-size:    100%;
+        inset:          0;
+        margin:         0;
         opacity:        0;
         pointer-events: none;
         position:       absolute;
+
+        &::after {
+            content: none;
+        }
     }
 
     [role="tabpanel"] {
@@ -4648,7 +4673,8 @@
 
     [popovertarget]:not(
         :disabled,
-        [aria-disabled="true"]
+        [aria-disabled="true"],
+        [data-surround="fill"]
     ) {
         color: var(--color-ink);
     }

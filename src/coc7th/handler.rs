@@ -37,7 +37,7 @@ pub enum Dialog {
 }
 
 pub struct Log;
-const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.1" };
+const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2" };
 const INVESTIGATOR_LIST: List =
     List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
 const IMPORT_REQUEST: u32 = 1;
@@ -117,7 +117,7 @@ impl<S: FileStore> Handler<S> {
         };
         self.investigator = imported.investigator;
         if let Some(store) = self.investigators.as_mut() {
-            self.investigator.head.id = store.issue_id();
+            self.investigator.id = store.issue_id();
             object::set(store, &self.investigator);
         }
         let mut commands = sheet_commands(&self.investigator, self.language);
@@ -459,7 +459,7 @@ fn sheet_commands(investigator: &Record<Investigator>, language: Language) -> Ve
     let mut commands = Vec::new();
     commands.push(text(Page::Investigator.to_dom(), investigator.name.clone()));
     let [_, identity_dom] = Management::Identity.dom();
-    commands.push(text(identity_dom, format!("{}", investigator.head.id)));
+    commands.push(text(identity_dom, format!("{}", investigator.id)));
 
     let name_dom = Profile::Name.dom();
     commands.push(value(name_dom[1].clone(), investigator.name.clone()));
@@ -619,7 +619,7 @@ mod handler_tests {
         event::{LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST},
         file_store::{FileStoreError, MemoryStore, Mount},
         host::{Flags, FnName, KeyName, Method, dom},
-        parse, vault,
+        vault,
     };
 
     fn click(handler: &mut Handler<MemoryStore>, id: dom::Id) -> Vec<Command> {
@@ -857,7 +857,7 @@ mod handler_tests {
         let store = handler.investigators.as_ref().unwrap();
         assert_eq!(store.pending().len(), 0);
         assert_eq!(
-            parse::<Record<Investigator>>(store.get(1).unwrap()).map(|s| s.name.clone()),
+            Record::<Investigator>::decode(1, store.get(1).unwrap()).map(|s| s.name.clone()),
             Some(String::from("鏖"))
         );
     }

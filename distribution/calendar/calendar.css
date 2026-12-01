@@ -94,10 +94,6 @@
     padding-inline: 0.25rem;
 }
 
-#main_section_ol-3 > li[aria-current="date"] {
-    font-weight: 600;
-}
-
 #header_input-1 {
     inline-size: 8rem;
 }
