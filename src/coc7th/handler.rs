@@ -25,7 +25,7 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
-    object::{self, Preservation, Record, Toast, ToastPart},
+    object::{self, List, Preservation, Record, Toast, ToastPart},
 };
 
 pub enum Dialog {
@@ -38,6 +38,8 @@ pub enum Dialog {
 
 pub struct Log;
 const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.1" };
+const INVESTIGATOR_LIST: List =
+    List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
 const IMPORT_REQUEST: u32 = 1;
 const STATUS_OK: u16 = 200;
 
@@ -82,16 +84,17 @@ impl<S: FileStore> Handler<S> {
 
     fn option_commands(&self) -> Vec<Command> {
         let saved = self.saved_investigators();
-        (1..=INVESTIGATOR_OPTIONS)
-            .flat_map(|n| {
-                let id = Page::InvestigatorOption(n).to_dom();
+        let mut commands: Vec<Command> = (1..=INVESTIGATOR_OPTIONS)
+            .map(|n| {
                 let found = saved.get(n as usize - 1);
-                [
-                    text(id.clone(), found.map(|record| record.name.clone()).unwrap_or_default()),
-                    toggle(id, Attribute::Hidden, found.is_none()),
-                ]
+                text(
+                    INVESTIGATOR_LIST.to_dom(n),
+                    found.map(|record| record.name.clone()).unwrap_or_default(),
+                )
             })
-            .collect()
+            .collect();
+        commands.extend(INVESTIGATOR_LIST.show(saved.len() as u32));
+        commands
     }
 
     fn choose(&mut self, n: u32) -> Vec<Command> {
@@ -692,10 +695,10 @@ mod handler_tests {
             ]
         );
         let empty: Vec<_> = (1..=INVESTIGATOR_OPTIONS)
-            .flat_map(|n| {
-                let id = Page::InvestigatorOption(n).to_dom();
-                [(id.clone(), None, String::new()), (id, Some(Attribute::Hidden), String::new())]
-            })
+            .map(|n| (Page::InvestigatorOption(n).to_dom(), None, String::new()))
+            .chain((1..=INVESTIGATOR_OPTIONS).map(|n| {
+                (Page::InvestigatorOption(n).to_dom(), Some(Attribute::Hidden), String::new())
+            }))
             .chain([(Page::Preservation.to_dom(), Some(Attribute::Checked), String::new())])
             .collect();
         assert_eq!(store.iter().map(written).collect::<Vec<_>>(), empty);

@@ -32,7 +32,7 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{self, Preservation, Record, Toast, ToastPart},
+    object::{self, List, Preservation, Record, Toast, ToastPart},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -41,6 +41,11 @@ use crate::{
 };
 
 const AXIS_ELEMENT_MAX_COUNTS: [u32; 2] = [7, 4];
+const DAY_LIST: List = List::new(|n| Target::Day(n).to_dom(), AXIS_ELEMENT_MAX_COUNTS[0]);
+const RESOURCE_LIST: List = List::new(
+    |n| Target::Resource(n).to_dom(),
+    AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1],
+);
 const CARD_POOL: usize = 380;
 const DRAG_Z_INDEX: i32 = 1000;
 const HANDLE_IN_REM: f64 = 0.5;
@@ -1675,13 +1680,11 @@ impl<S: FileStore> Handler<S> {
                 StyleValue::Text(format!("repeat({days}, 1fr)")),
             ),
         ];
-        for n in 1..=AXIS_ELEMENT_MAX_COUNTS[0] {
-            commands.push(hidden(Target::Day(n).to_dom(), n > days));
-        }
+        commands.extend(DAY_LIST.show(days));
         commands.extend(self.date_commands());
         let resources = self.tags(Parent::Resource);
+        commands.extend(RESOURCE_LIST.show(if self.month() { 0 } else { columns }));
         for n in 1..=AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1] {
-            commands.push(hidden(Target::Resource(n).to_dom(), self.month() || n > columns));
             commands.push(self.resource_text(&resources, n));
         }
         for axis in AXES {
