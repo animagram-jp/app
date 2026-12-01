@@ -35,23 +35,26 @@ pub enum ObjectError {
 /// # use app::{bit::Zero, object::Head};
 /// let mut head = Head::ZERO;
 /// head.stamp(946684800000);
-/// let created = head.created;
+/// let (identifier, created) = (head.identifier, head.created);
+/// assert_ne!(identifier, 0);
 /// head.touch(946684860000);
-/// assert_eq!(head.created, created);
+/// assert_eq!((head.identifier, head.created), (identifier, created));
 /// assert_ne!(head.modified, created);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Head {
-    pub created:  Stamp,
-    pub modified: Stamp,
+    pub identifier: u128,
+    pub created:    Stamp,
+    pub modified:   Stamp,
 }
 
 impl Zero for Head {
-    const ZERO: Self = Self { created: Stamp::ZERO, modified: Stamp::ZERO };
+    const ZERO: Self = Self { identifier: 0, created: Stamp::ZERO, modified: Stamp::ZERO };
 }
 
 impl Head {
     pub fn stamp(&mut self, now_in_ms: u64) {
+        self.identifier = new_identifier(now_in_ms);
         self.created = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
         self.modified = self.created;
     }
@@ -63,12 +66,17 @@ impl Head {
 
 impl Input<'_> for Head {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self { created: Stamp::decode(input)?, modified: Stamp::decode(input)? })
+        Some(Self {
+            identifier: u128::decode(input)?,
+            created:    Stamp::decode(input)?,
+            modified:   Stamp::decode(input)?,
+        })
     }
 }
 
 impl Output for Head {
     fn encode(&self, output: &mut Vec<u8>) {
+        self.identifier.encode(output);
         self.created.encode(output);
         self.modified.encode(output);
     }
@@ -124,7 +132,7 @@ impl<B: Body> Output for Record<B> {
     }
 }
 
-pub fn new_uid(now_in_ms: u64) -> u128 {
+pub fn new_identifier(now_in_ms: u64) -> u128 {
     let unix_timestamp_in_ms = u128::from(now_in_ms);
     let mut bytes = [0u8; 10];
     getrandom::fill(&mut bytes).unwrap();

@@ -67,14 +67,13 @@ crate::enumerate! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     pub parent: Parent,
-    pub uid:    u128,
     pub code:   String,
     pub label:  String,
 }
 
 impl Tag {
-    pub fn new(parent: Parent, uid: u128, code: &str, label: &str) -> Self {
-        Self { parent, uid, code: String::from(code), label: String::from(label) }
+    pub fn new(parent: Parent, code: &str, label: &str) -> Self {
+        Self { parent, code: String::from(code), label: String::from(label) }
     }
 }
 
@@ -87,7 +86,6 @@ impl Input<'_> for Tag {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         Some(Self {
             parent: Parent::from(u8::decode(input)?),
-            uid:    u128::decode(input)?,
             code:   String::decode(input)?,
             label:  String::decode(input)?,
         })
@@ -97,7 +95,6 @@ impl Input<'_> for Tag {
 impl Output for Tag {
     fn encode(&self, output: &mut Vec<u8>) {
         u8::from(self.parent).encode(output);
-        self.uid.encode(output);
         self.code.encode(output);
         self.label.encode(output);
     }
@@ -124,7 +121,6 @@ impl Output for Place {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Appointment {
-    pub uid:      u128,
     pub places:   Vec<Place>,
     pub start:    Length,
     pub end:      Length,
@@ -145,7 +141,6 @@ impl Appointment {
         note: &str,
     ) -> Self {
         Self {
-            uid: 0,
             places: places.to_vec(),
             start,
             end,
@@ -167,7 +162,6 @@ impl Input<'_> for Appointment {
         let minutes =
             |input: &mut &[u8]| Some(Length::new(Unit::Minute, u64::from(u16::decode(input)?)));
         Some(Self {
-            uid:      u128::decode(input)?,
             places:   Vec::decode(input)?,
             start:    minutes(input)?,
             end:      minutes(input)?,
@@ -181,7 +175,6 @@ impl Input<'_> for Appointment {
 
 impl Output for Appointment {
     fn encode(&self, output: &mut Vec<u8>) {
-        self.uid.encode(output);
         self.places.encode(output);
         let minutes = |length: Length| {
             length.total(Unit::Minute).and_then(|m| u16::try_from(m).ok()).unwrap_or(u16::MAX)
@@ -225,14 +218,16 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
     let page = |name: &str| field(&root, name)?.as_array().ok_or_else(|| shape(name));
     let mut staged: Vec<(u32, Vec<u8>)> = Vec::new();
 
-    let mut uids: BTreeSet<u128> = BTreeSet::new();
+    let mut identifiers: BTreeSet<u128> = BTreeSet::new();
     for item in page("resources")? {
-        let (uid, name) = (uid(item, "uid")?, text(item, "name")?);
-        if !uids.insert(uid) {
-            return Err(format_error("uid", &format!("{uid}")));
+        let (identifier, name) = (identifier(item, "uid")?, text(item, "name")?);
+        if !identifiers.insert(identifier) {
+            return Err(format_error("uid", &format!("{identifier}")));
         }
         let id = store.issue_id();
-        staged.push((id, Record::new(id, Tag::new(Parent::Resource, uid, "", name)).to_bytes()));
+        let mut record = Record::new(id, Tag::new(Parent::Resource, "", name));
+        record.head.identifier = identifier;
+        staged.push((id, record.to_bytes()));
     }
     for (name, parent) in [("statuses", Parent::Status), ("categories", Parent::Category)] {
         let mut codes: BTreeSet<&str> = BTreeSet::new();
@@ -242,15 +237,15 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
                 return Err(format_error(name, code));
             }
             let id = store.issue_id();
-            staged.push((id, Record::new(id, Tag::new(parent, 0, code, label)).to_bytes()));
+            staged.push((id, Record::new(id, Tag::new(parent, code, label)).to_bytes()));
         }
     }
 
-    let mut uids: BTreeSet<u128> = BTreeSet::new();
+    let mut identifiers: BTreeSet<u128> = BTreeSet::new();
     for item in page("appointments")? {
-        let uid = uid(item, "uid")?;
-        if !uids.insert(uid) {
-            return Err(format_error("uid", &format!("{uid}")));
+        let identifier = identifier(item, "uid")?;
+        if !identifiers.insert(identifier) {
+            return Err(format_error("uid", &format!("{identifier}")));
         }
         let places = field(item, "places")?
             .as_array()
@@ -259,16 +254,16 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
             .map(|place| {
                 Ok(Place {
                     day:      parse_date(text(place, "day")?)?,
-                    resource: self::uid(place, "resource_uid")?,
+                    resource: self::identifier(place, "resource_uid")?,
                 })
             })
             .collect::<Result<Vec<_>, CalendarError>>()?;
         u16::try_from(places.len())
             .map_err(|_| format_error("places", &format!("{}", places.len())))?;
         if places.is_empty() {
-            return Err(format_error("places", &format!("appointment {uid}")));
+            return Err(format_error("places", &format!("appointment {identifier}")));
         }
-        let mut appointment = Appointment::new(
+        let appointment = Appointment::new(
             &places,
             parse_time(text(item, "start")?)?,
             parse_time(text(item, "end")?)?,
@@ -277,9 +272,10 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
             text(item, "status")?,
             text(item, "note")?,
         );
-        appointment.uid = uid;
         let id = store.issue_id();
-        staged.push((id, Record::new(id, appointment).to_bytes()));
+        let mut record = Record::new(id, appointment);
+        record.head.identifier = identifier;
+        staged.push((id, record.to_bytes()));
     }
 
     for (id, bytes) in staged {
@@ -301,7 +297,7 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
                 .map(|c| json!({"day": date(c.day), "resource_uid": format!("{}", c.resource)}))
                 .collect();
             json!({
-                "uid": format!("{}", a.uid),
+                "uid": format!("{}", a.head.identifier),
                 "places": places,
                 "start": add(anchor, a.start).map_or_else(String::new, |stamp| {
                     display(stamp, Language::Ja, HOUR_MINUTE, Format::Iso)
@@ -319,7 +315,7 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
     let root = json!({
         "resources": tags(store, Parent::Resource)
             .iter()
-            .map(|r| json!({"uid": format!("{}", r.uid), "name": r.label}))
+            .map(|r| json!({"uid": format!("{}", r.head.identifier), "name": r.label}))
             .collect::<Vec<_>>(),
         "statuses": tags(store, Parent::Status).iter().map(option).collect::<Vec<_>>(),
         "categories": tags(store, Parent::Category).iter().map(option).collect::<Vec<_>>(),
@@ -338,8 +334,8 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, CalendarError> {
     Ok(text)
 }
 
-fn uid(value: &Value, key: &str) -> Result<u128, CalendarError> {
-    parse_uid(text(value, key)?)
+fn identifier(value: &Value, key: &str) -> Result<u128, CalendarError> {
+    parse_identifier(text(value, key)?)
 }
 
 fn shape(key: &str) -> CalendarError {
@@ -349,11 +345,11 @@ fn shape(key: &str) -> CalendarError {
 // --- text ---
 
 /// ```
-/// # use app::calendar::parse_uid;
-/// assert_eq!(parse_uid("340282366920938463463374607431768211455").unwrap(), u128::MAX);
-/// assert!(parse_uid("0x1").is_err());
+/// # use app::calendar::parse_identifier;
+/// assert_eq!(parse_identifier("340282366920938463463374607431768211455").unwrap(), u128::MAX);
+/// assert!(parse_identifier("0x1").is_err());
 /// ```
-pub fn parse_uid(text: &str) -> Result<u128, CalendarError> {
+pub fn parse_identifier(text: &str) -> Result<u128, CalendarError> {
     text.parse().map_err(|_| format_error("uid", text))
 }
 
@@ -420,12 +416,18 @@ mod tests {
     use super::*;
     use crate::{
         file_store::{MemoryHandles, MemoryStore},
-        object::{exists, get, list, new_uid, set},
+        object::{exists, get, list, set},
         time::pack,
     };
 
     fn at(hour: u64, minute: u64) -> Length {
         Length::new(Unit::Hour, hour).with(Unit::Minute, minute)
+    }
+
+    fn resource(id: u32, identifier: u128, label: &str) -> Record<Tag> {
+        let mut record = Record::new(id, Tag::new(Parent::Resource, "", label));
+        record.head.identifier = identifier;
+        record
     }
 
     fn sample() -> Vec<u8> {
@@ -452,7 +454,7 @@ mod tests {
     #[test]
     fn a_record_survives_the_byte_round_trip() {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        let mut tag = Record::new(store.issue_id(), Tag::new(Parent::Status, 0, "done", "完了"));
+        let mut tag = Record::new(store.issue_id(), Tag::new(Parent::Status, "done", "完了"));
         tag.head.stamp(946684800000);
         let mut appointment = Record::new(
             store.issue_id(),
@@ -469,7 +471,6 @@ mod tests {
                 "note\n",
             ),
         );
-        appointment.uid = new_uid(946684800000);
         appointment.head.stamp(946684800000);
         appointment.head.touch(946684860000);
         set(&mut store, &tag);
@@ -525,7 +526,7 @@ mod tests {
             ["Studio 1", "Studio 2", "Studio 3", "Studio 4"]
         );
         assert_eq!(resources[0].id, 1);
-        assert!(tags(&store, Parent::Status).iter().all(|t| t.uid == 0));
+        assert!(tags(&store, Parent::Status).iter().all(|t| t.head.identifier == 0));
         assert!(resources.iter().all(|t| t.code.is_empty()));
     }
 
@@ -540,7 +541,7 @@ mod tests {
         let mut store = imported();
         let resources = tags(&store, Parent::Resource);
         let mut first = list::<Appointment>(&store).unwrap().remove(0);
-        first.places[0].resource = resources[3].uid;
+        first.places[0].resource = resources[3].head.identifier;
         first.start = at(11, 0);
         first.end = at(12, 15);
         set(&mut store, &first);
@@ -548,7 +549,10 @@ mod tests {
         let edited = &document["appointments"][0];
         assert_eq!(edited["start"], "11:00");
         assert_eq!(edited["end"], "12:15");
-        assert_eq!(edited["places"][0]["resource_uid"], format!("{}", resources[3].uid));
+        assert_eq!(
+            edited["places"][0]["resource_uid"],
+            format!("{}", resources[3].head.identifier)
+        );
     }
 
     #[test]
@@ -577,9 +581,9 @@ mod tests {
         let text = String::from_utf8(sample()).unwrap();
         assert!(rejected(&text.replacen("\"start\": \"", "\"start\": \"x", 1)));
         assert!(rejected(&text.replacen("\"uid\": \"", "\"uid\": \"0x", 1)));
-        let uids: Vec<&str> =
+        let identifiers: Vec<&str> =
             text.split("\"uid\": \"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
-        assert!(rejected(&text.replacen(uids[1], uids[0], 1)));
+        assert!(rejected(&text.replacen(identifiers[1], identifiers[0], 1)));
         assert!(rejected(&text.replacen("\"code\": \"checked_in\"", "\"code\": \"scheduled\"", 1)));
         let shared = text.replacen("\"code\": \"follow_up\"", "\"code\": \"scheduled\"", 1);
         assert!(
@@ -630,9 +634,9 @@ mod tests {
                 "",
             ),
         );
-        booking.uid = new_uid(0);
+        booking.head.stamp(0);
         set(&mut store, &booking);
-        set(&mut store, &Record::new(gone, Tag::new(Parent::Resource, 42, "", "gone")));
+        set(&mut store, &resource(gone, 42, "gone"));
         store.save().unwrap();
 
         store.delete(gone);
@@ -640,12 +644,12 @@ mod tests {
         let mut reopened = MemoryStore::new(disk).unwrap();
         let id = reopened.issue_id();
         assert_eq!(id, gone, "the id of the deleted record is issued again");
-        set(&mut reopened, &Record::new(id, Tag::new(Parent::Resource, 43, "", "new")));
+        set(&mut reopened, &resource(id, 43, "new"));
 
         let resources = tags(&reopened, Parent::Resource);
         let place = list::<Appointment>(&reopened).unwrap()[0].places[0];
         assert_eq!(resources.len(), 1);
-        assert!(resources.iter().all(|r| r.uid != place.resource));
+        assert!(resources.iter().all(|r| r.head.identifier != place.resource));
         assert_eq!(get::<Appointment>(&reopened, booked), Some(booking));
     }
 }
