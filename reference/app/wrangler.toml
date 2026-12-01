@@ -1,5 +1,5 @@
 name = "animagram-app"
-compatibility_date = "2026-10-04"
+compatibility_date = "2026-12-01"
 
 [[routes]]
 pattern = "app.animagram.jp"
