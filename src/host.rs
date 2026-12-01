@@ -12,27 +12,10 @@ use arbitrary_int::{traits::Integer, u1, u2};
 
 use crate::{
     Error, Input, Output, bit,
-    event::{Event, FetchChunk, WindowEvent},
+    event::{Event, ResponseChunk, WindowEvent},
 };
 
-// === send operation ===
-
-pub const OPERATION_SET_TEXT: u8 = 1;
-pub const OPERATION_SET_VALUE: u8 = 2;
-pub const OPERATION_SET_ATTRIBUTE: u8 = 3;
-pub const OPERATION_REMOVE_ATTRIBUTE: u8 = 4;
-pub const OPERATION_ADD_CLASS: u8 = 5;
-pub const OPERATION_REMOVE_CLASS: u8 = 6;
-pub const OPERATION_SET_STYLE: u8 = 7;
-pub const OPERATION_REMOVE_STYLE: u8 = 8;
-pub const OPERATION_SHOW_MODAL: u8 = 9;
-pub const OPERATION_CLOSE: u8 = 10;
-pub const OPERATION_FOCUS: u8 = 11;
-pub const OPERATION_JS_FN: u8 = 12;
-pub const OPERATION_ERROR: u8 = 13;
-pub const OPERATION_FETCH: u8 = 14;
-pub const OPERATION_RELOAD: u8 = 15;
-pub const OPERATION_READ_FILE: u8 = 16;
+// === send commands ===
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -52,92 +35,163 @@ pub enum Command {
     Reload,
     Error { error: Error },
     ReadFile { id: dom::Id, request: u32 },
+    SetQueryParameter { value: String },
+    SetTimeout { request: u32, delay_in_ms: u32 },
 }
 
+/// init.js::COMMAND_IDENTIFIER
+///
 /// ```
-/// # use app::{Output, host::{Command, dom, OPERATION_FOCUS}};
-/// let mut frame = Vec::new();
-/// Command::Focus { id: dom::Id::new(&[(dom::Tag::Body, None)]) }.encode(&mut frame);
-/// assert_eq!(frame[0], OPERATION_FOCUS);
+/// # use app::host::init_js;
+/// # use std::collections::BTreeSet;
+/// # use app::{
+/// #     Error, Output,
+/// #     event::EventError,
+/// #     host::{Attribute, ClassName, Command, FnName, Method, StyleProperty, StyleValue, dom},
+/// # };
+/// fn name(command: &Command) -> &'static str {
+///     match command {
+///         Command::SetText { .. } => "SET_TEXT",
+///         Command::SetValue { .. } => "SET_VALUE",
+///         Command::SetAttribute { .. } => "SET_ATTRIBUTE",
+///         Command::RemoveAttribute { .. } => "REMOVE_ATTRIBUTE",
+///         Command::AddClass { .. } => "ADD_CLASS",
+///         Command::RemoveClass { .. } => "REMOVE_CLASS",
+///         Command::SetStyle { .. } => "SET_STYLE",
+///         Command::RemoveStyle { .. } => "REMOVE_STYLE",
+///         Command::ShowModal { .. } => "SHOW_MODAL",
+///         Command::Close { .. } => "CLOSE",
+///         Command::Focus { .. } => "FOCUS",
+///         Command::JsFn { .. } => "JS_FN",
+///         Command::Error { .. } => "ERROR",
+///         Command::Fetch { .. } => "FETCH",
+///         Command::Reload => "RELOAD",
+///         Command::ReadFile { .. } => "READ_FILE",
+///         Command::SetQueryParameter { .. } => "SET_QUERY_PARAMETER",
+///         Command::SetTimeout { .. } => "SET_TIMEOUT",
+///     }
+/// }
+/// let id = dom::Id::new(&[(dom::Tag::Body, None)]);
+/// let commands = [
+///     Command::SetText { id: id.clone(), value: String::new() },
+///     Command::SetValue { id: id.clone(), value: String::new() },
+///     Command::SetAttribute { id: id.clone(), attribute: Attribute::Hidden, value: String::new() },
+///     Command::RemoveAttribute { id: id.clone(), attribute: Attribute::Hidden },
+///     Command::AddClass { id: id.clone(), value: ClassName::Show },
+///     Command::RemoveClass { id: id.clone(), value: ClassName::Show },
+///     Command::SetStyle {
+///         id:       id.clone(),
+///         property: StyleProperty::Width,
+///         value:    StyleValue::Integer(0),
+///     },
+///     Command::RemoveStyle { id: id.clone(), property: StyleProperty::Width },
+///     Command::ShowModal { id: id.clone() },
+///     Command::Close { id: id.clone() },
+///     Command::Focus { id: id.clone() },
+///     Command::JsFn { id: id.clone(), name: FnName::ShowToast },
+///     Command::Error { error: Error::Event(EventError::Decode) },
+///     Command::Fetch { request: 0, method: Method::Get, path: String::new(), body: Vec::new() },
+///     Command::Reload,
+///     Command::ReadFile { id: id.clone(), request: 0 },
+///     Command::SetQueryParameter { value: String::new() },
+///     Command::SetTimeout { request: 0, delay_in_ms: 0 },
+/// ];
+/// let names: Vec<_> = init_js::object("COMMAND_IDENTIFIER").into_iter().map(|(name, _)| name).collect();
+/// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
+/// assert_eq!(init_js::references("COMMAND_IDENTIFIER"), BTreeSet::from_iter(names));
+/// for command in &commands {
+///     let mut frame = Vec::new();
+///     command.encode(&mut frame);
+///     assert_eq!(frame[0], init_js::command(name(command)), "{}", name(command));
+/// }
 /// ```
 impl Output for Command {
     fn encode(&self, frame: &mut Vec<u8>) {
         match *self {
             Command::SetText { ref id, ref value } => {
-                frame.push(OPERATION_SET_TEXT);
+                frame.push(1);
                 id.encode(frame);
                 str::encode(value, frame);
             }
             Command::SetValue { ref id, ref value } => {
-                frame.push(OPERATION_SET_VALUE);
+                frame.push(2);
                 id.encode(frame);
                 str::encode(value, frame);
             }
             Command::SetAttribute { ref id, attribute, ref value } => {
-                frame.push(OPERATION_SET_ATTRIBUTE);
+                frame.push(3);
                 id.encode(frame);
                 attribute.encode(frame);
                 str::encode(value, frame);
             }
             Command::RemoveAttribute { ref id, attribute } => {
-                frame.push(OPERATION_REMOVE_ATTRIBUTE);
+                frame.push(4);
                 id.encode(frame);
                 attribute.encode(frame);
             }
             Command::AddClass { ref id, value } => {
-                frame.push(OPERATION_ADD_CLASS);
+                frame.push(5);
                 id.encode(frame);
                 value.encode(frame);
             }
             Command::RemoveClass { ref id, value } => {
-                frame.push(OPERATION_REMOVE_CLASS);
+                frame.push(6);
                 id.encode(frame);
                 value.encode(frame);
             }
             Command::SetStyle { ref id, property, ref value } => {
-                frame.push(OPERATION_SET_STYLE);
+                frame.push(7);
                 id.encode(frame);
                 property.encode(frame);
                 value.encode(frame);
             }
             Command::RemoveStyle { ref id, property } => {
-                frame.push(OPERATION_REMOVE_STYLE);
+                frame.push(8);
                 id.encode(frame);
                 property.encode(frame);
             }
             Command::ShowModal { ref id } => {
-                frame.push(OPERATION_SHOW_MODAL);
+                frame.push(9);
                 id.encode(frame);
             }
             Command::Close { ref id } => {
-                frame.push(OPERATION_CLOSE);
+                frame.push(10);
                 id.encode(frame);
             }
             Command::Focus { ref id } => {
-                frame.push(OPERATION_FOCUS);
+                frame.push(11);
                 id.encode(frame);
             }
             Command::JsFn { ref id, name } => {
-                frame.push(OPERATION_JS_FN);
+                frame.push(12);
                 id.encode(frame);
                 name.encode(frame);
             }
             Command::Fetch { request, method, ref path, ref body } => {
-                frame.push(OPERATION_FETCH);
+                frame.push(14);
                 request.encode(frame);
                 method.encode(frame);
                 str::encode(path, frame);
                 <[u8]>::encode(body, frame);
             }
-            Command::Reload => frame.push(OPERATION_RELOAD),
+            Command::Reload => frame.push(15),
             Command::Error { ref error } => {
-                frame.push(OPERATION_ERROR);
+                frame.push(13);
                 error.encode(frame);
             }
             Command::ReadFile { ref id, request } => {
-                frame.push(OPERATION_READ_FILE);
+                frame.push(16);
                 id.encode(frame);
                 request.encode(frame);
+            }
+            Command::SetQueryParameter { ref value } => {
+                frame.push(17);
+                str::encode(value, frame);
+            }
+            Command::SetTimeout { request, delay_in_ms } => {
+                frame.push(18);
+                request.encode(frame);
+                delay_in_ms.encode(frame);
             }
         }
     }
@@ -222,6 +276,30 @@ bit::field! {
 }
 
 bit::composite! {
+    /// init.js::key_flags
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::{bit::Composite, host::{Alt, Ctrl, Flags, Meta, PointerButton, Repeat, Shift}};
+    /// let body = init_js::function("key_flags");
+    /// let shifts: Vec<u32> = body
+    ///     .split("<< ")
+    ///     .skip(1)
+    ///     .map(|rest| rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap())
+    ///     .collect();
+    /// assert!(body.contains("return button_index(e)\n"));
+    /// assert_eq!(<Flags as Composite<PointerButton>>::POSITION, 0);
+    /// assert_eq!(
+    ///     shifts,
+    ///     [
+    ///         <Flags as Composite<Alt>>::POSITION,
+    ///         <Flags as Composite<Ctrl>>::POSITION,
+    ///         <Flags as Composite<Meta>>::POSITION,
+    ///         <Flags as Composite<Repeat>>::POSITION,
+    ///         <Flags as Composite<Shift>>::POSITION,
+    ///     ]
+    /// );
+    /// ```
     pub struct Flags { PointerButton, Alt, Ctrl, Meta, Repeat, Shift }
 }
 
@@ -262,7 +340,23 @@ impl CanvasEvent {
 }
 
 crate::enumerate! {
-    /// init.js key_flags BUTTONS
+    /// init.js::BUTTONS
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::PointerButton;
+    /// # use arbitrary_int::u2;
+    /// let js = init_js::array("BUTTONS");
+    /// let mut sorted = js.clone();
+    /// sorted.sort();
+    /// for (i, name) in sorted.iter().enumerate() {
+    ///     let button = PointerButton::from(u2::new(i as u8 + 1));
+    ///     assert_eq!(&format!("{button:?}").to_lowercase(), name, "rank {i}");
+    /// }
+    /// assert_eq!(js, ["main", "auxiliary", "secondary"]);
+    /// assert_eq!(PointerButton::LIST.len(), js.len() + 1);
+    /// assert_eq!(PointerButton::from(u2::new(0)), PointerButton::Other);
+    /// ```
     pub PointerButton(u2) {
         Other,
         Auxiliary,
@@ -271,10 +365,38 @@ crate::enumerate! {
     }
 }
 
+/// init.js::ATTRIBUTES
+///
+/// ```
+/// # use app::host::init_js;
+/// # use app::host::Attribute;
+/// let variants = [
+///     (Attribute::AriaCurrent as usize, "aria-current"),
+///     (Attribute::Checked as usize, "checked"),
+///     (Attribute::Content as usize, "content"),
+///     (Attribute::DataColorScheme as usize, "data-color-scheme"),
+///     (Attribute::DataInlineAlign as usize, "data-inline-align"),
+///     (Attribute::DataSurround as usize, "data-surround"),
+///     (Attribute::Disabled as usize, "disabled"),
+///     (Attribute::Hidden as usize, "hidden"),
+///     (Attribute::Href as usize, "href"),
+///     (Attribute::Lang as usize, "lang"),
+///     (Attribute::Max as usize, "max"),
+///     (Attribute::Src as usize, "src"),
+///     (Attribute::Type as usize, "type"),
+/// ];
+/// let js = init_js::array("ATTRIBUTES");
+/// assert_eq!(js[0], "");
+/// assert_eq!(js.len(), variants.len() + 1);
+/// for (value, name) in variants {
+///     assert_eq!(js[value], name, "{value}");
+/// }
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Attribute {
     AriaCurrent = 1,
     Checked,
+    Content,
     DataColorScheme,
     DataInlineAlign,
     DataSurround,
@@ -287,12 +409,48 @@ pub enum Attribute {
     Type,
 }
 
+/// init.js::CLASS_NAMES
+///
+/// ```
+/// # use app::host::init_js;
+/// # use app::host::ClassName;
+/// let variants = [
+///     (ClassName::Hide as usize, "hide"),
+///     (ClassName::Show as usize, "show"),
+/// ];
+/// let js = init_js::array("CLASS_NAMES");
+/// assert_eq!(js[0], "");
+/// assert_eq!(js.len(), variants.len() + 1);
+/// for (value, name) in variants {
+///     assert_eq!(js[value], name, "{value}");
+/// }
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClassName {
     Hide = 1,
     Show,
 }
 
+/// init.js::STYLE_KEYWORDS
+///
+/// ```
+/// # use app::host::init_js;
+/// # use app::host::Keyword;
+/// let variants = [
+///     (Keyword::Default as usize, "default"),
+///     (Keyword::EwResize as usize, "ew-resize"),
+///     (Keyword::Grab as usize, "grab"),
+///     (Keyword::NeswResize as usize, "nesw-resize"),
+///     (Keyword::NsResize as usize, "ns-resize"),
+///     (Keyword::NwseResize as usize, "nwse-resize"),
+/// ];
+/// let js = init_js::array("STYLE_KEYWORDS");
+/// assert_eq!(js[0], "");
+/// assert_eq!(js.len(), variants.len() + 1);
+/// for (value, name) in variants {
+///     assert_eq!(js[value], name, "{value}");
+/// }
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Keyword {
     Default = 1,
@@ -303,6 +461,29 @@ pub enum Keyword {
     NwseResize,
 }
 
+/// init.js::STYLE_PROPERTIES
+///
+/// ```
+/// # use app::host::init_js;
+/// # use app::host::StyleProperty;
+/// let variants = [
+///     (StyleProperty::Background as usize, "background"),
+///     (StyleProperty::Color as usize, "color"),
+///     (StyleProperty::Cursor as usize, "cursor"),
+///     (StyleProperty::GridTemplateColumns as usize, "grid-template-columns"),
+///     (StyleProperty::GridTemplateRows as usize, "grid-template-rows"),
+///     (StyleProperty::Height as usize, "height"),
+///     (StyleProperty::Translate as usize, "translate"),
+///     (StyleProperty::Width as usize, "width"),
+///     (StyleProperty::ZIndex as usize, "z-index"),
+/// ];
+/// let js = init_js::array("STYLE_PROPERTIES");
+/// assert_eq!(js[0], "");
+/// assert_eq!(js.len(), variants.len() + 1);
+/// for (value, name) in variants {
+///     assert_eq!(js[value], name, "{value}");
+/// }
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StyleProperty {
     Background = 1,
@@ -316,6 +497,28 @@ pub enum StyleProperty {
     ZIndex,
 }
 
+/// init.js::STYLE_UNITS
+///
+/// ```
+/// # use app::host::init_js;
+/// # use app::host::Unit;
+/// let variants = [
+///     (Unit::Em as usize, "em"),
+///     (Unit::Percentage as usize, "%"),
+///     (Unit::Px as usize, "px"),
+///     (Unit::Rem as usize, "rem"),
+///     (Unit::Vh as usize, "vh"),
+///     (Unit::Vmax as usize, "vmax"),
+///     (Unit::Vmin as usize, "vmin"),
+///     (Unit::Vw as usize, "vw"),
+/// ];
+/// let js = init_js::array("STYLE_UNITS");
+/// assert_eq!(js[0], "");
+/// assert_eq!(js.len(), variants.len() + 1);
+/// for (value, name) in variants {
+///     assert_eq!(js[value], name, "{value}");
+/// }
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Unit {
     Em = 1,
@@ -328,6 +531,36 @@ pub enum Unit {
     Vw,
 }
 
+/// init.js::get_style_value
+///
+/// ```
+/// # use app::host::init_js;
+/// # use std::collections::BTreeSet;
+/// # use app::{Output, host::{Keyword, StyleValue, Unit}};
+/// let values = [
+///     StyleValue::Integer(0),
+///     StyleValue::Keyword(Keyword::Default),
+///     StyleValue::Length(0.0, Unit::Px),
+///     StyleValue::List(Vec::new()),
+///     StyleValue::Number(0.0),
+///     StyleValue::Text(String::new()),
+/// ];
+/// let tags: BTreeSet<u8> = values
+///     .iter()
+///     .map(|value| {
+///         let mut frame = Vec::new();
+///         value.encode(&mut frame);
+///         frame[0]
+///     })
+///     .collect();
+/// let cases: BTreeSet<u8> = init_js::function("get_style_value")
+///     .split("case ")
+///     .skip(1)
+///     .map(|rest| rest[..rest.find(':').unwrap()].parse().unwrap())
+///     .collect();
+/// assert_eq!(tags.len(), values.len());
+/// assert_eq!(tags, cases);
+/// ```
 #[derive(Clone, PartialEq, Debug)]
 pub enum StyleValue {
     Integer(i32),
@@ -373,6 +606,25 @@ impl Output for StyleValue {
     }
 }
 
+/// init.js::FN_NAMES
+///
+/// ```
+/// # use app::host::init_js;
+/// # use app::host::FnName;
+/// let variants = [
+///     (FnName::CopyText as usize, "copy_text"),
+///     (FnName::ExitFullscreen as usize, "exit_fullscreen"),
+///     (FnName::HideToast as usize, "hide_toast"),
+///     (FnName::RequestFullscreen as usize, "request_fullscreen"),
+///     (FnName::ShowToast as usize, "show_toast"),
+/// ];
+/// let js = init_js::array("FN_NAMES");
+/// assert_eq!(js[0], "");
+/// assert_eq!(js.len(), variants.len() + 1);
+/// for (value, name) in variants {
+///     assert_eq!(js[value], name, "{value}");
+/// }
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FnName {
     CopyText = 1,
@@ -382,6 +634,24 @@ pub enum FnName {
     ShowToast,
 }
 
+/// init.js::METHODS
+///
+/// ```
+/// # use app::host::init_js;
+/// # use app::host::Method;
+/// let variants = [
+///     (Method::Delete as usize, "DELETE"),
+///     (Method::Get as usize, "GET"),
+///     (Method::Post as usize, "POST"),
+///     (Method::Put as usize, "PUT"),
+/// ];
+/// let js = init_js::array("METHODS");
+/// assert_eq!(js[0], "");
+/// assert_eq!(js.len(), variants.len() + 1);
+/// for (value, name) in variants {
+///     assert_eq!(js[value], name, "{value}");
+/// }
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Method {
     Delete = 1,
@@ -391,7 +661,19 @@ pub enum Method {
 }
 
 crate::enumerate! {
-    /// init.js EVENT_TYPES
+    /// init.js::EVENT_TYPES
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::EventType;
+    /// let js = init_js::array("EVENT_TYPES");
+    /// assert_eq!(js[0], "");
+    /// for (i, name) in js.iter().enumerate().skip(1) {
+    ///     assert_eq!(&format!("{:?}", EventType::from(i as u8)).to_lowercase(), name, "index {i}");
+    /// }
+    /// assert_eq!(EventType::from(js.len() as u8), EventType::Other);
+    /// assert_eq!(EventType::from(0), EventType::Other);
+    /// ```
     pub EventType(u8) {
         Other,
         Cancel,
@@ -418,6 +700,76 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
+    /// init.js::KEY_NAMES
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::KeyName;
+    /// const SYMBOLS: [(&str, &str); 42] = [
+    ///     ("Ampersand", "&"),
+    ///     ("Apostrophe", "'"),
+    ///     ("Asterisk", "*"),
+    ///     ("CircumflexAccent", "^"),
+    ///     ("Colon", ":"),
+    ///     ("Comma", ","),
+    ///     ("CommercialAt", "@"),
+    ///     ("DigitEight", "8"),
+    ///     ("DigitFive", "5"),
+    ///     ("DigitFour", "4"),
+    ///     ("DigitNine", "9"),
+    ///     ("DigitOne", "1"),
+    ///     ("DigitSeven", "7"),
+    ///     ("DigitSix", "6"),
+    ///     ("DigitThree", "3"),
+    ///     ("DigitTwo", "2"),
+    ///     ("DigitZero", "0"),
+    ///     ("DollarSign", "$"),
+    ///     ("EqualsSign", "="),
+    ///     ("ExclamationMark", "!"),
+    ///     ("FullStop", "."),
+    ///     ("GraveAccent", "`"),
+    ///     ("GreaterThanSign", ">"),
+    ///     ("HyphenMinus", "-"),
+    ///     ("LeftCurlyBracket", "{"),
+    ///     ("LeftParenthesis", "("),
+    ///     ("LeftSquareBracket", "["),
+    ///     ("LessThanSign", "<"),
+    ///     ("LowLine", "_"),
+    ///     ("NumberSign", "#"),
+    ///     ("PercentSign", "%"),
+    ///     ("PlusSign", "+"),
+    ///     ("QuestionMark", "?"),
+    ///     ("QuotationMark", "\""),
+    ///     ("ReverseSolidus", "\\"),
+    ///     ("RightCurlyBracket", "}"),
+    ///     ("RightParenthesis", ")"),
+    ///     ("RightSquareBracket", "]"),
+    ///     ("Semicolon", ";"),
+    ///     ("Solidus", "/"),
+    ///     ("Tilde", "~"),
+    ///     ("VerticalLine", "|"),
+    /// ];
+    /// fn key_string(key: KeyName) -> String {
+    ///     let name = format!("{key:?}");
+    ///     if name == "Space" {
+    ///         return String::from(" ");
+    ///     }
+    ///     if name.len() == 1 {
+    ///         return name.to_lowercase();
+    ///     }
+    ///     match SYMBOLS.iter().find(|(variant, _)| *variant == name) {
+    ///         Some((_, key)) => String::from(*key),
+    ///         None => name,
+    ///     }
+    /// }
+    /// let js = init_js::array("KEY_NAMES");
+    /// assert_eq!(js[0], "");
+    /// for (i, name) in js.iter().enumerate().skip(1) {
+    ///     assert_eq!(&key_string(KeyName::from(i as u8)), name, "index {i}");
+    /// }
+    /// assert_eq!(KeyName::from(js.len() as u8), KeyName::Other);
+    /// assert_eq!(KeyName::from(0), KeyName::Other);
+    /// ```
     pub KeyName(u8) {
         Other,
         A,
@@ -526,6 +878,20 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
+    /// init.js::FULLSCREEN_EVENTS
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::FullscreenEvent;
+    /// let js = init_js::array("FULLSCREEN_EVENTS");
+    /// assert_eq!(js[0], "");
+    /// for (i, name) in js.iter().enumerate().skip(1) {
+    ///     let event = FullscreenEvent::from(i as u8);
+    ///     assert_eq!(&format!("fullscreen{event:?}").to_lowercase(), name, "index {i}");
+    /// }
+    /// assert_eq!(FullscreenEvent::from(js.len() as u8), FullscreenEvent::Other);
+    /// assert_eq!(FullscreenEvent::from(0), FullscreenEvent::Other);
+    /// ```
     pub FullscreenEvent(u8) {
         Other,
         Change,
@@ -534,7 +900,19 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js VISIBILITY_STATES
+    /// init.js::VISIBILITY_STATES
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::VisibilityState;
+    /// let js = init_js::array("VISIBILITY_STATES");
+    /// assert_eq!(js[0], "");
+    /// for (i, name) in js.iter().enumerate().skip(1) {
+    ///     assert_eq!(&format!("{:?}", VisibilityState::from(i as u8)).to_lowercase(), name, "index {i}");
+    /// }
+    /// assert_eq!(VisibilityState::from(js.len() as u8), VisibilityState::Other);
+    /// assert_eq!(VisibilityState::from(0), VisibilityState::Other);
+    /// ```
     pub VisibilityState(u8) {
         Other,
         Hidden,
@@ -544,18 +922,33 @@ crate::enumerate! {
 
 // === receive (event frame) ===
 
-/// pointer / key / input / change / focus, etc.
-pub const EVENT_CANVAS: u8 = 1;
-pub const EVENT_RESIZE: u8 = 2;
-pub const EVENT_SCROLL: u8 = 3;
-pub const EVENT_VISIBILITY: u8 = 4;
-pub const EVENT_FETCH: u8 = 5;
-pub const EVENT_FULLSCREEN: u8 = 6;
-pub const EVENT_PAGEHIDE: u8 = 8;
-
+/// init.js::EVENT_IDENTIFIER
+///
 /// ```
-/// # use app::{Input, event::{Event, WindowEvent}, host::EVENT_PAGEHIDE};
-/// assert!(matches!(Event::decode(&mut &[EVENT_PAGEHIDE][..]), Some(Event::Window(WindowEvent::PageHide))));
+/// # use app::host::init_js;
+/// # use std::collections::BTreeSet;
+/// # use app::{Input, event::{Event, WindowEvent}};
+/// fn name(event: &Event) -> Option<&'static str> {
+///     match event {
+///         Event::Canvas(_) => Some("CANVAS"),
+///         Event::Window(WindowEvent::Resize { .. }) => Some("RESIZE"),
+///         Event::Window(WindowEvent::Scroll { .. }) => Some("SCROLL"),
+///         Event::Window(WindowEvent::Visibility { .. }) => Some("VISIBILITY"),
+///         Event::ResponseChunk(_) => Some("RESPONSE_CHUNK"),
+///         Event::Window(WindowEvent::Fullscreen(_)) => Some("FULLSCREEN"),
+///         Event::Window(WindowEvent::PageHide) => Some("PAGE_HIDE"),
+///         Event::Timeout(_) => Some("TIMEOUT"),
+///         Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
+///     }
+/// }
+/// let names: Vec<_> = init_js::object("EVENT_IDENTIFIER").into_iter().map(|(name, _)| name).collect();
+/// assert_eq!(init_js::references("EVENT_IDENTIFIER"), BTreeSet::from_iter(names.clone()));
+/// for expected in names {
+///     let mut frame = vec![init_js::event(expected)];
+///     frame.resize(64, 0);
+///     let event = Event::decode(&mut &frame[..]).unwrap_or_else(|| panic!("{expected}"));
+///     assert_eq!(name(&event), Some(expected));
+/// }
 /// assert!(Event::decode(&mut &[200][..]).is_none());
 /// assert!(Event::decode(&mut &[][..]).is_none());
 /// ```
@@ -564,7 +957,7 @@ impl Input<'_> for Event {
         let mut input = *source;
         let kind = u8::decode(&mut input)?;
         let event = match kind {
-            EVENT_CANVAS => Event::Canvas(CanvasEvent {
+            1 => Event::Canvas(CanvasEvent {
                 event_type: EventType::from(u8::decode(&mut input)?),
                 id:         Input::decode(&mut input)?,
                 key:        KeyName::from(u8::decode(&mut input)?),
@@ -577,27 +970,28 @@ impl Input<'_> for Event {
                 time_stamp: Input::decode(&mut input)?,
                 pointer_id: Input::decode(&mut input)?,
             }),
-            EVENT_RESIZE => Event::Window(WindowEvent::Resize {
+            2 => Event::Window(WindowEvent::Resize {
                 width_in_px:  f32::decode(&mut input)? as f64,
                 height_in_px: f32::decode(&mut input)? as f64,
             }),
-            EVENT_SCROLL => Event::Window(WindowEvent::Scroll {
+            3 => Event::Window(WindowEvent::Scroll {
                 x_in_px: f32::decode(&mut input)? as f64,
                 y_in_px: f32::decode(&mut input)? as f64,
             }),
-            EVENT_VISIBILITY => Event::Window(WindowEvent::Visibility {
+            4 => Event::Window(WindowEvent::Visibility {
                 state: VisibilityState::from(u8::decode(&mut input)?),
             }),
-            EVENT_FETCH => Event::FetchChunk(FetchChunk {
+            5 => Event::ResponseChunk(ResponseChunk {
                 request: Input::decode(&mut input)?,
                 status:  Input::decode(&mut input)?,
                 last:    u8::decode(&mut input)? != 0,
                 bytes:   Input::decode(&mut input)?,
             }),
-            EVENT_FULLSCREEN => Event::Window(WindowEvent::Fullscreen(FullscreenEvent::from(
-                u8::decode(&mut input)?,
-            ))),
-            EVENT_PAGEHIDE => Event::Window(WindowEvent::PageHide),
+            6 => Event::Window(WindowEvent::Fullscreen(FullscreenEvent::from(u8::decode(
+                &mut input,
+            )?))),
+            8 => Event::Window(WindowEvent::PageHide),
+            9 => Event::Timeout(Input::decode(&mut input)?),
             _ => return None,
         };
         *source = input;
@@ -607,10 +1001,10 @@ impl Input<'_> for Event {
 
 #[cfg(test)]
 mod event_frame_tests {
-    use alloc::{format, vec::Vec};
+    use alloc::vec::Vec;
     use core::matches;
 
-    use super::*;
+    use super::{init_js, *};
     use crate::{
         Rng,
         event::{Event, WindowEvent},
@@ -618,25 +1012,6 @@ mod event_frame_tests {
 
     fn decode_event(frame: &[u8]) -> Option<Event> {
         Event::decode(&mut { frame })
-    }
-
-    const INIT_JS: &str = include_str!("../distribution/init.js");
-
-    fn js_constant(name: &str) -> u8 {
-        let head = format!("const {name} = ");
-        let start = INIT_JS.find(&head).unwrap_or_else(|| panic!("{name} not found")) + head.len();
-        INIT_JS[start..].split(';').next().unwrap().parse().unwrap()
-    }
-
-    #[test]
-    fn frame_kinds_match_init_js() {
-        assert_eq!(js_constant("EVENT_CANVAS"), EVENT_CANVAS);
-        assert_eq!(js_constant("EVENT_RESIZE"), EVENT_RESIZE);
-        assert_eq!(js_constant("EVENT_SCROLL"), EVENT_SCROLL);
-        assert_eq!(js_constant("EVENT_VISIBILITY"), EVENT_VISIBILITY);
-        assert_eq!(js_constant("EVENT_FETCH"), EVENT_FETCH);
-        assert_eq!(js_constant("EVENT_FULLSCREEN"), EVENT_FULLSCREEN);
-        assert_eq!(js_constant("EVENT_PAGEHIDE"), EVENT_PAGEHIDE);
     }
 
     type Part<'a> = dyn Fn(&mut Vec<u8>) + 'a;
@@ -663,19 +1038,12 @@ mod event_frame_tests {
 
     #[test]
     fn random_frames_decode_to_their_fields_and_every_proper_prefix_is_rejected() {
-        let kinds = [
-            EVENT_CANVAS,
-            EVENT_RESIZE,
-            EVENT_SCROLL,
-            EVENT_VISIBILITY,
-            EVENT_FETCH,
-            EVENT_FULLSCREEN,
-            EVENT_PAGEHIDE,
-        ];
+        let names: Vec<_> =
+            init_js::object("EVENT_IDENTIFIER").into_iter().map(|(name, _)| name).collect();
         for seed in 0..500 {
             let mut rng = Rng::new(seed);
-            match kinds[rng.below(kinds.len())] {
-                EVENT_CANVAS => {
+            match names[rng.below(names.len())] {
+                "CANVAS" => {
                     let (kind, key, flags) =
                         (rng.next_u64() as u8, rng.next_u64() as u8, rng.next_u64() as u8);
                     let (id, value) = (rng.id(), rng.string());
@@ -684,7 +1052,7 @@ mod event_frame_tests {
                     let (time, pointer) =
                         (rng.next_u64() as i32 as f64 / 4.0, rng.next_u64() as u32);
                     let frame = pack(
-                        EVENT_CANVAS,
+                        init_js::event("CANVAS"),
                         &[
                             &|f| f.push(kind),
                             &|f| id.encode(f),
@@ -719,28 +1087,28 @@ mod event_frame_tests {
                     );
                     assert_eq!(event.root_origin(), (x - local_x, y - local_y), "seed {seed}");
                 }
-                kind @ (EVENT_RESIZE | EVENT_SCROLL) => {
+                name @ ("RESIZE" | "SCROLL") => {
                     let (a, b) = (float(&mut rng), float(&mut rng));
-                    let frame = pack(kind, &[&|f| a.encode(f), &|f| b.encode(f)]);
+                    let frame = pack(init_js::event(name), &[&|f| a.encode(f), &|f| b.encode(f)]);
                     assert_decodes_only_whole(&frame, seed);
                     let (a, b) = (f64::from(a), f64::from(b));
                     match decode_event(&frame) {
                         Some(Event::Window(WindowEvent::Resize { width_in_px, height_in_px }))
-                            if kind == EVENT_RESIZE =>
+                            if name == "RESIZE" =>
                         {
                             assert_eq!((width_in_px, height_in_px), (a, b), "seed {seed}")
                         }
                         Some(Event::Window(WindowEvent::Scroll { x_in_px, y_in_px }))
-                            if kind == EVENT_SCROLL =>
+                            if name == "SCROLL" =>
                         {
                             assert_eq!((x_in_px, y_in_px), (a, b), "seed {seed}")
                         }
                         _ => panic!("seed {seed}: wrong window event"),
                     }
                 }
-                EVENT_VISIBILITY => {
+                "VISIBILITY" => {
                     let state = rng.next_u64() as u8;
-                    let frame = pack(EVENT_VISIBILITY, &[&|f| f.push(state)]);
+                    let frame = pack(init_js::event("VISIBILITY"), &[&|f| f.push(state)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Window(WindowEvent::Visibility { state: decoded })) =
                         decode_event(&frame)
@@ -749,9 +1117,9 @@ mod event_frame_tests {
                     };
                     assert_eq!(decoded, VisibilityState::from(state), "seed {seed}");
                 }
-                EVENT_FULLSCREEN => {
+                "FULLSCREEN" => {
                     let event = rng.next_u64() as u8;
-                    let frame = pack(EVENT_FULLSCREEN, &[&|f| f.push(event)]);
+                    let frame = pack(init_js::event("FULLSCREEN"), &[&|f| f.push(event)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Window(WindowEvent::Fullscreen(decoded))) =
                         decode_event(&frame)
@@ -760,45 +1128,50 @@ mod event_frame_tests {
                     };
                     assert_eq!(decoded, FullscreenEvent::from(event), "seed {seed}");
                 }
-                EVENT_FETCH => {
+                "RESPONSE_CHUNK" => {
                     let (request, status, last) =
                         (rng.next_u64() as u32, rng.next_u64() as u16, rng.next_u64() as u8);
                     let length = rng.below(40);
                     let bytes = rng.bytes(length);
                     let frame = pack(
-                        EVENT_FETCH,
+                        init_js::event("RESPONSE_CHUNK"),
                         &[&|f| request.encode(f), &|f| status.encode(f), &|f| f.push(last), &|f| {
                             <[u8]>::encode(&bytes, f)
                         }],
                     );
                     assert_decodes_only_whole(&frame, seed);
-                    let Some(Event::FetchChunk(chunk)) = decode_event(&frame) else {
-                        panic!("seed {seed}: not a fetch chunk");
+                    let Some(Event::ResponseChunk(chunk)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a response chunk");
                     };
                     assert_eq!(
                         (chunk.request, chunk.status, chunk.last, chunk.bytes),
                         (request, status, last != 0, bytes)
                     );
                 }
-                _ => assert!(matches!(
-                    decode_event(&[EVENT_PAGEHIDE]),
+                "TIMEOUT" => {
+                    let request = rng.next_u64() as u32;
+                    let frame = pack(init_js::event("TIMEOUT"), &[&|f| request.encode(f)]);
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::Timeout(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a timeout");
+                    };
+                    assert_eq!(decoded, request);
+                }
+                "PAGE_HIDE" => assert!(matches!(
+                    decode_event(&[init_js::event("PAGE_HIDE")]),
                     Some(Event::Window(WindowEvent::PageHide))
                 )),
+                name => panic!("{name} not decoded"),
             }
         }
     }
 
     #[test]
     fn arbitrary_bytes_never_panic_and_unknown_kinds_are_rejected() {
-        let known = [
-            EVENT_CANVAS,
-            EVENT_RESIZE,
-            EVENT_SCROLL,
-            EVENT_VISIBILITY,
-            EVENT_FETCH,
-            EVENT_FULLSCREEN,
-            EVENT_PAGEHIDE,
-        ];
+        let known: Vec<u8> = init_js::object("EVENT_IDENTIFIER")
+            .into_iter()
+            .map(|(name, _)| init_js::event(name))
+            .collect();
         for seed in 0..2000 {
             let mut rng = Rng::new(seed);
             let length = rng.below(80);
@@ -831,6 +1204,20 @@ pub mod dom {
 
     crate::enumerate! {
         /// init.js::TAGS
+        ///
+        /// ```
+        /// # use app::host::init_js;
+        /// # use app::host::dom::Tag;
+        /// let js = init_js::array("TAGS");
+        /// assert_eq!(js[0], "");
+        /// for (i, name) in js.iter().enumerate().skip(1) {
+        ///     let tag = Tag::from(i as u8);
+        ///     assert_eq!(&format!("{tag:?}").to_lowercase(), name, "index {i}");
+        ///     assert_eq!(u8::from(tag) as usize, i);
+        /// }
+        /// assert_eq!(Tag::from(js.len() as u8), Tag::Other);
+        /// assert_eq!(u8::from(Tag::Other), 0);
+        /// ```
         pub Tag(u8) {
             Other,
             A,
@@ -860,6 +1247,7 @@ pub mod dom {
             Label,
             Li,
             Main,
+            Meta,
             Nav,
             Ol,
             Option,
@@ -876,6 +1264,7 @@ pub mod dom {
             Textarea,
             Th,
             Thead,
+            Title,
             Toast,
             Tr,
             Ul,
@@ -925,7 +1314,7 @@ pub mod dom {
 
 #[cfg(test)]
 mod wire_tests {
-    use alloc::{format, string::String, vec, vec::Vec};
+    use alloc::{string::String, vec, vec::Vec};
 
     use super::*;
     use crate::{
@@ -935,355 +1324,12 @@ mod wire_tests {
         event::EventError,
     };
 
-    const INIT_JS: &str = include_str!("../distribution/init.js");
-
-    const SYMBOLS: [(&str, &str); 42] = [
-        ("Ampersand", "&"),
-        ("Apostrophe", "'"),
-        ("Asterisk", "*"),
-        ("CircumflexAccent", "^"),
-        ("Colon", ":"),
-        ("Comma", ","),
-        ("CommercialAt", "@"),
-        ("DigitEight", "8"),
-        ("DigitFive", "5"),
-        ("DigitFour", "4"),
-        ("DigitNine", "9"),
-        ("DigitOne", "1"),
-        ("DigitSeven", "7"),
-        ("DigitSix", "6"),
-        ("DigitThree", "3"),
-        ("DigitTwo", "2"),
-        ("DigitZero", "0"),
-        ("DollarSign", "$"),
-        ("EqualsSign", "="),
-        ("ExclamationMark", "!"),
-        ("FullStop", "."),
-        ("GraveAccent", "`"),
-        ("GreaterThanSign", ">"),
-        ("HyphenMinus", "-"),
-        ("LeftCurlyBracket", "{"),
-        ("LeftParenthesis", "("),
-        ("LeftSquareBracket", "["),
-        ("LessThanSign", "<"),
-        ("LowLine", "_"),
-        ("NumberSign", "#"),
-        ("PercentSign", "%"),
-        ("PlusSign", "+"),
-        ("QuestionMark", "?"),
-        ("QuotationMark", "\""),
-        ("ReverseSolidus", "\\"),
-        ("RightCurlyBracket", "}"),
-        ("RightParenthesis", ")"),
-        ("RightSquareBracket", "]"),
-        ("Semicolon", ";"),
-        ("Solidus", "/"),
-        ("Tilde", "~"),
-        ("VerticalLine", "|"),
-    ];
-
-    fn unquote(entry: &str) -> String {
-        let inner = &entry[1..entry.len() - 1];
-        let mut out = String::new();
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                out.push(chars.next().unwrap());
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    }
-
-    fn js_array(name: &str) -> Vec<String> {
-        let head = format!("const {name} = [\n");
-        let start = INIT_JS.find(&head).unwrap_or_else(|| panic!("{name} not found")) + head.len();
-        let end = start + INIT_JS[start..].find("\n];").unwrap();
-        INIT_JS[start..end]
-            .lines()
-            .map(|line| {
-                let entry = line.trim().trim_end_matches(',');
-                if entry == "null" { String::new() } else { unquote(entry) }
-            })
-            .collect()
-    }
-
-    fn snake(name: &str) -> String {
-        let mut out = String::new();
-        for (i, c) in name.chars().enumerate() {
-            if c.is_ascii_uppercase() {
-                if i > 0 {
-                    out.push('_');
-                }
-                out.push(c.to_ascii_lowercase());
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    }
-
-    fn key_string(key: KeyName) -> String {
-        let name = format!("{key:?}");
-        if name == "Space" {
-            return String::from(" ");
-        }
-        if name.len() == 1 {
-            return name.to_lowercase();
-        }
-        match SYMBOLS.iter().find(|(variant, _)| *variant == name) {
-            Some((_, key)) => String::from(*key),
-            None => name,
-        }
-    }
-
     fn id_bytes() -> [u8; 11] {
         [2, 20, 255, 255, 255, 255, 4, 3, 0, 0, 0]
     }
 
     fn header_button_3() -> dom::Id {
         dom::Id::new(&[(dom::Tag::Header, None), (dom::Tag::Button, Some(3))])
-    }
-
-    #[test]
-    fn buttons_match_init_js() {
-        // index == MouseEvent.button, value == alphabetical rank
-        let js = js_array("BUTTONS");
-        let mut sorted = js.clone();
-        sorted.sort();
-        for (i, name) in sorted.iter().enumerate() {
-            let button = PointerButton::from(u2::new(i as u8 + 1));
-            assert_eq!(&format!("{button:?}").to_lowercase(), name, "rank {i}");
-        }
-        assert_eq!(js, ["main", "auxiliary", "secondary"]);
-        assert_eq!(PointerButton::LIST.len(), js.len() + 1);
-        assert_eq!(PointerButton::from(u2::new(0)), PointerButton::Other);
-    }
-
-    #[test]
-    fn key_names_match_init_js() {
-        let js = js_array("KEY_NAMES");
-        assert_eq!(js[0], "");
-        for (i, name) in js.iter().enumerate().skip(1) {
-            assert_eq!(&key_string(KeyName::from(i as u8)), name, "index {i}");
-        }
-        assert_eq!(KeyName::from(js.len() as u8), KeyName::Other);
-        assert_eq!(KeyName::from(0), KeyName::Other);
-    }
-
-    #[test]
-    fn event_types_match_init_js() {
-        let js = js_array("EVENT_TYPES");
-        assert_eq!(js[0], "");
-        for (i, name) in js.iter().enumerate().skip(1) {
-            let event_type = EventType::from(i as u8);
-            assert_eq!(&format!("{event_type:?}").to_lowercase(), name, "index {i}");
-        }
-        assert_eq!(EventType::from(js.len() as u8), EventType::Other);
-        assert_eq!(EventType::from(0), EventType::Other);
-    }
-
-    #[test]
-    fn tags_match_init_js() {
-        let js = js_array("TAGS");
-        assert_eq!(js[0], "");
-        for (i, name) in js.iter().enumerate().skip(1) {
-            let tag = dom::Tag::from(i as u8);
-            assert_eq!(&format!("{tag:?}").to_lowercase(), name, "index {i}");
-            assert_eq!(u8::from(tag) as usize, i);
-        }
-        assert_eq!(dom::Tag::from(js.len() as u8), dom::Tag::Other);
-        assert_eq!(u8::from(dom::Tag::Other), 0);
-    }
-
-    #[test]
-    fn visibility_states_match_init_js() {
-        let js = js_array("VISIBILITY_STATES");
-        assert_eq!(js[0], "");
-        for (i, name) in js.iter().enumerate().skip(1) {
-            let state = VisibilityState::from(i as u8);
-            assert_eq!(&format!("{state:?}").to_lowercase(), name, "index {i}");
-        }
-        assert_eq!(VisibilityState::from(js.len() as u8), VisibilityState::Other);
-        assert_eq!(VisibilityState::from(0), VisibilityState::Other);
-    }
-
-    #[test]
-    fn fullscreen_events_match_init_js() {
-        let js = js_array("FULLSCREEN_EVENTS");
-        assert_eq!(js[0], "");
-        for (i, name) in js.iter().enumerate().skip(1) {
-            let event = FullscreenEvent::from(i as u8);
-            assert_eq!(&format!("fullscreen{event:?}").to_lowercase(), name, "index {i}");
-        }
-        assert_eq!(FullscreenEvent::from(js.len() as u8), FullscreenEvent::Other);
-        assert_eq!(FullscreenEvent::from(0), FullscreenEvent::Other);
-    }
-
-    #[test]
-    fn command_tables_match_init_js() {
-        let tables: [(&str, Vec<(u16, String)>); 2] = [
-            (
-                "CLASS_NAMES",
-                vec![
-                    (ClassName::Hide as u16, format!("{:?}", ClassName::Hide)),
-                    (ClassName::Show as u16, format!("{:?}", ClassName::Show)),
-                ],
-            ),
-            (
-                "FN_NAMES",
-                vec![
-                    (FnName::CopyText as u16, format!("{:?}", FnName::CopyText)),
-                    (FnName::ExitFullscreen as u16, format!("{:?}", FnName::ExitFullscreen)),
-                    (FnName::HideToast as u16, format!("{:?}", FnName::HideToast)),
-                    (FnName::RequestFullscreen as u16, format!("{:?}", FnName::RequestFullscreen)),
-                    (FnName::ShowToast as u16, format!("{:?}", FnName::ShowToast)),
-                ],
-            ),
-        ];
-        for (name, variants) in tables {
-            let js = js_array(name);
-            assert_eq!(js[0], "", "{name}[0]");
-            assert_eq!(js.len(), variants.len() + 1, "{name} length");
-            for (value, debug) in variants {
-                assert!(value >= 1, "{name} uses 0");
-                assert_eq!(js[value as usize], snake(&debug), "{name}[{value}]");
-            }
-        }
-    }
-
-    #[test]
-    fn style_tables_match_init_js() {
-        let tables: [(&str, Vec<(u16, &str)>); 4] = [
-            (
-                "ATTRIBUTES",
-                vec![
-                    (Attribute::AriaCurrent as u16, "aria-current"),
-                    (Attribute::Checked as u16, "checked"),
-                    (Attribute::DataColorScheme as u16, "data-color-scheme"),
-                    (Attribute::DataInlineAlign as u16, "data-inline-align"),
-                    (Attribute::DataSurround as u16, "data-surround"),
-                    (Attribute::Disabled as u16, "disabled"),
-                    (Attribute::Hidden as u16, "hidden"),
-                    (Attribute::Href as u16, "href"),
-                    (Attribute::Lang as u16, "lang"),
-                    (Attribute::Max as u16, "max"),
-                    (Attribute::Src as u16, "src"),
-                    (Attribute::Type as u16, "type"),
-                ],
-            ),
-            (
-                "STYLE_KEYWORDS",
-                vec![
-                    (Keyword::Default as u16, "default"),
-                    (Keyword::EwResize as u16, "ew-resize"),
-                    (Keyword::Grab as u16, "grab"),
-                    (Keyword::NeswResize as u16, "nesw-resize"),
-                    (Keyword::NsResize as u16, "ns-resize"),
-                    (Keyword::NwseResize as u16, "nwse-resize"),
-                ],
-            ),
-            (
-                "STYLE_PROPERTIES",
-                vec![
-                    (StyleProperty::Background as u16, "background"),
-                    (StyleProperty::Color as u16, "color"),
-                    (StyleProperty::Cursor as u16, "cursor"),
-                    (StyleProperty::GridTemplateColumns as u16, "grid-template-columns"),
-                    (StyleProperty::GridTemplateRows as u16, "grid-template-rows"),
-                    (StyleProperty::Height as u16, "height"),
-                    (StyleProperty::Translate as u16, "translate"),
-                    (StyleProperty::Width as u16, "width"),
-                    (StyleProperty::ZIndex as u16, "z-index"),
-                ],
-            ),
-            (
-                "STYLE_UNITS",
-                vec![
-                    (Unit::Em as u16, "em"),
-                    (Unit::Percentage as u16, "%"),
-                    (Unit::Px as u16, "px"),
-                    (Unit::Rem as u16, "rem"),
-                    (Unit::Vh as u16, "vh"),
-                    (Unit::Vmax as u16, "vmax"),
-                    (Unit::Vmin as u16, "vmin"),
-                    (Unit::Vw as u16, "vw"),
-                ],
-            ),
-        ];
-        for (name, variants) in tables {
-            let js = js_array(name);
-            assert_eq!(js[0], "", "{name}[0]");
-            assert_eq!(js.len(), variants.len() + 1, "{name} length");
-            for (value, expected) in variants {
-                assert!(value >= 1, "{name} uses 0");
-                assert_eq!(js[value as usize], expected, "{name}[{value}]");
-            }
-        }
-        let start = INIT_JS.find("function get_style_value(").unwrap();
-        let body = &INIT_JS[start..start + INIT_JS[start..].find("\n}\n").unwrap()];
-        for tag in 1..=6 {
-            assert!(body.contains(&format!("case {tag}:")), "style value tag {tag} missing");
-        }
-    }
-
-    #[test]
-    fn operations_match_init_js() {
-        let operations = [
-            (OPERATION_SET_TEXT, 1),
-            (OPERATION_SET_VALUE, 2),
-            (OPERATION_SET_ATTRIBUTE, 3),
-            (OPERATION_REMOVE_ATTRIBUTE, 4),
-            (OPERATION_ADD_CLASS, 5),
-            (OPERATION_REMOVE_CLASS, 6),
-            (OPERATION_SET_STYLE, 7),
-            (OPERATION_REMOVE_STYLE, 8),
-            (OPERATION_SHOW_MODAL, 9),
-            (OPERATION_CLOSE, 10),
-            (OPERATION_FOCUS, 11),
-            (OPERATION_JS_FN, 12),
-            (OPERATION_READ_FILE, 16),
-        ];
-        for (operation, number) in operations {
-            assert_eq!(operation as usize, number);
-            assert!(INIT_JS.contains(&format!("case {number:>2}:")), "case {number} missing");
-        }
-        assert_eq!((OPERATION_ERROR, OPERATION_FETCH, OPERATION_RELOAD), (13, 14, 15));
-        assert!(INIT_JS.contains(&format!("operation === {OPERATION_FETCH}")));
-        assert!(INIT_JS.contains(&format!("operation === {OPERATION_ERROR}")));
-        assert!(INIT_JS.contains(&format!("operation === {OPERATION_RELOAD}")));
-        assert_eq!(js_array("METHODS"), ["", "DELETE", "GET", "POST", "PUT"]);
-        let mut methods = Vec::new();
-        for method in [Method::Delete, Method::Get, Method::Post, Method::Put] {
-            method.encode(&mut methods);
-        }
-        assert_eq!(methods, [1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn key_flags_match_init_js() {
-        let start = INIT_JS.find("function key_flags(").unwrap();
-        let body = &INIT_JS[start..start + INIT_JS[start..].find("\n}\n").unwrap()];
-        let shifts: Vec<u32> = body
-            .split("<< ")
-            .skip(1)
-            .map(|rest| {
-                rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap()
-            })
-            .collect();
-        assert!(body.contains("return button_index(e)\n"));
-        assert_eq!(<Flags as Composite<PointerButton>>::POSITION, 0);
-        assert_eq!(
-            shifts,
-            [
-                <Flags as Composite<Alt>>::POSITION,
-                <Flags as Composite<Ctrl>>::POSITION,
-                <Flags as Composite<Meta>>::POSITION,
-                <Flags as Composite<Repeat>>::POSITION,
-                <Flags as Composite<Shift>>::POSITION,
-            ]
-        );
     }
 
     #[test]
@@ -1420,8 +1466,8 @@ mod wire_tests {
     #[test]
     fn commands_encode_to_their_documented_layouts() {
         let id = header_button_3();
-        let with_id = |operation: u8, tail: &[u8]| {
-            let mut frame = vec![operation];
+        let with_id = |command_identifier: u8, tail: &[u8]| {
+            let mut frame = vec![command_identifier];
             frame.extend_from_slice(&id_bytes());
             frame.extend_from_slice(tail);
             frame
@@ -1442,7 +1488,7 @@ mod wire_tests {
                 attribute: Attribute::Hidden,
                 value:     String::from("x"),
             }),
-            with_id(3, &[7, 0, 1, 0, b'x'])
+            with_id(3, &[8, 0, 1, 0, b'x'])
         );
         assert_eq!(
             encode(Command::AddClass { id: id.clone(), value: ClassName::Show }),
@@ -1529,6 +1575,14 @@ mod wire_tests {
             with_id(16, &[2, 1, 0, 0])
         );
         assert_eq!(
+            encode(Command::SetQueryParameter { value: String::from("a=1") }),
+            [17, 3, 0, b'a', b'=', b'1']
+        );
+        assert_eq!(
+            encode(Command::SetTimeout { request: 258, delay_in_ms: 1500 }),
+            [18, 2, 1, 0, 0, 220, 5, 0, 0]
+        );
+        assert_eq!(
             encode(Command::Fetch {
                 request: 258,
                 method:  Method::Post,
@@ -1541,5 +1595,88 @@ mod wire_tests {
             &panic[6..],
             [12, 0, b'a', b'.', b'r', b's', b':', b'1', b':', b' ', b'b', b'o', b'o', b'm']
         );
+    }
+}
+
+#[cfg(any(test, not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub mod init_js {
+    use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
+    use core::{
+        option::Option::Some,
+        primitive::{char, str, u8},
+    };
+
+    pub const INIT_JS: &str = include_str!("../distribution/init.js");
+
+    fn after(head: &str) -> &'static str {
+        let start = INIT_JS.find(head).unwrap_or_else(|| panic!("{head} not found")) + head.len();
+        &INIT_JS[start..]
+    }
+
+    fn unquote(entry: &str) -> String {
+        let inner = &entry[1..entry.len() - 1];
+        let mut out = String::new();
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                out.push(chars.next().unwrap());
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    pub fn array(name: &str) -> Vec<String> {
+        let rest = after(&format!("const {name} = [\n"));
+        rest[..rest.find("\n];").unwrap()]
+            .lines()
+            .map(|line| {
+                let entry = line.trim().trim_end_matches(',');
+                if entry == "null" { String::new() } else { unquote(entry) }
+            })
+            .collect()
+    }
+
+    pub fn object(name: &str) -> Vec<(&'static str, &'static str)> {
+        let rest = after(&format!("const {name} = "));
+        let rest = &rest[rest.find("{\n").unwrap() + 2..];
+        rest[..rest.find("\n}").unwrap()]
+            .lines()
+            .filter_map(|line| line.trim().trim_end_matches(',').split_once(": "))
+            .collect()
+    }
+
+    pub fn function(name: &str) -> &'static str {
+        let rest = after(&format!("function {name}("));
+        &rest[..rest.find("\n}\n").unwrap()]
+    }
+
+    pub fn references(object: &str) -> BTreeSet<&'static str> {
+        let head = format!("{object}.");
+        INIT_JS
+            .match_indices(&head)
+            .map(|(start, _)| {
+                let rest = &INIT_JS[start + head.len()..];
+                &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap()]
+            })
+            .collect()
+    }
+
+    fn identifier(object: &str, name: &str) -> u8 {
+        let (_, value) = self::object(object)
+            .into_iter()
+            .find(|(key, _)| *key == name)
+            .unwrap_or_else(|| panic!("{object}.{name} not found"));
+        value.parse().unwrap()
+    }
+
+    pub fn command(name: &str) -> u8 {
+        identifier("COMMAND_IDENTIFIER", name)
+    }
+
+    pub fn event(name: &str) -> u8 {
+        identifier("EVENT_IDENTIFIER", name)
     }
 }

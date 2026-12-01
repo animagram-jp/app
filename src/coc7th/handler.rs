@@ -25,7 +25,7 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
-    object::{self, Preservation, Record, Toast, ToastPart},
+    object::{self, List, Preservation, Record, Toast, ToastPart},
 };
 
 pub enum Dialog {
@@ -38,6 +38,8 @@ pub enum Dialog {
 
 pub struct Log;
 const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.1" };
+const INVESTIGATOR_LIST: List =
+    List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
 const IMPORT_REQUEST: u32 = 1;
 const STATUS_OK: u16 = 200;
 
@@ -82,16 +84,17 @@ impl<S: FileStore> Handler<S> {
 
     fn option_commands(&self) -> Vec<Command> {
         let saved = self.saved_investigators();
-        (1..=INVESTIGATOR_OPTIONS)
-            .flat_map(|n| {
-                let id = Page::InvestigatorOption(n).to_dom();
+        let mut commands: Vec<Command> = (1..=INVESTIGATOR_OPTIONS)
+            .map(|n| {
                 let found = saved.get(n as usize - 1);
-                [
-                    text(id.clone(), found.map(|record| record.name.clone()).unwrap_or_default()),
-                    toggle(id, Attribute::Hidden, found.is_none()),
-                ]
+                text(
+                    INVESTIGATOR_LIST.to_dom(n),
+                    found.map(|record| record.name.clone()).unwrap_or_default(),
+                )
             })
-            .collect()
+            .collect();
+        commands.extend(INVESTIGATOR_LIST.show(saved.len() as u32));
+        commands
     }
 
     fn choose(&mut self, n: u32) -> Vec<Command> {
@@ -203,6 +206,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         now_in_ms: u64,
         _timezone_offset_minutes: i32,
         color_scheme: ColorScheme,
+        _query: String,
     ) -> Self {
         let mut handler = Self {
             color_scheme,
@@ -260,7 +264,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         (events, commands)
     }
 
-    fn process_fetched(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
+    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
         if response.request != IMPORT_REQUEST {
             return (vec![], vec![]);
         }
@@ -562,7 +566,7 @@ mod tests {
         app::App,
         arena::{ARENA, COMMAND_RING, EVENT_RING, initialize, process_event},
         coc7th::page::Page,
-        host::{EVENT_CANVAS, EventType, OPERATION_JS_FN},
+        host::{EventType, init_js},
         object::ToastPart,
     };
 
@@ -572,13 +576,13 @@ mod tests {
     async fn process_event_emits_one_frame_per_command() {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
-        App::init(false, 0.0, 0.0, 16.0, 0, 0, String::new()).await;
+        App::init(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new()).await;
         while ARENA.read_ring(COMMAND_RING).is_some() {
             ARENA.advance_ring(COMMAND_RING);
         }
 
         let mut frame = Vec::new();
-        frame.push(EVENT_CANVAS);
+        frame.push(init_js::event("CANVAS"));
         frame.push(CLICK);
         Page::Toast(ToastPart::Slot(1)).to_dom().encode(&mut frame);
         frame.push(0);
@@ -594,12 +598,12 @@ mod tests {
 
         process_event();
 
-        let mut operations = Vec::new();
+        let mut command_identifiers = Vec::new();
         while let Some(command) = ARENA.read_ring(COMMAND_RING) {
-            operations.push(command[0]);
+            command_identifiers.push(command[0]);
             ARENA.advance_ring(COMMAND_RING);
         }
-        assert_eq!(operations, [OPERATION_JS_FN]);
+        assert_eq!(command_identifiers, [init_js::command("JS_FN")]);
     }
 }
 
@@ -654,8 +658,15 @@ mod handler_tests {
 
     #[test]
     fn the_initial_draw_tags_the_language_and_reveals_the_body() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         let (events, commands) = handler.initial_draw();
         assert!(events.is_empty());
         let (texts, reveal) = commands.split_at(commands.len() - 1);
@@ -684,10 +695,10 @@ mod handler_tests {
             ]
         );
         let empty: Vec<_> = (1..=INVESTIGATOR_OPTIONS)
-            .flat_map(|n| {
-                let id = Page::InvestigatorOption(n).to_dom();
-                [(id.clone(), None, String::new()), (id, Some(Attribute::Hidden), String::new())]
-            })
+            .map(|n| (Page::InvestigatorOption(n).to_dom(), None, String::new()))
+            .chain((1..=INVESTIGATOR_OPTIONS).map(|n| {
+                (Page::InvestigatorOption(n).to_dom(), Some(Attribute::Hidden), String::new())
+            }))
             .chain([(Page::Preservation.to_dom(), Some(Attribute::Checked), String::new())])
             .collect();
         assert_eq!(store.iter().map(written).collect::<Vec<_>>(), empty);
@@ -699,8 +710,15 @@ mod handler_tests {
 
     #[test]
     fn choosing_a_language_tags_the_document() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         let english = Language::En(En::Gb);
         let commands = click(&mut handler, Page::LanguageOption(english).to_dom());
         assert_eq!(
@@ -721,8 +739,15 @@ mod handler_tests {
 
     #[test]
     fn other_targets_and_events_change_nothing() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         assert!(click(&mut handler, Page::Sheet.to_dom()).is_empty());
         assert!(click(&mut handler, Page::Dice.to_dom()).is_empty());
     }
@@ -733,7 +758,15 @@ mod handler_tests {
     }
 
     fn ready() -> Handler<MemoryStore> {
-        block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light))
+        block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ))
     }
 
     fn change(handler: &mut Handler<MemoryStore>, page: Page) -> (Vec<Event>, Vec<Command>) {
@@ -784,7 +817,7 @@ mod handler_tests {
     #[test]
     fn an_imported_sheet_stays_unsaved_until_the_sync_checkbox_saves_it() {
         let mut handler = ready();
-        let (events, commands) = handler.process_fetched(&response(STATUS_OK));
+        let (events, commands) = handler.process_response(&response(STATUS_OK));
         assert!(events.is_empty());
         let [
             Command::SetText { id, value },
@@ -832,7 +865,7 @@ mod handler_tests {
     #[test]
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
         let mut handler = ready();
-        handler.process_fetched(&response(STATUS_OK));
+        handler.process_response(&response(STATUS_OK));
         change(&mut handler, Page::Preservation);
         handler.investigator = Record::new(0, Investigator::ZERO);
         let (_, commands) = handler.initial_draw();
@@ -847,18 +880,25 @@ mod handler_tests {
     #[test]
     fn an_unreadable_file_is_reported_and_other_requests_are_ignored() {
         let mut handler = ready();
-        let commands = handler.process_fetched(&response(0)).1;
+        let commands = handler.process_response(&response(0)).1;
         assert!(commands.iter().any(|command| matches!(command,
             Command::SetText { value, .. } if value == "データを読み込めませんでした")));
         assert_eq!(handler.investigators.as_ref().unwrap().pending().len(), 0);
         let other = Response { request: 9, status: STATUS_OK, body: Vec::new() };
-        assert!(handler.process_fetched(&other).1.is_empty());
+        assert!(handler.process_response(&other).1.is_empty());
     }
 
     #[test]
     fn closing_the_handler_releases_the_store() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         assert!(handler.save().0.is_empty());
         assert!(handler.close().is_empty());
         let (events, commands) = handler.save();
@@ -873,8 +913,15 @@ mod handler_tests {
     }
     #[test]
     fn a_lost_store_is_replaced_and_the_pending_change_survives() {
-        let mut handler =
-            block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
         handler.investigators.as_mut().unwrap().set(1, b"kept".to_vec());
         let disk = block_on(MemoryStore::open(CHARACTER_STORE, true)).unwrap();
 
@@ -944,8 +991,15 @@ mod handler_tests {
             [(200, accepted.clone(), true), (200, vec![1, 2, 3], false), (401, vec![], false)];
         for seed in 0..8 {
             let mut rng = Rng::new(seed);
-            let mut handler =
-                block_on(Handler::<MemoryStore>::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light));
+            let mut handler = block_on(Handler::<MemoryStore>::ready(
+                0.0,
+                0.0,
+                16.0,
+                0,
+                0,
+                ColorScheme::Light,
+                String::new(),
+            ));
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
             for &field in Field::list() {
                 dom.push((Page::Credential(field).to_dom(), Attribute::Hidden, true));

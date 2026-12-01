@@ -17,6 +17,7 @@ self.addEventListener("message", async (e) => {
         payload.now_in_ms,
         payload.timezone_offset_minutes,
         payload.color_scheme,
+        payload.query,
     );
     await serve_event();
 

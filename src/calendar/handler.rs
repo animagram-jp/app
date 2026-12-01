@@ -32,7 +32,7 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{self, Preservation, Record, Toast, ToastPart},
+    object::{self, List, Preservation, Record, Toast, ToastPart},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -41,6 +41,11 @@ use crate::{
 };
 
 const AXIS_ELEMENT_MAX_COUNTS: [u32; 2] = [7, 4];
+const DAY_LIST: List = List::new(|n| Target::Day(n).to_dom(), AXIS_ELEMENT_MAX_COUNTS[0]);
+const RESOURCE_LIST: List = List::new(
+    |n| Target::Resource(n).to_dom(),
+    AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1],
+);
 const CARD_POOL: usize = 380;
 const DRAG_Z_INDEX: i32 = 1000;
 const HANDLE_IN_REM: f64 = 0.5;
@@ -1675,13 +1680,11 @@ impl<S: FileStore> Handler<S> {
                 StyleValue::Text(format!("repeat({days}, 1fr)")),
             ),
         ];
-        for n in 1..=AXIS_ELEMENT_MAX_COUNTS[0] {
-            commands.push(hidden(Target::Day(n).to_dom(), n > days));
-        }
+        commands.extend(DAY_LIST.show(days));
         commands.extend(self.date_commands());
         let resources = self.tags(Parent::Resource);
+        commands.extend(RESOURCE_LIST.show(if self.month() { 0 } else { columns }));
         for n in 1..=AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1] {
-            commands.push(hidden(Target::Resource(n).to_dom(), self.month() || n > columns));
             commands.push(self.resource_text(&resources, n));
         }
         for axis in AXES {
@@ -1729,6 +1732,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         now_in_ms: u64,
         timezone_offset_minutes: i32,
         color_scheme: ColorScheme,
+        _query: String,
     ) -> Self {
         let utc = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
         let offset =
@@ -1776,7 +1780,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         (events, commands)
     }
 
-    fn process_fetched(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
+    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
         if response.request != IMPORT_REQUEST {
             return (vec![], vec![]);
         }
@@ -2131,6 +2135,7 @@ mod tests {
                 now,
                 offset,
                 ColorScheme::Light,
+                String::new(),
             ));
             let (year, month, day) = expected;
             assert_eq!(handler.base(), pack(0, 0, 0, 0, day, month, year, 0, 0), "{now} {offset}");
@@ -2431,11 +2436,11 @@ mod tests {
     #[test]
     fn an_imported_calendar_replaces_the_store_unsaved_until_synced() {
         let (mut handler, disk) = with_store();
-        let (_, commands) = handler.process_fetched(&sample_response(1, 200));
+        let (_, commands) = handler.process_response(&sample_response(1, 200));
         assert_eq!(sync_checked(&commands), Some(false));
         assert!(handler.dirty());
         assert!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).next().is_none());
-        handler.process_fetched(&sample_response(1, 200));
+        handler.process_response(&sample_response(1, 200));
         assert_eq!(appointments(&handler).len(), 1116);
         let (events, commands) = save_pressed(&mut handler);
         assert!(events.is_empty());
@@ -2451,7 +2456,7 @@ mod tests {
     fn an_imported_calendar_names_the_resources() {
         let (mut handler, _) = with_store();
         assert!(!handler.loaded());
-        let (_, commands) = handler.process_fetched(&sample_response(1, 200));
+        let (_, commands) = handler.process_response(&sample_response(1, 200));
         assert_eq!(appointments(&handler).len(), 1116);
         assert_eq!(text_of(&commands, &Target::ResourceName(1).to_dom()).unwrap(), "Studio 1");
         assert_eq!(text_of(&commands, &Target::ResourceName(6).to_dom()).unwrap(), "Studio 2");
@@ -2469,12 +2474,12 @@ mod tests {
     #[test]
     fn an_unreadable_file_keeps_nothing() {
         let (mut handler, _) = with_store();
-        let (_, commands) = handler.process_fetched(&sample_response(1, 404));
+        let (_, commands) = handler.process_response(&sample_response(1, 404));
         assert!(matches!(commands.as_slice(),
             [Command::SetText { value, .. }, Command::JsFn { name: FnName::ShowToast, .. }]
                 if value == UNREADABLE));
         let broken = Response { request: 1, status: 200, body: b"{".to_vec() };
-        let (_, commands) = handler.process_fetched(&broken);
+        let (_, commands) = handler.process_response(&broken);
         assert!(matches!(
             commands.as_slice(),
             [Command::SetText { .. }, Command::JsFn { name: FnName::ShowToast, .. }]
@@ -2485,7 +2490,7 @@ mod tests {
     #[test]
     fn fetched_for_another_request_is_ignored() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
-        let (_, commands) = handler.process_fetched(&sample_response(9, 200));
+        let (_, commands) = handler.process_response(&sample_response(9, 200));
         assert!(commands.is_empty());
         assert!(!handler.loaded());
     }
@@ -2661,7 +2666,7 @@ mod tests {
     #[test]
     fn sample_week_places_every_visible_appointment() {
         let (mut handler, _) = with_store();
-        let (_, commands) = handler.process_fetched(&sample_response(1, 200));
+        let (_, commands) = handler.process_response(&sample_response(1, 200));
         let expected = appointments(&handler)
             .iter()
             .flat_map(|a| a.places.iter())
@@ -4183,7 +4188,7 @@ mod tests {
     }
 
     fn import_saved<S: Mount>(handler: &mut Handler<S>) {
-        handler.process_fetched(&sample_response(1, 200));
+        handler.process_response(&sample_response(1, 200));
         save_pressed(handler);
     }
 
@@ -4496,7 +4501,7 @@ mod tests {
     #[test]
     fn options_follow_the_loaded_statuses_and_resources() {
         let (mut handler, _) = with_store();
-        let commands = handler.process_fetched(&sample_response(1, 200)).1;
+        let commands = handler.process_response(&sample_response(1, 200)).1;
         assert_eq!(text_of(&commands, &Target::StatusOption(2).to_dom()).unwrap(), "C");
         assert_eq!(text_of(&commands, &Target::ResourceOption(4).to_dom()).unwrap(), "Studio 4");
         assert_eq!(text_of(&commands, &Target::CategoryOption(2).to_dom()).unwrap(), "Follow-up");

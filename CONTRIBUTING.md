@@ -19,7 +19,7 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 - データは[u8]として定義し、比較は幅を固定したbit rangeをuN(Nは8の倍数に限らない)のscalarとして解釈して行う。タプル・配列・derive(Ord)の辞書順(先頭が最上位)で比較しない。
 - 整数演算のオーバーフローは、全profileで`overflow-checks = true`としてpanicで検出する。素の算術演算子は、オーバーフローしないことを不変条件として表す。
 - オーバーフローしうる演算は、剰余算が仕様のものは`wrapping_*`、外部入力に依存し失敗を返すものは`checked_*`、境界値で止めるものは`saturating_*`から選択する。
-- プロジェクト内で定義する全ての語彙は、英語(または対応する言語)の語義語源に適うかを適切さの基準とし、これをCSなど、より狭い文脈の含意より優先する。プロジェクトを構成する語彙集合は、プロジェクトのどの段階でも常に最適な構成への構造的修正を検討・実行し続ける。
+- プロジェクト内で定義する全ての語彙は、英語(または対応する言語)の語義語源に適うかを適切さの基準とし、これをCSなど、より狭い文脈の含意より優先する。プロジェクトを構成する語彙集合は、プロジェクトのどの段階でも常に最適な構成への構造的修正を検討・実行し続ける。[Schema.md](./reference/Schema.md)を参照。
 - hrefの値は、相対パスは"./"または"../"、絶対パスは"/"で必ず始める。原則、相対パスに統一する。
 - HTMLは各アプリごとにindex.html 1ファイル完結とする。
 - FOUC防止のためHTMLのbodyにhidden属性を付与しておくのが望ましい。
@@ -39,7 +39,7 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 - Format: `cargo fmt`
 - Checker: `cargo clippy --all-targets --all-features`
 - Checker (wasm): `RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
-- Download from animagram-jp/css: `curl -fsSL -o ./distribution/css/animagram_css.css https://github.com/animagram-jp/css/releases/download/0.1.10/animagram_css.css`
+- Download from animagram-jp/css: `curl -fsSL -o ./distribution/css/animagram_css.css https://github.com/animagram-jp/css/releases/download/<tag>/animagram_css.css`
 
 ## Test
 
@@ -147,7 +147,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | `str, [u8]` | `[bytes: u16][u8; bytes]` |
 | `[T; count]` | `[count: u16][T; count]` |
 | `lib.rs::Error` | `[depth: u8][identifier: u16; depth][detail: str]` |
-| `host::Command::Error` | `[OPERATION_ERROR: u8][Error]` |
+| `host::Command::Error` | `[COMMAND_IDENTIFIER.ERROR: u8][Error]` |
 
 ## Error
 
@@ -181,9 +181,9 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 |-|-|
 | app.rs | initとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。 |
 | arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。 |
-| host.rs | ホストとの境界。Command, Eventのフレーム形式(operation番号 / event種別)、DOM語彙(dom::Id、Attribute、StyleProperty など)。 |
+| host.rs | ホストとの境界。Command, Eventのフレーム形式(`COMMAND_IDENTIFIER` / `EVENT_IDENTIFIER`)、DOM語彙(dom::Id、Attribute、StyleProperty など)。 |
 |-|-|
-| event.rs | appが受け取るeventの型(Canvas / Gesture / Window / FetchChunk / Fetched / StoreLost), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`. |
+| event.rs | appが受け取るeventの型(Canvas / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`. |
 | credential.rs | 認証プロトコル。email の正規化、`salt` / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
 | vault.rs | `root_key` の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、`key` を AAD に束ねる)。 |
 |-|-|
@@ -268,8 +268,8 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 この形が使えるのは OPFS が同期ハンドルを返すからであり、一般解ではない。
 接続後も継続的にコールバックが来る WebSocket / WebRTC / WebGPU は外部化し、
-コールバックからイベントリングへ `EVENT_*` フレームを push する。
-Wasm からの要求は `OPERATION_*` としてコマンドリングへ出す。
+コールバックからイベントリングへ `EVENT_IDENTIFIER` のフレームを push する。
+Wasm からの要求は `COMMAND_IDENTIFIER` のフレームとしてコマンドリングへ出す。
 各機能は、予測が妥当なホスト側の失敗時の復帰操作も設計する必要がある。
 
 | API | 必要なもの |

@@ -32,8 +32,6 @@ pub enum ObjectError {
     Decode(u32),
 }
 
-// --- record ---
-
 /// ```
 /// # use app::object::Head;
 /// let mut head = Head::new(7);
@@ -162,6 +160,50 @@ pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectErr
 
 pub fn exists(store: &impl FileStore) -> bool {
     store.range(0, u32::MAX).next().is_some()
+}
+
+// --- list ---
+
+/// ```
+/// # use app::host::{Attribute, Command, dom::{Id, Tag}};
+/// # use app::object::List;
+/// let list = List::new(|n| Id::new(&[(Tag::Ul, None), (Tag::Li, Some(n))]), 3);
+/// assert_eq!(list.to_dom(2), Id::new(&[(Tag::Ul, None), (Tag::Li, Some(2))]));
+/// assert_eq!(
+///     list.show(1),
+///     [
+///         Command::RemoveAttribute { id: list.to_dom(1), attribute: Attribute::Hidden },
+///         Command::SetAttribute { id: list.to_dom(2), attribute: Attribute::Hidden, value: String::new() },
+///         Command::SetAttribute { id: list.to_dom(3), attribute: Attribute::Hidden, value: String::new() },
+///     ]
+/// );
+/// ```
+pub struct List {
+    to_dom:  fn(u32) -> Id,
+    maximum: u32,
+}
+
+impl List {
+    pub const fn new(to_dom: fn(u32) -> Id, maximum: u32) -> Self {
+        Self { to_dom, maximum }
+    }
+
+    pub fn to_dom(&self, n: u32) -> Id {
+        (self.to_dom)(n)
+    }
+
+    pub fn show(&self, count: u32) -> Vec<Command> {
+        (1..=self.maximum)
+            .map(|n| {
+                let id = self.to_dom(n);
+                if n <= count {
+                    Command::RemoveAttribute { id, attribute: Attribute::Hidden }
+                } else {
+                    Command::SetAttribute { id, attribute: Attribute::Hidden, value: String::new() }
+                }
+            })
+            .collect()
+    }
 }
 
 // --- toast ---
