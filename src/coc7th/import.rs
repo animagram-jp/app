@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn the_profile_is_read_into_the_sheet() {
         let sheet = imported().investigator;
-        assert_eq!(sheet.head.id, 5);
+        assert_eq!(sheet.id, 5);
         assert_eq!((sheet.name.as_str(), sheet.pronunciation.as_str()), ("鏖", "じん"));
         assert_eq!(Occupation::display(&sheet.occupation, None, None, EN), "Soldier");
         assert_eq!(sheet.birthplace, "日本");

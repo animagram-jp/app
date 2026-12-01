@@ -50,7 +50,7 @@ const CARD_POOL: usize = 380;
 const DRAG_Z_INDEX: i32 = 1000;
 const HANDLE_IN_REM: f64 = 0.5;
 const HANDLE_MAX: f64 = 0.35;
-const STORE: StoreId = StoreId { name: "calendar", version: "0.4" };
+const STORE: StoreId = StoreId { name: "calendar", version: "0.5" };
 const NEW_UNITS: f64 = 4.0;
 const ROW_IN_REM: f64 = 1.75;
 const ZOOM_MIN: f64 = 1.0;
@@ -739,7 +739,7 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         };
         let place = *place;
-        let heading = format!("#{}", entry.head.id);
+        let heading = format!("#{}", entry.id);
         self.form_commands(Editing::Existing(key), heading, &entry, place)
     }
 
@@ -1173,7 +1173,7 @@ impl<S: FileStore> Handler<S> {
         let mut columns: BTreeMap<u32, Vec<(u32, usize, Length, Length)>> = BTreeMap::new();
         let mut extent: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
         for entry in appointments {
-            let key = entry.head.id;
+            let key = entry.id;
             let (start, end) = (entry.start, entry.end);
             let Some((start, end)) = grid.clock.clip(start, end) else {
                 continue;
@@ -1229,7 +1229,7 @@ impl<S: FileStore> Handler<S> {
         };
         let mut days: BTreeMap<u32, Vec<(u32, usize)>> = BTreeMap::new();
         for entry in appointments {
-            let key = entry.head.id;
+            let key = entry.id;
             for (cell, place) in entry.places.iter().enumerate() {
                 let Ok(day) = u32::try_from(diff(first, place.day, TimeUnit::Day)) else {
                     continue;
@@ -1354,7 +1354,7 @@ impl<S: FileStore> Handler<S> {
             self.visible_cards(&appointments, &self.tags(Parent::Resource))
         };
         let by_key: BTreeMap<u32, &Record<Appointment>> =
-            appointments.iter().map(|entry| (entry.head.id, entry)).collect();
+            appointments.iter().map(|entry| (entry.id, entry)).collect();
         let boxes: Vec<BBox<2>> = cards.iter().map(|card| card.bx).collect();
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
@@ -3873,7 +3873,7 @@ mod tests {
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert!(pending(&handler) == 1);
         assert!(matches!(handler.dialog, Dialog::None));
-        let key = added.head.id;
+        let key = added.id;
         let saved = object::get::<Appointment>(handler.store.as_ref().unwrap(), key).unwrap();
         assert_eq!(
             saved.head.modified,
@@ -4240,7 +4240,7 @@ mod tests {
         let (mut seeding, disk) = with_store();
         import_saved(&mut seeding);
         let mut corrupting = MemoryStore::new(disk.clone()).unwrap();
-        corrupting.set(appointments(&seeding)[0].head.id, b"{".to_vec());
+        corrupting.set(appointments(&seeding)[0].id, b"{".to_vec());
         corrupting.save().unwrap();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         handler.attach(MemoryStore::new(disk).unwrap());
