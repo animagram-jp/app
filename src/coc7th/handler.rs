@@ -749,7 +749,7 @@ mod handler_tests {
         assert!(click(&mut handler, Page::Sheet.to_dom()).is_empty());
         assert!(click(&mut handler, Page::Dice.to_dom()).is_empty());
     }
-    const SAMPLE: &str = r#"{ "ID": 5, "Profile": { "Name": "鏖" }, "Wealth": {} }"#;
+    const SAMPLE: &str = r#"{ "Profile": { "Name": "鏖" }, "Wealth": {} }"#;
 
     fn response(status: u16) -> Response {
         Response { request: IMPORT_REQUEST, status, body: SAMPLE.as_bytes().to_vec() }

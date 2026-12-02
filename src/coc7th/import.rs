@@ -282,7 +282,6 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = r#"{
-        "ID": 5,
         "Profile": {
             "Name": "鏖", "Pronunciation": "じん", "Occupation": "Soldier",
             "Birthplace": "日本", "Residence": null, "Pronoun": "he/him", "Age": 39

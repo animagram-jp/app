@@ -15,8 +15,10 @@ translations: none
 | pending | &self | `Vec<(u32, Option<Vec<u8>>)>` | 未保存の差分（`Some` は set、`None` は delete）を取り出す。ハンドルの失効で開き直すとき、旧ストアから差分を持ち出すために使う。デフォルト実装 |
 | replay  | &mut self, diff: Vec<(u32, Option<Vec<u8>>)> | | 差分を `set` / `delete` として積み直す。デフォルト実装 |
 | get    | &self, id: u32 | `Option<&[u8]>` | id に対応する現在値を返す（memory 参照のみ）。デフォルト実装 |
+| decode | &self, id: u32 | `Option<T>`（`T: Input`） | id に対応する現在値を `T` として読む。値が無い、または読み切れなければ `None`。デフォルト実装 |
 | range  | &self, from: u32, to: u32 | `impl Iterator<Item = (u32, &[u8])>` | `from <= id < to` の現在値を id 順に返す。デフォルト実装 |
 | set    | &mut self, id: u32, bytes: Vec<u8> | | memory を更新し `unsaved` に積む。ディスクには一切触れない。デフォルト実装 |
+| encode | &mut self, id: u32, value: &T（`T: Output`） | | `value` をバイト列にして `set` する。デフォルト実装 |
 | delete | &mut self, id: u32 | | memory から取り除き `deleted` に積む。ディスクには一切触れない（`set` と対称な予約操作）。デフォルト実装 |
 
 - FileStoreに追加で必要な関数
@@ -60,9 +62,13 @@ pub trait FileStore: Sized {
 
     fn new(handle: Self::Handle) -> Result<Self, FileStoreError> { /* デフォルト実装 */ }
     fn issue_id(&mut self) -> u32 { /* 同上 */ }
+    fn pending(&self) -> Vec<(u32, Option<Vec<u8>>)> { /* 同上 */ }
+    fn replay(&mut self, diff: Vec<(u32, Option<Vec<u8>>)>) { /* 同上 */ }
     fn get(&self, id: u32) -> Option<&[u8]> { /* 同上 */ }
+    fn decode<'a, T: Input<'a>>(&'a self, id: u32) -> Option<T> { /* 同上 */ }
     fn range(&self, from: u32, to: u32) -> impl Iterator<Item = (u32, &[u8])> { /* 同上 */ }
     fn set(&mut self, id: u32, bytes: Vec<u8>) { /* 同上 */ }
+    fn encode<T: Output>(&mut self, id: u32, value: &T) { /* 同上 */ }
     fn delete(&mut self, id: u32) { /* 同上 */ }
     fn save(&mut self) -> Result<(), FileStoreError> { /* 同上 */ }
     fn discard(&mut self) -> Result<(), FileStoreError> { /* 同上 */ }
@@ -336,7 +342,7 @@ seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列�
 | `new`（replay） | wire format・replay の純関数テスト、未保存の差分を reopen した store に積み直す。torn な尾を持つ log の replay と、次の save による切除（Fs） | 空欄（読むだけで disk を変えない。`read_all` を `discard` と共有） | ○ torn 注入 | |
 | I/O ヘルパー（`read_all` / `append`） | 1回を3バイトに制限した read / write（trickle）、進捗 0 の read / write（stall） | 全探索の中で通る | | |
 | 単一 writer 前提の破れ（log が `log_end` より縮む） | log を縮める（shrink）。`save` / `discard` / `compact` が対象 | | | |
-| `issue_id` / `get` / `range` / `set` / `delete` | 空欄（RAM のみ。個別テストは持たない） | 対象外（I/O なし） | ○ | |
+| `issue_id` / `get` / `decode` / `range` / `set` / `encode` / `delete` | 空欄（RAM のみ。個別テストは持たない） | 対象外（I/O なし） | ○ | |
 | `save` | 空欄（全探索とシナリオで足りる） | ○ `save` への sweep | ○（log の write / flush 失敗） | |
 | `discard` | 空欄（全探索とシナリオで足りる） | ○ `discard` への sweep | ○ | |
 | `compact` | 空欄 | ○ `compact` への sweep | ○（snapshot の write 失敗を含む） | compact が触れていない snapshot を書き直すこと（pin） |
