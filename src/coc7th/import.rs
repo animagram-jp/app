@@ -22,7 +22,7 @@ use crate::{
         Occupation, OccupationKind, Pilot, Points, Science, Score, Skill, Specialization,
         Specialty, Survival,
     },
-    object::Record,
+    object::{Identifier, Record},
 };
 
 const EN: Language = Language::En(En::Gb);
@@ -51,8 +51,14 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     }
     let mut record = Record::new(Investigator::ZERO);
     record.head.stamp(now_in_ms);
-    let investigator = &mut record.body;
     let mut skipped = Vec::new();
+    if let Some(uid) = root.get("uid") {
+        match uid.as_str().and_then(|text| text.parse::<Identifier>().ok()) {
+            Some(identifier) => record.head.set(identifier),
+            None => skipped.push(String::from("uid")),
+        }
+    }
+    let investigator = &mut record.body;
 
     if let Some(profile) = root.get("Profile") {
         profile_into(investigator, profile);
@@ -312,6 +318,20 @@ mod tests {
 
     fn imported() -> Imported {
         import(SAMPLE.as_bytes(), 0).unwrap()
+    }
+
+    #[test]
+    fn the_uid_becomes_the_identifier_and_is_issued_when_absent_or_unreadable() {
+        let read = |text: &str| import(text.as_bytes(), 0).unwrap();
+        let given = read(r#"{ "uid": "42" }"#);
+        assert_eq!(given.investigator.head.get::<Identifier>(), "42".parse().unwrap());
+        assert!(given.skipped.is_empty());
+        let absent = read("{}");
+        assert_ne!(absent.investigator.head.get::<Identifier>(), Identifier::ZERO);
+        assert!(absent.skipped.is_empty());
+        let unreadable = read(r#"{ "uid": "0x1" }"#);
+        assert_ne!(unreadable.investigator.head.get::<Identifier>(), Identifier::ZERO);
+        assert_eq!(unreadable.skipped, ["uid"]);
     }
 
     #[test]

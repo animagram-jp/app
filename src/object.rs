@@ -3,13 +3,15 @@ use core::{
     clone::Clone,
     cmp::PartialEq,
     convert::Into,
-    fmt::Debug,
+    fmt::{self, Debug, Display, Formatter},
     iter::Iterator,
     marker::Copy,
+    num::ParseIntError,
     ops::{Deref, DerefMut},
     option::Option::{self, None, Some},
     primitive::{i64, u8, u16, u32, u64, u128},
-    result::Result::{self},
+    result::Result::{self, Ok},
+    str::FromStr,
 };
 
 use arbitrary_int::u2;
@@ -32,6 +34,13 @@ pub enum ObjectError {
 }
 
 bit::field! {
+    /// ```
+    /// # use app::object::Identifier;
+    /// let identifier: Identifier = "340282366920938463463374607431768211455".parse().unwrap();
+    /// assert_eq!(identifier, Identifier::from(u128::MAX.to_le_bytes()));
+    /// assert_eq!(format!("{identifier}"), "340282366920938463463374607431768211455");
+    /// assert!("0x1".parse::<Identifier>().is_err());
+    /// ```
     pub Identifier([u8; 16]),
     pub Created(Stamp),
     pub Modified(Stamp),
@@ -46,6 +55,20 @@ impl Input<'_> for Identifier {
 impl Output for Identifier {
     fn encode(&self, output: &mut Vec<u8>) {
         self.0.encode(output);
+    }
+}
+
+impl FromStr for Identifier {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(Self(text.parse::<u128>()?.to_le_bytes()))
+    }
+}
+
+impl Display for Identifier {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", u128::from_le_bytes(self.0))
     }
 }
 

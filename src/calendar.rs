@@ -2,7 +2,12 @@ pub mod grid;
 pub mod handler;
 pub mod target;
 
-use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
+use alloc::{
+    collections::BTreeSet,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
@@ -10,7 +15,7 @@ use core::{
     iter::Iterator,
     marker::Copy,
     option::Option::{self, None, Some},
-    primitive::{i64, str, u8, u16, u32, u64, u128},
+    primitive::{i64, str, u8, u16, u32, u64},
     result::Result::{self, Err, Ok},
 };
 
@@ -223,7 +228,7 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
     for item in page("resources")? {
         let (identifier, name) = (identifier(item, "uid")?, text(item, "name")?);
         if !identifiers.insert(identifier) {
-            return Err(format_error("uid", &display_identifier(identifier)));
+            return Err(format_error("uid", &identifier.to_string()));
         }
         let id = store.issue_id();
         let mut record = Record::new(Tag::new(Parent::Resource, "", name));
@@ -246,7 +251,7 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
     for item in page("appointments")? {
         let identifier = identifier(item, "uid")?;
         if !identifiers.insert(identifier) {
-            return Err(format_error("uid", &display_identifier(identifier)));
+            return Err(format_error("uid", &identifier.to_string()));
         }
         let places = field(item, "places")?
             .as_array()
@@ -262,10 +267,7 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
         u16::try_from(places.len())
             .map_err(|_| format_error("places", &format!("{}", places.len())))?;
         if places.is_empty() {
-            return Err(format_error(
-                "places",
-                &format!("appointment {}", display_identifier(identifier)),
-            ));
+            return Err(format_error("places", &format!("appointment {identifier}")));
         }
         let appointment = Appointment::new(
             &places,
@@ -298,12 +300,10 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
             let places: Vec<Value> = a
                 .places
                 .iter()
-                .map(
-                    |c| json!({"day": date(c.day), "resource_uid": display_identifier(c.resource)}),
-                )
+                .map(|c| json!({"day": date(c.day), "resource_uid": c.resource.to_string()}))
                 .collect();
             json!({
-                "uid": display_identifier(a.head.get()),
+                "uid": a.head.get::<Identifier>().to_string(),
                 "places": places,
                 "start": add(anchor, a.start).map_or_else(String::new, |stamp| {
                     display(stamp, Language::Ja, HOUR_MINUTE, Format::Iso)
@@ -321,7 +321,7 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
     let root = json!({
         "resources": tags(store, Parent::Resource)
             .iter()
-            .map(|r| json!({"uid": display_identifier(r.head.get()), "name": r.label}))
+            .map(|r| json!({"uid": r.head.get::<Identifier>().to_string(), "name": r.label}))
             .collect::<Vec<_>>(),
         "statuses": tags(store, Parent::Status).iter().map(option).collect::<Vec<_>>(),
         "categories": tags(store, Parent::Category).iter().map(option).collect::<Vec<_>>(),
@@ -341,7 +341,8 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, CalendarError> {
 }
 
 fn identifier(value: &Value, key: &str) -> Result<Identifier, CalendarError> {
-    parse_identifier(text(value, key)?)
+    let text = text(value, key)?;
+    text.parse().map_err(|_| format_error("uid", text))
 }
 
 fn shape(key: &str) -> CalendarError {
@@ -349,23 +350,6 @@ fn shape(key: &str) -> CalendarError {
 }
 
 // --- text ---
-
-/// ```
-/// # use app::{calendar::parse_identifier, object::Identifier};
-/// assert_eq!(
-///     parse_identifier("340282366920938463463374607431768211455").unwrap(),
-///     Identifier::from(u128::MAX.to_le_bytes())
-/// );
-/// assert!(parse_identifier("0x1").is_err());
-/// ```
-pub fn parse_identifier(text: &str) -> Result<Identifier, CalendarError> {
-    let value: u128 = text.parse().map_err(|_| format_error("uid", text))?;
-    Ok(Identifier::from(value.to_le_bytes()))
-}
-
-fn display_identifier(identifier: Identifier) -> String {
-    format!("{}", u128::from_le_bytes(identifier.into()))
-}
 
 /// ```
 /// # use app::calendar::parse_time;
@@ -575,7 +559,7 @@ mod tests {
         assert_eq!(edited["end"], "12:15");
         assert_eq!(
             edited["places"][0]["resource_uid"],
-            display_identifier(resources[3].head.get())
+            resources[3].head.get::<Identifier>().to_string()
         );
     }
 
