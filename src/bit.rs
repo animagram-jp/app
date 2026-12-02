@@ -325,8 +325,8 @@ macro_rules! composite {
         $vis struct $name([u8; $crate::bit::bytes($crate::bit::composite!(@end 0; $($field),+))]);
 
         impl $name {
-            pub const BITS: u32 = $crate::bit::composite!(@end 0; $($field),+);
-            pub const BYTES: usize = $crate::bit::bytes(Self::BITS);
+            pub const BYTES: usize =
+                $crate::bit::bytes($crate::bit::composite!(@end 0; $($field),+));
             pub const MASK: [u8; Self::BYTES] = {
                 let mut mask = [0u8; Self::BYTES];
                 $(mask = $crate::bit::fill(
@@ -484,7 +484,7 @@ mod tests {
         primitive.set(0xA5u8);
         primitive.set(Tail(i3::new(-3)));
         primitive.set(u32::MAX - 7);
-        assert_eq!(Primitive::BITS, 1 + 16 + 8 + 3 + 32);
+        assert_eq!(<Primitive as Composite<u32>>::RANGE.end, 1 + 16 + 8 + 3 + 32);
         assert_eq!(primitive.get::<Flag>(), Flag(u1::new(1)));
         assert_eq!(primitive.get::<i16>(), -12345);
         assert_eq!(primitive.get::<u8>(), 0xA5);
@@ -504,7 +504,7 @@ mod tests {
             ),
             (0..3, 8..24, 24..29)
         );
-        assert_eq!((Padded::BITS, Padded::BYTES), (29, 4));
+        assert_eq!(Padded::BYTES, 4);
         assert_eq!(Padded::MASK, [0b0000_0111, 0xFF, 0xFF, 0b0001_1111]);
         let mut padded = Padded::ZERO;
         padded.set(Tag(u3::new(5)));
@@ -536,7 +536,7 @@ mod tests {
             ),
             (0..5, 8..40, 40..43)
         );
-        assert_eq!((Outer::BITS, Outer::BYTES), (43, 6));
+        assert_eq!(Outer::BYTES, 6);
         let mut inner = Padded::ZERO;
         inner.set(Tag(u3::new(2)));
         inner.set(Uid([0x12, 0x34]));
@@ -559,9 +559,9 @@ mod tests {
 
     #[test]
     fn storage_size_follows_the_total_bits() {
-        assert_eq!((Small::BITS, size_of::<Small>()), (16, 2));
-        assert_eq!((Straddle::BITS, size_of::<Straddle>()), (61, 8));
-        assert_eq!((Mixed::BITS, size_of::<Mixed>()), (43, 6));
+        assert_eq!((<Small as Composite<High>>::RANGE.end, size_of::<Small>()), (16, 2));
+        assert_eq!((<Straddle as Composite<Tail>>::RANGE.end, size_of::<Straddle>()), (61, 8));
+        assert_eq!((<Mixed as Composite<U>>::RANGE.end, size_of::<Mixed>()), (43, 6));
     }
 
     #[test]
@@ -607,7 +607,7 @@ mod tests {
             assert_eq!(after.get::<S>(), pick(3).get::<S>(), "seed {seed}");
             assert_eq!(after.get::<T>(), pick(4).get::<T>(), "seed {seed}");
             assert_eq!(after.get::<U>(), pick(5).get::<U>(), "seed {seed}");
-            assert_eq!(integer(&after) >> Mixed::BITS, 0, "seed {seed}");
+            assert_eq!(integer(&after) & !integer(&Mixed(Mixed::MASK)), 0, "seed {seed}");
         }
     }
 
@@ -619,7 +619,7 @@ mod tests {
             assert_eq!(Mixed::from_le_bytes(mixed.to_le_bytes()), mixed, "seed {seed}");
         }
         let full = Mixed::from_le_bytes([0xFF; 6]);
-        assert_eq!(integer(&full), (1 << Mixed::BITS) - 1);
+        assert_eq!(integer(&full), (1 << <Mixed as Composite<U>>::RANGE.end) - 1);
         assert_eq!(full.get::<U>(), U(u13::MAX));
     }
 

@@ -31,10 +31,8 @@ pub enum ObjectError {
     Decode(u32),
 }
 
-pub const IDENTIFIER_LENGTH: usize = 16;
-
 bit::field! {
-    pub Identifier([u8; IDENTIFIER_LENGTH]),
+    pub Identifier([u8; 16]),
     pub Created(Stamp),
     pub Modified(Stamp),
 }

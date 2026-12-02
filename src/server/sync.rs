@@ -22,9 +22,9 @@ use arbitrary_int::u1;
 use crate::file_store::FileStore;
 use crate::{
     Input, Output, WireError,
-    bit::{self, Zero},
+    bit::{self, Field, Zero},
     file_store::FileStoreError,
-    object::{IDENTIFIER_LENGTH, Identifier},
+    object::Identifier,
 };
 
 pub const CIPHERTEXT_SIZE_MAX: usize = u16::MAX as usize;
@@ -53,12 +53,13 @@ impl Flags {
 
 impl Input<'_> for Flags {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        let byte = u8::decode(input)?;
-        (byte >> Self::BITS == 0).then(|| Self::from_le_bytes([byte]))
+        let bytes = Input::decode(input)?;
+        let flags = Self::from_le_bytes(bytes);
+        (flags.0 == bytes).then_some(flags)
     }
 }
 
-pub const RECORD_SIZE_MIN: usize = IDENTIFIER_LENGTH + 8 + Flags::BYTES + 2;
+pub const RECORD_SIZE_MIN: usize = bit::bytes(<Identifier as Field>::BITS) + 8 + Flags::BYTES + 2;
 
 const _: () = assert!(PULL_SIZE_MAX / RECORD_SIZE_MIN < u16::MAX as usize);
 const _: () = assert!(PUSH_COUNT_MAX <= u16::MAX as usize);
@@ -334,7 +335,9 @@ mod tests {
     use crate::FrameError;
 
     pub(super) fn identifier(number: u8) -> Identifier {
-        Identifier::from([number; IDENTIFIER_LENGTH])
+        let mut identifier = Identifier::ZERO;
+        identifier.0.fill(number);
+        identifier
     }
 
     pub(super) fn entry(number: u8, base: u64, ciphertext: &[u8]) -> Entry {

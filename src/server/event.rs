@@ -151,7 +151,7 @@ mod tests {
         Output,
         bit::Zero,
         credential::PROTOCOL,
-        object::{IDENTIFIER_LENGTH, Identifier},
+        object::Identifier,
         server::{handler::Config, sync::Flags},
     };
 
@@ -241,13 +241,18 @@ mod tests {
 
     #[test]
     fn a_push_decodes_entries_up_to_the_count_limit() {
+        let identifier = |number: u8| {
+            let mut identifier = Identifier::ZERO;
+            identifier.0.fill(number);
+            identifier
+        };
         let mut body = Vec::new();
         2u16.encode(&mut body);
-        [1u8; IDENTIFIER_LENGTH].encode(&mut body);
+        identifier(1).encode(&mut body);
         0u64.encode(&mut body);
         0u8.encode(&mut body);
         b"c1"[..].encode(&mut body);
-        [2u8; IDENTIFIER_LENGTH].encode(&mut body);
+        identifier(2).encode(&mut body);
         3u64.encode(&mut body);
         Flags::tombstone().encode(&mut body);
         b""[..].encode(&mut body);
@@ -258,13 +263,13 @@ mod tests {
                 store:   String::from("calendar"),
                 entries: vec![
                     Entry {
-                        identifier: Identifier::from([1u8; IDENTIFIER_LENGTH]),
+                        identifier: identifier(1),
                         base:       0,
                         flags:      Flags::ZERO,
                         ciphertext: b"c1".to_vec(),
                     },
                     Entry {
-                        identifier: Identifier::from([2u8; IDENTIFIER_LENGTH]),
+                        identifier: identifier(2),
                         base:       3,
                         flags:      Flags::tombstone(),
                         ciphertext: Vec::new(),
@@ -275,7 +280,7 @@ mod tests {
 
         let mut unknown_flags = Vec::new();
         1u16.encode(&mut unknown_flags);
-        [1u8; IDENTIFIER_LENGTH].encode(&mut unknown_flags);
+        identifier(1).encode(&mut unknown_flags);
         0u64.encode(&mut unknown_flags);
         2u8.encode(&mut unknown_flags);
         b""[..].encode(&mut unknown_flags);
@@ -284,7 +289,7 @@ mod tests {
         let mut oversized = Vec::new();
         (PUSH_COUNT_MAX as u16 + 1).encode(&mut oversized);
         for _ in 0..=PUSH_COUNT_MAX {
-            [1u8; IDENTIFIER_LENGTH].encode(&mut oversized);
+            identifier(1).encode(&mut oversized);
             0u64.encode(&mut oversized);
             0u8.encode(&mut oversized);
             b""[..].encode(&mut oversized);
