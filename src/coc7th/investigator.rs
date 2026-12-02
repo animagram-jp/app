@@ -2299,7 +2299,6 @@ fn entry(part: u32, tag: Tag, id: u32, tail: &[(Tag, Option<u32>)]) -> Id {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Management {
-    Identity,
     CreatedAt,
     ModifiedAt,
 }
@@ -2307,7 +2306,6 @@ pub enum Management {
 impl Management {
     pub const fn number(&self) -> u32 {
         match self {
-            Self::Identity => 1,
             Self::CreatedAt => 2,
             Self::ModifiedAt => 3,
         }
@@ -2318,12 +2316,11 @@ impl Management {
     }
 
     pub fn list() -> &'static [Self] {
-        &[Self::Identity, Self::CreatedAt, Self::ModifiedAt]
+        &[Self::CreatedAt, Self::ModifiedAt]
     }
 
     pub fn display(&self, language: Language) -> &'static str {
         match (self, language) {
-            (Self::Identity, _) => "ID",
             (Self::CreatedAt, Language::En(_)) => "Created",
             (Self::CreatedAt, Language::Ja) => "作成日",
             (Self::ModifiedAt, Language::En(_)) => "Modified",

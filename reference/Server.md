@@ -159,7 +159,7 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 # Sync
 
 - レコードは `identifier: [u8; 16]`(端末が生成する乱数。複数端末で衝突しない)、`version: u64`(サーバーが store ごとに単調に振る)、`flags`(bit 0 が削除)、`ciphertext: bytes`(端末が `store_key` で暗号化)。
-- app の FileStore の id(u32)はプロセス内で閉じた値なので同期の識別子には使わず、app 側はレコード本体に `identifier` を持たせる(Calendar の `uid` と同じ考え方)。
+- app の FileStore の id(u32)はプロセス内で閉じた値なので同期の識別子には使わず、app 側は `identifier` を持たせる。
 - サーバーは `(user, store)` ごとに 1 つの FileStore を持ち、値に `[version][flags][identifier][ciphertext]` を入れる。`identifier → id` と `version → id` の索引は open 時にメモリ上で組み、`version` の重複や 0 は壊れたレコードとして open を拒む(`sync::Collection`)。
 - 往復は状態を持たない。`pull` は `since` より大きい `version` を昇順に、1 応答 768 KiB(`sync::PULL_SIZE_MAX`)まで返し、続きがあれば `more` を立てる。端末は最後の `version` を次の `since` にする。
 - `push` は各レコードの `base`(端末が最後に見た `version`、未知なら 0)を持ち、サーバーの現在値と一致すれば `head + 1` を振る。不一致はサーバーの現在値を競合として返し、マージは暗号文を復号できる端末側で行う。1 回の push は`sync::PUSH_COUNT_MAX`件、`ciphertext`は`sync::CIPHERTEXT_SIZE_MAX`まで(平文は`vault::PLAINTEXT_SIZE_MAX`まで)。

@@ -25,7 +25,8 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
-    object::{self, List, Preservation, Record, Toast, ToastPart},
+    object::{self, Created, List, Modified, Preservation, Record, Toast, ToastPart},
+    time::{Format, Stamp, Unit, display},
 };
 
 pub enum Dialog {
@@ -117,8 +118,8 @@ impl<S: FileStore> Handler<S> {
         };
         self.investigator = imported.investigator;
         if let Some(store) = self.investigators.as_mut() {
-            self.investigator.id = store.issue_id();
-            object::set(store, &self.investigator);
+            let key = store.issue_id();
+            store.encode(key, &self.investigator);
         }
         let mut commands = sheet_commands(&self.investigator, self.language);
         commands.push(self.preservation.mark(Persistence::Unsaved));
@@ -214,7 +215,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             keyring: Keyring::LOCKED,
             language: Language::Ja,
             toast: Toast::ZERO,
-            investigator: Record::new(0, Investigator::ZERO),
+            investigator: Record::new(Investigator::ZERO),
             now_in_ms,
             investigators: None,
             preservation: Preservation::new(Persistence::Stored),
@@ -458,8 +459,21 @@ fn label_commands(language: Language) -> Vec<Command> {
 fn sheet_commands(investigator: &Record<Investigator>, language: Language) -> Vec<Command> {
     let mut commands = Vec::new();
     commands.push(text(Page::Investigator.to_dom(), investigator.name.clone()));
-    let [_, identity_dom] = Management::Identity.dom();
-    commands.push(text(identity_dom, format!("{}", investigator.id)));
+    let date = |stamp: Stamp| {
+        if stamp == Stamp::ZERO {
+            String::new()
+        } else {
+            display(stamp, language, (Unit::Year, Unit::Day), Format::Iso)
+        }
+    };
+    commands.push(text(
+        Management::CreatedAt.dom()[1].clone(),
+        date(investigator.head.get::<Created>().0),
+    ));
+    commands.push(text(
+        Management::ModifiedAt.dom()[1].clone(),
+        date(investigator.head.get::<Modified>().0),
+    ));
 
     let name_dom = Profile::Name.dom();
     commands.push(value(name_dom[1].clone(), investigator.name.clone()));
@@ -622,6 +636,24 @@ mod handler_tests {
         vault,
     };
 
+    #[test]
+    fn the_management_data_shows_the_head_dates_and_nothing_before_a_stamp() {
+        let shown = |investigator: &Record<Investigator>, management: Management| {
+            sheet_commands(investigator, Language::Ja).into_iter().find_map(|command| match command
+            {
+                Command::SetText { id, value } if id == management.dom()[1] => Some(value),
+                _ => None,
+            })
+        };
+        let mut investigator = Record::new(Investigator::ZERO);
+        assert_eq!(shown(&investigator, Management::CreatedAt), Some(String::new()));
+        assert_eq!(shown(&investigator, Management::ModifiedAt), Some(String::new()));
+        investigator.head.stamp(946684800000);
+        investigator.head.touch(946771200000);
+        assert_eq!(shown(&investigator, Management::CreatedAt), Some(String::from("2000-01-01")));
+        assert_eq!(shown(&investigator, Management::ModifiedAt), Some(String::from("2000-01-02")));
+    }
+
     fn click(handler: &mut Handler<MemoryStore>, id: dom::Id) -> Vec<Command> {
         handler.process_canvas(&canvas(id), &Pointer::NONE).1
     }
@@ -751,7 +783,7 @@ mod handler_tests {
         assert!(click(&mut handler, Page::Sheet.to_dom()).is_empty());
         assert!(click(&mut handler, Page::Dice.to_dom()).is_empty());
     }
-    const SAMPLE: &str = r#"{ "ID": 5, "Profile": { "Name": "鏖" }, "Wealth": {} }"#;
+    const SAMPLE: &str = r#"{ "Profile": { "Name": "鏖" }, "Wealth": {} }"#;
 
     fn response(status: u16) -> Response {
         Response { request: IMPORT_REQUEST, status, body: SAMPLE.as_bytes().to_vec() }
@@ -857,7 +889,7 @@ mod handler_tests {
         let store = handler.investigators.as_ref().unwrap();
         assert_eq!(store.pending().len(), 0);
         assert_eq!(
-            Record::<Investigator>::decode(1, store.get(1).unwrap()).map(|s| s.name.clone()),
+            store.decode::<Record<Investigator>>(1).map(|s| s.name.clone()),
             Some(String::from("鏖"))
         );
     }
@@ -867,7 +899,7 @@ mod handler_tests {
         let mut handler = ready();
         handler.process_response(&response(STATUS_OK));
         change(&mut handler, Page::Preservation);
-        handler.investigator = Record::new(0, Investigator::ZERO);
+        handler.investigator = Record::new(Investigator::ZERO);
         let (_, commands) = handler.initial_draw();
         assert_eq!(options(&commands)[0], (1, String::from("鏖")));
         let commands = click(&mut handler, Page::InvestigatorOption(1).to_dom());

@@ -3,20 +3,22 @@ use core::{
     clone::Clone,
     cmp::PartialEq,
     convert::Into,
-    fmt::Debug,
+    fmt::{self, Debug, Display, Formatter},
     iter::Iterator,
     marker::Copy,
+    num::ParseIntError,
     ops::{Deref, DerefMut},
     option::Option::{self, None, Some},
     primitive::{i64, u8, u16, u32, u64, u128},
-    result::Result::{self},
+    result::Result::{self, Ok},
+    str::FromStr,
 };
 
 use arbitrary_int::u2;
 
 use crate::{
     Input, Output,
-    bit::{Bits, Zero},
+    bit::{self, Bits, Zero},
     event::store::Persistence,
     file_store::FileStore,
     host::{
@@ -31,46 +33,77 @@ pub enum ObjectError {
     Decode(u32),
 }
 
-/// ```
-/// # use app::{bit::Zero, object::Head};
-/// let mut head = Head::ZERO;
-/// head.stamp(946684800000);
-/// let created = head.created;
-/// head.touch(946684860000);
-/// assert_eq!(head.created, created);
-/// assert_ne!(head.modified, created);
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Head {
-    pub created:  Stamp,
-    pub modified: Stamp,
+bit::field! {
+    /// ```
+    /// # use app::object::Identifier;
+    /// let identifier: Identifier = "340282366920938463463374607431768211455".parse().unwrap();
+    /// assert_eq!(identifier, Identifier::from(u128::MAX.to_le_bytes()));
+    /// assert_eq!(format!("{identifier}"), "340282366920938463463374607431768211455");
+    /// assert!("0x1".parse::<Identifier>().is_err());
+    /// ```
+    pub Identifier([u8; 16]),
+    pub Created(Stamp),
+    pub Modified(Stamp),
 }
 
-impl Zero for Head {
-    const ZERO: Self = Self { created: Stamp::ZERO, modified: Stamp::ZERO };
+impl Input<'_> for Identifier {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        Some(Self(Input::decode(input)?))
+    }
+}
+
+impl Output for Identifier {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.0.encode(output);
+    }
+}
+
+impl FromStr for Identifier {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(Self(text.parse::<u128>()?.to_le_bytes()))
+    }
+}
+
+impl Display for Identifier {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", u128::from_le_bytes(self.0))
+    }
+}
+
+bit::composite! {
+    /// ```
+    /// # use app::{bit::Zero, object::{Created, Head, Identifier, Modified}};
+    /// let mut head = Head::ZERO;
+    /// head.stamp(946684800000);
+    /// let (identifier, created) = (head.get::<Identifier>(), head.get::<Created>());
+    /// assert_ne!(identifier, Identifier::ZERO);
+    /// head.touch(946684860000);
+    /// assert_eq!((head.get::<Identifier>(), head.get::<Created>()), (identifier, created));
+    /// assert_ne!(head.get::<Modified>().0, created.0);
+    /// ```
+    pub struct Head { Identifier, Created, Modified }
 }
 
 impl Head {
     pub fn stamp(&mut self, now_in_ms: u64) {
-        self.created = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
-        self.modified = self.created;
+        let now = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
+        self.set(new_identifier(now_in_ms));
+        self.set(Created(now));
+        self.set(Modified(now));
     }
 
     pub fn touch(&mut self, now_in_ms: u64) {
-        self.modified = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
+        self.set(Modified(from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO)));
     }
 }
 
 impl Input<'_> for Head {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self { created: Stamp::decode(input)?, modified: Stamp::decode(input)? })
-    }
-}
-
-impl Output for Head {
-    fn encode(&self, output: &mut Vec<u8>) {
-        self.created.encode(output);
-        self.modified.encode(output);
+        let head = Self::from_le_bytes(Input::decode(input)?);
+        let valid = |stamp: Stamp| Stamp::decode(&mut &stamp.to_le_bytes()[..]).is_some();
+        (valid(head.get::<Created>().0) && valid(head.get::<Modified>().0)).then_some(head)
     }
 }
 
@@ -81,23 +114,22 @@ pub trait Body: Output + for<'a> Input<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record<B: Body> {
-    pub id:   u32,
     pub head: Head,
     pub body: B,
 }
 
 impl<B: Body> Record<B> {
-    pub fn new(id: u32, body: B) -> Self {
-        Self { id, head: Head::ZERO, body }
+    pub fn new(body: B) -> Self {
+        Self { head: Head::ZERO, body }
     }
+}
 
-    pub fn decode(id: u32, bytes: &[u8]) -> Option<Self> {
-        let (&kind, mut input) = bytes.split_first()?;
-        if B::Kind::from(kind) != B::KIND {
+impl<B: Body> Input<'_> for Record<B> {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        if B::Kind::from(u8::decode(input)?) != B::KIND {
             return None;
         }
-        let record = Self { id, head: Head::decode(&mut input)?, body: B::decode(&mut input)? };
-        input.is_empty().then_some(record)
+        Some(Self { head: Head::decode(input)?, body: B::decode(input)? })
     }
 }
 
@@ -124,32 +156,32 @@ impl<B: Body> Output for Record<B> {
     }
 }
 
-pub fn new_uid(now_in_ms: u64) -> u128 {
+pub fn new_identifier(now_in_ms: u64) -> Identifier {
     let unix_timestamp_in_ms = u128::from(now_in_ms);
     let mut bytes = [0u8; 10];
     getrandom::fill(&mut bytes).unwrap();
     let random_a = u128::from(u16::from_le_bytes([bytes[0], bytes[1]]) & 0x0FFF);
     let random_b = u128::from(u64::from_le_bytes(bytes[2..].try_into().unwrap()) >> 2);
-    (unix_timestamp_in_ms & 0xFFFF_FFFF_FFFF) << 80 | 7 << 76 | random_a << 64 | 2 << 62 | random_b
+    let value = (unix_timestamp_in_ms & 0xFFFF_FFFF_FFFF) << 80
+        | 7 << 76
+        | random_a << 64
+        | 2 << 62
+        | random_b;
+    Identifier::from(value.to_le_bytes())
 }
 
 // --- store ---
 
-pub fn get<B: Body>(store: &impl FileStore, id: u32) -> Option<Record<B>> {
-    Record::decode(id, store.get(id)?)
-}
-
-pub fn set<B: Body>(store: &mut impl FileStore, record: &Record<B>) {
-    store.set(record.id, record.to_bytes());
-}
-
-pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
+pub fn keys<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
     let kind: u8 = B::KIND.into();
     store
         .range(0, u32::MAX)
-        .filter(|(_, bytes)| bytes.first() == Some(&kind))
-        .map(|(id, bytes)| Record::decode(id, bytes).ok_or(ObjectError::Decode(id)))
-        .collect()
+        .filter(move |(_, bytes)| bytes.first() == Some(&kind))
+        .map(|(id, _)| id)
+}
+
+pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
+    keys::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
 }
 
 pub fn exists(store: &impl FileStore) -> bool {

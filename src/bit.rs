@@ -6,7 +6,10 @@ use core::{
     primitive::{i8, i16, i32, u8, u16, u32, u64, usize},
 };
 
-use arbitrary_int::traits::Integer;
+use arbitrary_int::{
+    Int, UInt,
+    traits::{BuiltinInteger, Integer, SignedInteger, UnsignedInteger},
+};
 
 #[derive(Clone, Copy)]
 pub enum Unit {
@@ -80,6 +83,34 @@ macro_rules! primitive {
     )+};
 }
 primitive!(@zero u8, u16, u32, i8, i16, i32);
+
+impl<T: UnsignedInteger + BuiltinInteger, const N: usize> Bits for UInt<T, N>
+where
+    Self: Integer,
+{
+    type Value = Self;
+}
+
+impl<T: SignedInteger + BuiltinInteger, const N: usize> Bits for Int<T, N>
+where
+    Self: Integer,
+{
+    type Value = Self;
+}
+
+impl<T: UnsignedInteger + BuiltinInteger, const N: usize> Zero for UInt<T, N>
+where
+    Self: Integer,
+{
+    const ZERO: Self = <Self as Integer>::ZERO;
+}
+
+impl<T: SignedInteger + BuiltinInteger, const N: usize> Zero for Int<T, N>
+where
+    Self: Integer,
+{
+    const ZERO: Self = <Self as Integer>::ZERO;
+}
 primitive!(@field u8, u16, u32, i8, i16, i32);
 
 pub const fn bits<V: Integer>() -> u32 {
@@ -217,12 +248,22 @@ macro_rules! field {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
         $vis struct $name(pub $value);
 
-        impl $crate::bit::Bits for $name {
-            type Value = $value;
+        impl $crate::bit::Field for $name {
+            const BITS: u32 = <$value as $crate::bit::Field>::BITS;
+            const UNIT: $crate::bit::Unit = <$value as $crate::bit::Field>::UNIT;
+            const MASK: &'static [u8] = <$value as $crate::bit::Field>::MASK;
+
+            fn read(bytes: &[u8], position: u32) -> Self {
+                Self(<$value as $crate::bit::Field>::read(bytes, position))
+            }
+
+            fn write(self, bytes: &mut [u8], position: u32) {
+                <$value as $crate::bit::Field>::write(self.0, bytes, position)
+            }
         }
 
         impl $crate::bit::Zero for $name {
-            const ZERO: Self = Self(<$value as ::arbitrary_int::traits::Integer>::ZERO);
+            const ZERO: Self = Self(<$value as $crate::bit::Zero>::ZERO);
         }
 
         impl From<$value> for $name {
@@ -284,8 +325,8 @@ macro_rules! composite {
         $vis struct $name([u8; $crate::bit::bytes($crate::bit::composite!(@end 0; $($field),+))]);
 
         impl $name {
-            pub const BITS: u32 = $crate::bit::composite!(@end 0; $($field),+);
-            pub const BYTES: usize = $crate::bit::bytes(Self::BITS);
+            pub const BYTES: usize =
+                $crate::bit::bytes($crate::bit::composite!(@end 0; $($field),+));
             pub const MASK: [u8; Self::BYTES] = {
                 let mut mask = [0u8; Self::BYTES];
                 $(mask = $crate::bit::fill(
@@ -443,7 +484,7 @@ mod tests {
         primitive.set(0xA5u8);
         primitive.set(Tail(i3::new(-3)));
         primitive.set(u32::MAX - 7);
-        assert_eq!(Primitive::BITS, 1 + 16 + 8 + 3 + 32);
+        assert_eq!(<Primitive as Composite<u32>>::RANGE.end, 1 + 16 + 8 + 3 + 32);
         assert_eq!(primitive.get::<Flag>(), Flag(u1::new(1)));
         assert_eq!(primitive.get::<i16>(), -12345);
         assert_eq!(primitive.get::<u8>(), 0xA5);
@@ -463,7 +504,7 @@ mod tests {
             ),
             (0..3, 8..24, 24..29)
         );
-        assert_eq!((Padded::BITS, Padded::BYTES), (29, 4));
+        assert_eq!(Padded::BYTES, 4);
         assert_eq!(Padded::MASK, [0b0000_0111, 0xFF, 0xFF, 0b0001_1111]);
         let mut padded = Padded::ZERO;
         padded.set(Tag(u3::new(5)));
@@ -495,7 +536,7 @@ mod tests {
             ),
             (0..5, 8..40, 40..43)
         );
-        assert_eq!((Outer::BITS, Outer::BYTES), (43, 6));
+        assert_eq!(Outer::BYTES, 6);
         let mut inner = Padded::ZERO;
         inner.set(Tag(u3::new(2)));
         inner.set(Uid([0x12, 0x34]));
@@ -518,9 +559,9 @@ mod tests {
 
     #[test]
     fn storage_size_follows_the_total_bits() {
-        assert_eq!((Small::BITS, size_of::<Small>()), (16, 2));
-        assert_eq!((Straddle::BITS, size_of::<Straddle>()), (61, 8));
-        assert_eq!((Mixed::BITS, size_of::<Mixed>()), (43, 6));
+        assert_eq!((<Small as Composite<High>>::RANGE.end, size_of::<Small>()), (16, 2));
+        assert_eq!((<Straddle as Composite<Tail>>::RANGE.end, size_of::<Straddle>()), (61, 8));
+        assert_eq!((<Mixed as Composite<U>>::RANGE.end, size_of::<Mixed>()), (43, 6));
     }
 
     #[test]
@@ -566,7 +607,7 @@ mod tests {
             assert_eq!(after.get::<S>(), pick(3).get::<S>(), "seed {seed}");
             assert_eq!(after.get::<T>(), pick(4).get::<T>(), "seed {seed}");
             assert_eq!(after.get::<U>(), pick(5).get::<U>(), "seed {seed}");
-            assert_eq!(integer(&after) >> Mixed::BITS, 0, "seed {seed}");
+            assert_eq!(integer(&after) & !integer(&Mixed(Mixed::MASK)), 0, "seed {seed}");
         }
     }
 
@@ -578,7 +619,7 @@ mod tests {
             assert_eq!(Mixed::from_le_bytes(mixed.to_le_bytes()), mixed, "seed {seed}");
         }
         let full = Mixed::from_le_bytes([0xFF; 6]);
-        assert_eq!(integer(&full), (1 << Mixed::BITS) - 1);
+        assert_eq!(integer(&full), (1 << <Mixed as Composite<U>>::RANGE.end) - 1);
         assert_eq!(full.get::<U>(), U(u13::MAX));
     }
 
