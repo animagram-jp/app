@@ -16,8 +16,9 @@ use crate::{
     ColorScheme, Decimal, Error, Language,
     bit::Zero,
     calendar::{
-        self, Appointment, CalendarError, HOUR_MINUTE, MONTH_DAY, Parent, Place, Tag, YEAR_DAY,
-        grid::{AXES, Axis, CLOCK, Cell, Clock, Day, Grid, Month, lane_box, lanes, span},
+        self, Appointment, CalendarError, Cell, HOUR_MINUTE, MONTH_DAY, Parent, SpatialCoverage,
+        Tag, YEAR_DAY,
+        grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, lane_box, lanes, span},
         parse_date, parse_time,
         target::{CardPart, Dialog, EditField, HeaderInput, StepButton, Submit, Target},
     },
@@ -32,7 +33,7 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{self, Identifier, List, Preservation, Record, Toast, ToastPart},
+    object::{self, List, Preservation, Record, Toast, ToastPart},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -42,8 +43,8 @@ use crate::{
 
 const AXIS_ELEMENT_MAX_COUNTS: [u32; 2] = [7, 4];
 const DAY_LIST: List = List::new(|n| Target::Day(n).to_dom(), AXIS_ELEMENT_MAX_COUNTS[0]);
-const RESOURCE_LIST: List = List::new(
-    |n| Target::Resource(n).to_dom(),
+const LOCATION_LIST: List = List::new(
+    |n| Target::Location(n).to_dom(),
     AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1],
 );
 const CARD_POOL: usize = 380;
@@ -116,7 +117,7 @@ pub struct Band {
 #[derive(Clone)]
 enum Editing {
     Existing(u32),
-    New(Vec<Place>),
+    New(Vec<Cell>),
 }
 
 struct CreateDrag {
@@ -137,7 +138,7 @@ struct Card {
 pub struct Handler<S: FileStore> {
     axis:                 Axis,
     clock:                Clock,
-    resources:            u32,
+    locations:            u32,
     pub now_in_ms:        u64,
     today:                Stamp,
     base:                 Stamp,
@@ -172,7 +173,7 @@ impl<S: FileStore> Handler<S> {
         }
         self.store = Some(store);
         self.attached = true;
-        self.resources = self.count_resources();
+        self.locations = self.count_locations();
         self.fit_rectgrid();
     }
 
@@ -205,7 +206,7 @@ impl<S: FileStore> Handler<S> {
         Self {
             axis,
             clock: CLOCK,
-            resources: 0,
+            locations: 0,
             now_in_ms: 0,
             today,
             base: today,
@@ -347,12 +348,12 @@ impl<S: FileStore> Handler<S> {
 
     fn appointment_box(&self, key: u32) -> Option<BBox<2>> {
         let entry = self.appointment(key)?;
-        let resources = self.tags(Parent::Resource);
+        let locations = self.tags(Parent::Location);
         let grid = self.grid();
         let (start, end) = (entry.start, entry.end);
-        let flats = entry.places.iter().filter_map(|place| {
-            let resource = column_of(&resources, place.resource)?;
-            Some(grid.flat(self.day_offset(place.day), resource as u32))
+        let flats = entry.cells.iter().filter_map(|cell| {
+            let location = column_of(&locations, cell.spatial_coverage)?;
+            Some(grid.flat(self.day_offset(cell.day), location as u32))
         });
         let (first, last) = flats.fold(None, |range: Option<(i32, i32)>, flat| match range {
             Some((low, high)) => Some((low.min(flat), high.max(flat))),
@@ -483,7 +484,7 @@ impl<S: FileStore> Handler<S> {
         editing: Editing,
         heading: String,
         draft: &Appointment,
-        place: Place,
+        cell: Cell,
     ) -> Vec<Command> {
         if !self.loaded() {
             return vec![];
@@ -499,22 +500,22 @@ impl<S: FileStore> Handler<S> {
                 EditField::Status,
                 option_value(&self.tags(Parent::Status), |s| s.code == draft.status),
             ),
-            (EditField::Date, display(place.day, self.language, YEAR_DAY, Format::Iso)),
+            (EditField::Date, display(cell.day, self.language, YEAR_DAY, Format::Iso)),
             (
-                EditField::Resource,
-                option_value(&self.tags(Parent::Resource), |r| {
-                    r.head.get::<Identifier>() == place.resource
+                EditField::SpatialCoverage,
+                option_value(&self.tags(Parent::Location), |r| {
+                    SpatialCoverage(r.head.get()) == cell.spatial_coverage
                 }),
             ),
             (
                 EditField::Start,
-                add(place.day, start).map_or_else(String::new, |stamp| {
+                add(cell.day, start).map_or_else(String::new, |stamp| {
                     display(stamp, self.language, HOUR_MINUTE, Format::Iso)
                 }),
             ),
             (
                 EditField::End,
-                add(place.day, end).map_or_else(String::new, |stamp| {
+                add(cell.day, end).map_or_else(String::new, |stamp| {
                     display(stamp, self.language, HOUR_MINUTE, Format::Iso)
                 }),
             ),
@@ -645,15 +646,18 @@ impl<S: FileStore> Handler<S> {
         let Some(resolved) = self.grid().resolve(&Self::create_box(&create)) else {
             return commands;
         };
-        let resources = self.tags(Parent::Resource);
-        let cells: Option<Vec<Place>> = resolved
+        let locations = self.tags(Parent::Location);
+        let cells: Option<Vec<Cell>> = resolved
             .cells
             .iter()
             .map(|cell| {
-                let resource = resources.get(cell.resource as usize)?;
-                Some(Place {
-                    day:      add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day)))?,
-                    resource: resource.head.get(),
+                let location = locations.get(cell.spatial_coverage as usize)?;
+                Some(Cell {
+                    day:              add(
+                        self.base,
+                        Length::new(TimeUnit::Day, u64::from(cell.day)),
+                    )?,
+                    spatial_coverage: SpatialCoverage(location.head.get()),
                 })
             })
             .collect();
@@ -663,16 +667,16 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn new_form(&mut self, cells: Vec<Place>, start: Length, end: Length) -> Vec<Command> {
+    fn new_form(&mut self, cells: Vec<Cell>, start: Length, end: Length) -> Vec<Command> {
         let Some(first) = cells.first() else {
             return vec![];
         };
-        let place = *first;
+        let cell = *first;
         let (categories, statuses) = (self.tags(Parent::Category), self.tags(Parent::Status));
         let category = categories.first().map(|t| t.code.clone()).unwrap_or_default();
         let status = statuses.first().map(|t| t.code.clone()).unwrap_or_default();
-        let draft = Appointment::new(&[place], start, end, "", &category, &status, "");
-        self.form_commands(Editing::New(cells), String::from("新規"), &draft, place)
+        let draft = Appointment::new(&[cell], start, end, "", &category, &status, "");
+        self.form_commands(Editing::New(cells), String::from("新規"), &draft, cell)
     }
 
     fn create_commands(&mut self) -> Vec<Command> {
@@ -682,7 +686,7 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return vec![];
         }
-        let resources = self.tags(Parent::Resource);
+        let locations = self.tags(Parent::Location);
         if self.month() {
             if let Some(BandKind::Date(day)) =
                 self.band_hit([Px::new(pointer[0]), Px::new(pointer[1])])
@@ -693,7 +697,7 @@ impl<S: FileStore> Handler<S> {
             let Some((day, _)) = self.unit_at(pointer).and_then(Month::locate) else {
                 return vec![];
             };
-            let Some(resource) = resources.first() else {
+            let Some(location) = locations.first() else {
                 return vec![];
             };
             let start = self.clock.clamp_start(Length::ZERO, NEW_UNITS);
@@ -705,8 +709,8 @@ impl<S: FileStore> Handler<S> {
             else {
                 return vec![];
             };
-            let place = Place { day, resource: resource.head.get() };
-            return self.new_form(vec![place], start, end);
+            let cell = Cell { day, spatial_coverage: SpatialCoverage(location.head.get()) };
+            return self.new_form(vec![cell], start, end);
         }
         let [Ok(column), Ok(row)] =
             self.rectgrid.point_to_unit([Px::new(pointer[0]), Px::new(pointer[1])])
@@ -723,7 +727,7 @@ impl<S: FileStore> Handler<S> {
         let Some(time) = grid.clock.time(libm::floor(row.get())) else {
             return vec![];
         };
-        let Some(resource) = resources.get(cell.resource as usize) else {
+        let Some(location) = locations.get(cell.spatial_coverage as usize) else {
             return vec![];
         };
         let start = grid.clock.clamp_start(time, NEW_UNITS);
@@ -731,19 +735,19 @@ impl<S: FileStore> Handler<S> {
         let Some(day) = add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day))) else {
             return vec![];
         };
-        let place = Place { day, resource: resource.head.get() };
-        self.new_form(vec![place], start, end)
+        let cell = Cell { day, spatial_coverage: SpatialCoverage(location.head.get()) };
+        self.new_form(vec![cell], start, end)
     }
 
     fn edit_commands(&mut self, key: u32, cell: usize) -> Vec<Command> {
         let Some(entry) = self.appointment(key) else {
             return vec![];
         };
-        let Some(place) = entry.places.get(cell).or_else(|| entry.places.first()) else {
+        let Some(cell) = entry.cells.get(cell).or_else(|| entry.cells.first()) else {
             return vec![];
         };
-        let place = *place;
-        self.form_commands(Editing::Existing(key), String::new(), &entry, place)
+        let cell = *cell;
+        self.form_commands(Editing::Existing(key), String::new(), &entry, cell)
     }
 
     fn delete_commands(&mut self) -> Vec<Command> {
@@ -833,7 +837,7 @@ impl<S: FileStore> Handler<S> {
         let draft = match decode_form(
             value,
             &self.clock,
-            &self.tags(Parent::Resource),
+            &self.tags(Parent::Location),
             &self.tags(Parent::Status),
             &self.tags(Parent::Category),
         ) {
@@ -860,13 +864,13 @@ impl<S: FileStore> Handler<S> {
         editing: Editing,
         draft: Appointment,
     ) -> Result<(u32, Record<Appointment>), &'static str> {
-        let resources = self.tags(Parent::Resource);
-        let place = *draft.places.first().ok_or("入力を読み取れません")?;
-        let resource = column_of(&resources, place.resource).ok_or("資源が不正です")?;
+        let locations = self.tags(Parent::Location);
+        let cell = *draft.cells.first().ok_or("入力を読み取れません")?;
+        let location = column_of(&locations, cell.spatial_coverage).ok_or("場所が不正です")?;
         let range = (draft.start, draft.end);
         match editing {
             Editing::New(pending) => {
-                let cells = shift_cells(&resources, &pending, place.day, resource)?;
+                let cells = shift_cells(&locations, &pending, cell.day, location)?;
                 let store = self.store.as_mut().ok_or("データがありません")?;
                 let key = store.issue_id();
                 let mut entry = Record::new(Appointment::new(
@@ -883,8 +887,8 @@ impl<S: FileStore> Handler<S> {
             }
             Editing::Existing(key) => {
                 let mut entry = self.appointment(key).ok_or("予約がありません")?;
-                let cells = shift_cells(&resources, &entry.places, place.day, resource)?;
-                entry.places = cells;
+                let cells = shift_cells(&locations, &entry.cells, cell.day, location)?;
+                entry.cells = cells;
                 (entry.start, entry.end) = range;
                 entry.title = draft.title;
                 entry.category = draft.category;
@@ -928,16 +932,19 @@ impl<S: FileStore> Handler<S> {
     ) -> Option<Record<Appointment>> {
         let base = self.base;
         let grid = self.grid();
-        let resources = self.tags(Parent::Resource);
+        let locations = self.tags(Parent::Location);
         let cells = (corner[0].is_some()).then(|| {
             let (first, last) = span(bx.base()[0].get(), bx.offset()[0].get());
             (first..last)
                 .map(|flat| {
-                    let (day, resource) = grid.locate(flat);
-                    let resource = resources.get(resource as usize)?.head.get();
-                    Some(Place { day: shift(base, TimeUnit::Day, i64::from(day))?, resource })
+                    let (day, location) = grid.locate(flat);
+                    let location = locations.get(location as usize)?.head.get();
+                    Some(Cell {
+                        day:              shift(base, TimeUnit::Day, i64::from(day))?,
+                        spatial_coverage: SpatialCoverage(location),
+                    })
                 })
-                .collect::<Option<Vec<Place>>>()
+                .collect::<Option<Vec<Cell>>>()
         });
         let time = (corner[1].is_some()).then(|| {
             let (first, last) = span(bx.base()[1].get(), bx.offset()[1].get());
@@ -949,22 +956,22 @@ impl<S: FileStore> Handler<S> {
         let mut entry = self.appointment(key)?;
         let new_cells = match cells {
             Some(Some(cells)) => cells,
-            _ => entry.places.clone(),
+            _ => entry.cells.clone(),
         };
         let new_range = match time {
             Some(Some((start, end))) if end > start => (start, end),
             _ => (entry.start, entry.end),
         };
-        let changed = new_cells != entry.places || new_range != (entry.start, entry.end);
+        let changed = new_cells != entry.cells || new_range != (entry.start, entry.end);
         if !changed {
             return None;
         }
-        entry.places = new_cells;
+        entry.cells = new_cells;
         (entry.start, entry.end) = new_range;
         Some(entry)
     }
 
-    fn drop_target(&self, drag: &Drag) -> Option<(Cell, Length)> {
+    fn drop_target(&self, drag: &Drag) -> Option<(grid::Cell, Length)> {
         let entry = self.appointment(drag.key)?;
         let grid = self.grid();
         let pointer = [Px::new(drag.pointer[0]), Px::new(drag.pointer[1])];
@@ -994,22 +1001,22 @@ impl<S: FileStore> Handler<S> {
         let first = self.first_day()?;
         let (target, _) = self.unit_at(drag.pointer).and_then(Month::locate)?;
         let mut entry = self.appointment(drag.key)?;
-        let pressed = entry.places.get(drag.cell)?;
+        let pressed = entry.cells.get(drag.cell)?;
         let delta = i64::from(target) - diff(first, pressed.day, TimeUnit::Day);
         if delta == 0 {
             return None;
         }
-        let moved: Vec<Place> = entry
-            .places
+        let moved: Vec<Cell> = entry
+            .cells
             .iter()
-            .map(|place| {
-                Some(Place {
-                    day:      shift(place.day, TimeUnit::Day, delta)?,
-                    resource: place.resource,
+            .map(|cell| {
+                Some(Cell {
+                    day:              shift(cell.day, TimeUnit::Day, delta)?,
+                    spatial_coverage: cell.spatial_coverage,
                 })
             })
             .collect::<Option<_>>()?;
-        entry.places = moved;
+        entry.cells = moved;
         Some(entry)
     }
 
@@ -1017,37 +1024,40 @@ impl<S: FileStore> Handler<S> {
         &self,
         key: u32,
         pressed: usize,
-        target: Cell,
+        target: grid::Cell,
         start: Length,
     ) -> Option<Record<Appointment>> {
         let base = self.base;
         let axis = self.grid();
-        let resources = self.tags(Parent::Resource);
+        let locations = self.tags(Parent::Location);
         let mut entry = self.appointment(key)?;
-        let flat = |place: &Place| {
-            column_of(&resources, place.resource).map(|position| {
-                axis.flat(diff(base, place.day, TimeUnit::Day) as i32, position as u32)
+        let flat = |cell: &Cell| {
+            column_of(&locations, cell.spatial_coverage).map(|position| {
+                axis.flat(diff(base, cell.day, TimeUnit::Day) as i32, position as u32)
             })
         };
-        let from = entry.places.get(pressed).and_then(flat)?;
-        let delta = axis.flat(target.day as i32, target.resource) - from;
-        let moved: Vec<Place> = entry
-            .places
+        let from = entry.cells.get(pressed).and_then(flat)?;
+        let delta = axis.flat(target.day as i32, target.spatial_coverage) - from;
+        let moved: Vec<Cell> = entry
+            .cells
             .iter()
-            .map(|place| {
-                let (day, resource) = axis.locate(flat(place)? + delta);
-                let resource = resources.get(resource as usize)?.head.get();
-                Some(Place { day: shift(base, TimeUnit::Day, i64::from(day))?, resource })
+            .map(|cell| {
+                let (day, location) = axis.locate(flat(cell)? + delta);
+                let location = locations.get(location as usize)?.head.get();
+                Some(Cell {
+                    day:              shift(base, TimeUnit::Day, i64::from(day))?,
+                    spatial_coverage: SpatialCoverage(location),
+                })
             })
             .collect::<Option<_>>()?;
         let current = (entry.start, entry.end);
         let units = axis.clock.unit(current.1) - axis.clock.unit(current.0);
         let range = (start, axis.clock.time(axis.clock.unit(start) + units)?);
-        let changed = entry.places != moved || current.0 != start;
+        let changed = entry.cells != moved || current.0 != start;
         if !changed {
             return None;
         }
-        entry.places = moved;
+        entry.cells = moved;
         (entry.start, entry.end) = range;
         Some(entry)
     }
@@ -1063,7 +1073,7 @@ impl<S: FileStore> Handler<S> {
             return None;
         }
         let cell = grid.cell(column as u32)?;
-        Some((cell.day, cell.resource, slot as u32))
+        Some((cell.day, cell.spatial_coverage, slot as u32))
     }
 
     pub fn base(&self) -> Stamp {
@@ -1115,14 +1125,14 @@ impl<S: FileStore> Handler<S> {
         }
     }
 
-    fn resource_text(&self, resources: &[Record<Tag>], n: u32) -> Command {
+    fn location_text(&self, locations: &[Record<Tag>], n: u32) -> Command {
         let value = self
             .heading()
             .cell(n - 1)
-            .and_then(|cell| resources.get(cell.resource as usize))
+            .and_then(|cell| locations.get(cell.spatial_coverage as usize))
             .map(|t| t.label.clone())
             .unwrap_or_default();
-        Command::SetText { id: Target::ResourceName(n).to_dom(), value }
+        Command::SetText { id: Target::LocationName(n).to_dom(), value }
     }
 
     fn loaded_commands(&self) -> Vec<Command> {
@@ -1136,8 +1146,8 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return vec![];
         }
-        let (statuses, categories, resources) =
-            (self.tags(Parent::Status), self.tags(Parent::Category), self.tags(Parent::Resource));
+        let (statuses, categories, locations) =
+            (self.tags(Parent::Status), self.tags(Parent::Category), self.tags(Parent::Location));
         let mut commands = Vec::new();
         let number = |index: usize| index as u32 + 1;
         let options = statuses
@@ -1151,11 +1161,11 @@ impl<S: FileStore> Handler<S> {
                     .map(|(index, tag)| (Target::CategoryOption(number(index)), tag)),
             )
             .chain(
-                resources
+                locations
                     .iter()
                     .take(AXIS_ELEMENT_MAX_COUNTS[1] as usize)
                     .enumerate()
-                    .map(|(index, tag)| (Target::ResourceOption(number(index)), tag)),
+                    .map(|(index, tag)| (Target::SpatialCoverageOption(number(index)), tag)),
             );
         for (target, tag) in options {
             commands.push(Command::SetText { id: target.to_dom(), value: tag.label.clone() });
@@ -1164,7 +1174,7 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn visible_cards(&self, keys: &[u32], resources: &[Record<Tag>]) -> Vec<Card> {
+    fn visible_cards(&self, keys: &[u32], locations: &[Record<Tag>]) -> Vec<Card> {
         let grid = self.grid();
         let mut columns: BTreeMap<u32, Vec<(u32, usize, Length, Length)>> = BTreeMap::new();
         let mut extent: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
@@ -1176,18 +1186,19 @@ impl<S: FileStore> Handler<S> {
             let Some((start, end)) = grid.clock.clip(start, end) else {
                 continue;
             };
-            for (cell_index, place) in entry.places.iter().enumerate() {
-                let Some(resource) = column_of(resources, place.resource) else {
+            for (cell_index, cell) in entry.cells.iter().enumerate() {
+                let Some(location) = column_of(locations, cell.spatial_coverage) else {
                     continue;
                 };
-                let offset = self.day_offset(place.day);
-                let flat = grid.flat(offset, resource as u32);
+                let offset = self.day_offset(cell.day);
+                let flat = grid.flat(offset, location as u32);
                 let range = extent.entry(key).or_insert((flat, flat));
                 *range = (range.0.min(flat), range.1.max(flat));
                 let Ok(day) = u32::try_from(offset) else {
                     continue;
                 };
-                let Some(unit) = grid.unit(Cell { day, resource: resource as u32 }) else {
+                let Some(unit) = grid.unit(grid::Cell { day, spatial_coverage: location as u32 })
+                else {
                     continue;
                 };
                 columns.entry(unit).or_default().push((key, cell_index, start, end));
@@ -1230,8 +1241,8 @@ impl<S: FileStore> Handler<S> {
             let Some(entry) = self.appointment(key) else {
                 continue;
             };
-            for (cell, place) in entry.places.iter().enumerate() {
-                let Ok(day) = u32::try_from(diff(first, place.day, TimeUnit::Day)) else {
+            for (cell_index, cell) in entry.cells.iter().enumerate() {
+                let Ok(day) = u32::try_from(diff(first, cell.day, TimeUnit::Day)) else {
                     continue;
                 };
                 if day >= Month::days() {
@@ -1239,7 +1250,7 @@ impl<S: FileStore> Handler<S> {
                 }
                 let items = days.entry(day).or_default();
                 if !items.iter().any(|(other, _)| *other == key) {
-                    items.push((key, cell));
+                    items.push((key, cell_index));
                 }
             }
         }
@@ -1351,7 +1362,7 @@ impl<S: FileStore> Handler<S> {
         let cards = if self.month() {
             self.month_cards(&keys)
         } else {
-            self.visible_cards(&keys, &self.tags(Parent::Resource))
+            self.visible_cards(&keys, &self.tags(Parent::Location))
         };
         let boxes: Vec<BBox<2>> = cards.iter().map(|card| card.bx).collect();
         let resolved = self.rectgrid.box_as_px(&boxes);
@@ -1480,10 +1491,10 @@ impl<S: FileStore> Handler<S> {
         if let Err(error) = store.discard() {
             return store::failed(STORE, error);
         }
-        let resources = self.count_resources();
+        let locations = self.count_locations();
         let mut commands = Vec::new();
-        if resources != self.resources {
-            self.resources = resources;
+        if locations != self.locations {
+            self.locations = locations;
             self.fit_rectgrid();
             commands.extend(self.view_commands());
         }
@@ -1550,15 +1561,15 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn grid(&self) -> Grid {
-        Grid::new(self.axis.days(), self.resources, self.clock)
+        Grid::new(self.axis.days(), self.locations, self.clock)
     }
 
     fn heading(&self) -> Grid {
-        Grid::new(Day::Week.days(), self.resources, self.clock)
+        Grid::new(Day::Week.days(), self.locations, self.clock)
     }
 
-    fn count_resources(&self) -> u32 {
-        (self.tags(Parent::Resource).len() as u32).min(AXIS_ELEMENT_MAX_COUNTS[1])
+    fn count_locations(&self) -> u32 {
+        (self.tags(Parent::Location).len() as u32).min(AXIS_ELEMENT_MAX_COUNTS[1])
     }
 
     fn day_offset(&self, day: Stamp) -> i32 {
@@ -1627,7 +1638,7 @@ impl<S: FileStore> Handler<S> {
                 Target::Surface.to_dom(),
                 StyleProperty::GridTemplateRows,
                 StyleValue::Text(format!(
-                    "var(--head-title) var(--head-resource) calc({rem}rem * {count})"
+                    "var(--head-title) var(--head-location) calc({rem}rem * {count})"
                 )),
             ),
         ]
@@ -1682,10 +1693,10 @@ impl<S: FileStore> Handler<S> {
         ];
         commands.extend(DAY_LIST.show(days));
         commands.extend(self.date_commands());
-        let resources = self.tags(Parent::Resource);
-        commands.extend(RESOURCE_LIST.show(if self.month() { 0 } else { columns }));
+        let locations = self.tags(Parent::Location);
+        commands.extend(LOCATION_LIST.show(if self.month() { 0 } else { columns }));
         for n in 1..=AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1] {
-            commands.push(self.resource_text(&resources, n));
+            commands.push(self.location_text(&locations, n));
         }
         for axis in AXES {
             commands.push(toggle(
@@ -1791,7 +1802,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             Ok(commands) => commands,
             Err(error) => return (vec![], self.toast.show(notice(&error))),
         };
-        self.resources = self.count_resources();
+        self.locations = self.count_locations();
         self.fit_rectgrid();
         commands.extend(self.view_commands());
         commands.extend(self.option_commands());
@@ -1915,32 +1926,32 @@ fn option_commands(language: Language) -> [Command; 2] {
     ]
 }
 
-fn column_of(resources: &[Record<Tag>], identifier: Identifier) -> Option<usize> {
-    resources.iter().position(|resource| resource.head.get::<Identifier>() == identifier)
+fn column_of(locations: &[Record<Tag>], spatial_coverage: SpatialCoverage) -> Option<usize> {
+    locations.iter().position(|location| SpatialCoverage(location.head.get()) == spatial_coverage)
 }
 
 fn shift_cells(
-    resources: &[Record<Tag>],
-    cells: &[Place],
+    locations: &[Record<Tag>],
+    cells: &[Cell],
     day: Stamp,
-    resource: usize,
-) -> Result<Vec<Place>, &'static str> {
+    location: usize,
+) -> Result<Vec<Cell>, &'static str> {
     let first = cells.first().ok_or("予約がありません")?;
-    let target = resources.get(resource).ok_or("資源が不正です")?.head.get();
-    let Some(origin) = column_of(resources, first.resource) else {
-        return Ok(vec![Place { day, resource: target }]);
+    let target = locations.get(location).ok_or("場所が不正です")?.head.get();
+    let Some(origin) = column_of(locations, first.spatial_coverage) else {
+        return Ok(vec![Cell { day, spatial_coverage: SpatialCoverage(target) }]);
     };
     let day_delta = diff(first.day, day, TimeUnit::Day);
-    let resource_delta = resource as i32 - origin as i32;
+    let location_delta = location as i32 - origin as i32;
     cells
         .iter()
-        .map(|place| {
-            let position = column_of(resources, place.resource).ok_or("資源が不正です")?;
+        .map(|cell| {
+            let position = column_of(locations, cell.spatial_coverage).ok_or("場所が不正です")?;
             let index =
-                usize::try_from(position as i32 + resource_delta).map_err(|_| "範囲外です")?;
-            let moved = resources.get(index).ok_or("範囲外です")?.head.get();
-            let day = shift(place.day, TimeUnit::Day, day_delta).ok_or("範囲外です")?;
-            Ok(Place { day, resource: moved })
+                usize::try_from(position as i32 + location_delta).map_err(|_| "範囲外です")?;
+            let moved = locations.get(index).ok_or("範囲外です")?.head.get();
+            let day = shift(cell.day, TimeUnit::Day, day_delta).ok_or("範囲外です")?;
+            Ok(Cell { day, spatial_coverage: SpatialCoverage(moved) })
         })
         .collect()
 }
@@ -1948,7 +1959,7 @@ fn shift_cells(
 fn decode_form(
     value: &str,
     clock: &Clock,
-    resources: &[Record<Tag>],
+    locations: &[Record<Tag>],
     statuses: &[Record<Tag>],
     categories: &[Record<Tag>],
 ) -> Result<Appointment, &'static str> {
@@ -1969,32 +1980,32 @@ fn decode_form(
             .collect::<Result<Vec<_>, _>>()
             .map(|texts| texts.join(&String::from(separator))),
     };
-    let [title, category, status, date, resource, start, end, note] = [
+    let [title, category, status, date, location, start, end, note] = [
         EditField::Title,
         EditField::Category,
         EditField::Status,
         EditField::Date,
-        EditField::Resource,
+        EditField::SpatialCoverage,
         EditField::Start,
         EditField::End,
         EditField::Note,
     ]
     .map(field);
     let (title, category, status, date) = (title?, category?, status?, date?);
-    let (resource, start, end, note) = (resource?, start?, end?, note?);
+    let (location, start, end, note) = (location?, start?, end?, note?);
     let day = parse_date(&date).map_err(|_| "日付が不正です")?;
     let start = parse_time(&start).map_err(|_| "開始時刻が不正です")?;
     let end = parse_time(&end).map_err(|_| "終了時刻が不正です")?;
     if start >= end || start < clock.start() || end > clock.end() {
         return Err("時間帯が不正です");
     }
-    let resource = option_position(resources, &resource).ok_or("資源が不正です")?;
+    let location = option_position(locations, &location).ok_or("場所が不正です")?;
     let status = option_position(statuses, &status).ok_or("状態が不正です")?;
     let category = option_position(categories, &category).ok_or("カテゴリが不正です")?;
-    let place = Place { day, resource: resources[resource].head.get() };
+    let cell = Cell { day, spatial_coverage: SpatialCoverage(locations[location].head.get()) };
     let category = categories[category].code.clone();
     let status = statuses[status].code.clone();
-    Ok(Appointment::new(&[place], start, end, &title, &category, &status, &note))
+    Ok(Appointment::new(&[cell], start, end, &title, &category, &status, &note))
 }
 
 fn value_commands(field: EditField, value: &str) -> Vec<Command> {
@@ -2094,6 +2105,7 @@ mod tests {
         En, Rng, block_on,
         file_store::{FileStoreError, MemoryHandles, MemoryStore, cases::FaultInjector},
         host::{Flags, FnName, KeyName},
+        object::Identifier,
         time::pack,
     };
 
@@ -2453,22 +2465,22 @@ mod tests {
     }
 
     #[test]
-    fn an_imported_calendar_names_the_resources() {
+    fn an_imported_calendar_names_the_locations() {
         let (mut handler, _) = with_store();
         assert!(!handler.loaded());
         let (_, commands) = handler.process_response(&sample_response(1, 200));
         assert_eq!(appointments(&handler).len(), 1116);
-        assert_eq!(text_of(&commands, &Target::ResourceName(1).to_dom()).unwrap(), "Studio 1");
-        assert_eq!(text_of(&commands, &Target::ResourceName(6).to_dom()).unwrap(), "Studio 2");
-        assert_eq!(text_of(&commands, &Target::ResourceName(28).to_dom()).unwrap(), "Studio 4");
+        assert_eq!(text_of(&commands, &Target::LocationName(1).to_dom()).unwrap(), "Studio 1");
+        assert_eq!(text_of(&commands, &Target::LocationName(6).to_dom()).unwrap(), "Studio 2");
+        assert_eq!(text_of(&commands, &Target::LocationName(28).to_dom()).unwrap(), "Studio 4");
     }
 
     #[test]
-    fn view_change_keeps_loaded_resource_names() {
+    fn view_change_keeps_loaded_location_names() {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
         let commands = choose(&mut handler, Axis::Day(Day::Day));
-        assert_eq!(text_of(&commands, &Target::ResourceName(2).to_dom()).unwrap(), "Studio 2");
+        assert_eq!(text_of(&commands, &Target::LocationName(2).to_dom()).unwrap(), "Studio 2");
     }
 
     #[test]
@@ -2498,12 +2510,12 @@ mod tests {
     fn entry(
         id: u32,
         day: Stamp,
-        resource: u128,
+        location: u128,
         start: u32,
         end: u32,
     ) -> (u32, Record<Appointment>) {
         let appointment = Appointment::new(
-            &[Place { day, resource: identifier(resource) }],
+            &[Cell { day, spatial_coverage: SpatialCoverage(identifier(location)) }],
             at(start),
             at(end),
             &format!("t{id}"),
@@ -2527,8 +2539,8 @@ mod tests {
         Identifier::from(value.to_le_bytes())
     }
 
-    fn resource(id: u32, label: &str) -> Record<Tag> {
-        let mut record = Record::new(Tag::new(Parent::Resource, "", label));
+    fn location(id: u32, label: &str) -> Record<Tag> {
+        let mut record = Record::new(Tag::new(Parent::Location, "", label));
         record.head.set(identifier(u128::from(id)));
         record
     }
@@ -2538,7 +2550,7 @@ mod tests {
             handler.store.take().unwrap_or_else(|| MemoryStore::new(MemoryHandles::new()).unwrap());
         let store = &mut backend;
         for id in 101..105u32 {
-            store.encode(id, &resource(id, &format!("Studio {}", id - 100)));
+            store.encode(id, &location(id, &format!("Studio {}", id - 100)));
         }
         store.encode(STATUS_KEY, &Record::new(Tag::new(Parent::Status, STATUS_CODE, "D")));
         store.encode(CATEGORY_KEY, &Record::new(Tag::new(Parent::Category, CATEGORY_CODE, "C")));
@@ -2673,7 +2685,7 @@ mod tests {
         let (_, commands) = handler.process_response(&sample_response(1, 200));
         let expected = appointments(&handler)
             .iter()
-            .flat_map(|a| a.places.iter())
+            .flat_map(|a| a.cells.iter())
             .filter(|cell| (0..7).contains(&diff(today(), cell.day, TimeUnit::Day)))
             .count();
         assert!(expected > 0);
@@ -2693,12 +2705,12 @@ mod tests {
     }
 
     #[test]
-    fn the_column_axis_follows_the_resources_in_the_store() {
+    fn the_column_axis_follows_the_locations_in_the_store() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         assert_eq!(handler.columns(), 0);
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         for id in 1..=2u32 {
-            store.encode(id, &resource(id, "r"));
+            store.encode(id, &location(id, "r"));
         }
         store.save().unwrap();
         handler.attach(store);
@@ -2711,7 +2723,7 @@ mod tests {
             commands.iter().any(|command| {
                 matches!(command,
                 Command::RemoveAttribute { id, attribute: Attribute::Hidden }
-                    if *id == Target::Resource(n).to_dom())
+                    if *id == Target::Location(n).to_dom())
             })
         };
         assert!(shown(14) && !shown(15));
@@ -2720,7 +2732,7 @@ mod tests {
 
         let store = handler.store.as_mut().unwrap();
         for id in 3..=9u32 {
-            store.encode(id, &resource(id, "r"));
+            store.encode(id, &location(id, "r"));
         }
         let store = handler.store.take().unwrap();
         handler.attach(store);
@@ -2738,13 +2750,13 @@ mod tests {
             ))
         );
         assert!(html.contains(&format!(
-            "var(--head-title) var(--head-resource) calc({ROW_IN_REM}rem * {})",
+            "var(--head-title) var(--head-location) calc({ROW_IN_REM}rem * {})",
             CLOCK.count()
         )));
         assert!(css.contains(&format!("--column-width:  {COLUMN_MIN_IN_REM}rem")));
         assert!(css.contains(&format!("--axis-width:    {AXIS_IN_REM}rem")));
         assert!(css.contains("--head-title:    2rem"));
-        assert!(css.contains("--head-resource: 3rem"));
+        assert!(css.contains("--head-location: 3rem"));
         assert_eq!(HEAD_IN_REM, 2.0 + 3.0);
     }
 
@@ -2848,8 +2860,8 @@ mod tests {
         drag_to(&mut handler, pointer_x, pointer_y);
         let commands = end(&mut handler);
         let moved = &appointments(&handler)[0];
-        assert_eq!(moved.places[0].day, after(base, 2));
-        assert_eq!(moved.places[0].resource, identifier(103));
+        assert_eq!(moved.cells[0].day, after(base, 2));
+        assert_eq!(moved.cells[0].spatial_coverage, SpatialCoverage(identifier(103)));
         assert_eq!((moved.start, moved.end), (at(540 + 150), at(540 + 210)));
         assert_eq!(shown_count(&commands), 2);
         assert!(matches!(
@@ -2903,8 +2915,8 @@ mod tests {
             let commands = end(&mut handler);
             let unchanged = &appointments(&handler)[0];
             assert_eq!(
-                (unchanged.places[0].day, unchanged.places[0].resource, unchanged.start),
-                (base, identifier(101), at(600))
+                (unchanged.cells[0].day, unchanged.cells[0].spatial_coverage, unchanged.start),
+                (base, SpatialCoverage(identifier(101)), at(600))
             );
             assert_eq!(translate_of(&commands, 1), Some((0.0, 112.0)));
             grab(&mut handler, 1);
@@ -2920,7 +2932,7 @@ mod tests {
         assert!(handler.drag.is_none());
         assert_eq!(translate_of(&commands, 1), Some((0.0, 112.0)));
         let unchanged = &appointments(&handler)[0];
-        assert_eq!((unchanged.places[0].day, unchanged.start), (base, at(600)));
+        assert_eq!((unchanged.cells[0].day, unchanged.start), (base, at(600)));
     }
 
     #[test]
@@ -2948,7 +2960,10 @@ mod tests {
         drag_to(&mut handler, ox + column_in_px * 3.0 + 5.0, oy + 4.0 * ROW_PX + GRAB_Y);
         end(&mut handler);
         let moved = &appointments(&handler)[0];
-        assert_eq!((moved.places[0].day, moved.places[0].resource), (base, identifier(104)));
+        assert_eq!(
+            (moved.cells[0].day, moved.cells[0].spatial_coverage),
+            (base, SpatialCoverage(identifier(104)))
+        );
     }
 
     #[test]
@@ -2960,7 +2975,7 @@ mod tests {
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
             load(&mut handler, vec![entry(1, base, 101, 600, 660)]);
             choose(&mut handler, view);
-            let axis = Grid::new(days, handler.resources, handler.clock);
+            let axis = Grid::new(days, handler.locations, handler.clock);
             let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
             let (ox, oy) = grid_origin();
             for unit in 0..axis.columns() {
@@ -2975,13 +2990,13 @@ mod tests {
                 let moved = &appointments(&handler)[0];
                 let cell = axis.cell(unit).unwrap();
                 assert_eq!(
-                    moved.places[0].day,
+                    moved.cells[0].day,
                     after(base, i64::from(cell.day)),
                     "view {days} unit {unit}"
                 );
                 assert_eq!(
-                    moved.places[0].resource,
-                    identifier(101 + u128::from(cell.resource)),
+                    moved.cells[0].spatial_coverage,
+                    SpatialCoverage(identifier(101 + u128::from(cell.spatial_coverage))),
                     "view {days} unit {unit}"
                 );
                 assert_eq!(moved.start, at(600));
@@ -2995,21 +3010,27 @@ mod tests {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![]);
         let week = handler.grid();
-        let bx = week.bbox(Cell { day: 1, resource: 1 }, at(600), at(660)).unwrap();
-        assert_eq!(week.resolve(&bx).unwrap().cells, [Cell { day: 1, resource: 1 }]);
+        let bx = week.bbox(grid::Cell { day: 1, spatial_coverage: 1 }, at(600), at(660)).unwrap();
+        assert_eq!(week.resolve(&bx).unwrap().cells, [grid::Cell { day: 1, spatial_coverage: 1 }]);
         choose(&mut handler, Axis::Day(Day::Day));
         assert!(handler.grid().resolve(&bx).is_none());
         choose(&mut handler, Axis::Day(Day::Week));
-        assert_eq!(handler.grid().resolve(&bx).unwrap().cells, [Cell { day: 1, resource: 1 }]);
+        assert_eq!(
+            handler.grid().resolve(&bx).unwrap().cells,
+            [grid::Cell { day: 1, spatial_coverage: 1 }]
+        );
     }
 
     fn multi_fixture(view: Axis) -> (Handler<MemoryStore>, Stamp) {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         let (key, mut spanning) = entry(1, base, 102, 600, 660);
-        let mut cells = spanning.places.clone();
-        cells.push(Place { day: base, resource: identifier(103) });
-        spanning.places = cells;
+        let mut cells = spanning.cells.clone();
+        cells.push(Cell {
+            day:              base,
+            spatial_coverage: SpatialCoverage(identifier(103)),
+        });
+        spanning.cells = cells;
         load(&mut handler, vec![(key, spanning)]);
         choose(&mut handler, view);
         handler.card_commands();
@@ -3032,12 +3053,12 @@ mod tests {
         end(handler);
     }
 
-    fn places<S: Mount>(handler: &Handler<S>) -> Vec<(Stamp, u128)> {
+    fn cells_of<S: Mount>(handler: &Handler<S>) -> Vec<(Stamp, u128)> {
         appointments(handler)[0]
-            .places
+            .cells
             .clone()
             .iter()
-            .map(|place| (place.day, u128::from_le_bytes(place.resource.into())))
+            .map(|cell| (cell.day, u128::from_le_bytes(cell.spatial_coverage.0.into())))
             .collect()
     }
 
@@ -3060,19 +3081,19 @@ mod tests {
         let base = today();
         let (mut handler, _) = multi_fixture(Axis::Day(Day::Week));
         drag_piece(&mut handler, 2, 2, 3);
-        assert_eq!(places(&handler), [(base, 103), (base, 104)]);
+        assert_eq!(cells_of(&handler), [(base, 103), (base, 104)]);
 
         let (mut handler, _) = multi_fixture(Axis::Day(Day::Week));
         drag_piece(&mut handler, 1, 1, 0);
-        assert_eq!(places(&handler), [(base, 101), (base, 102)]);
+        assert_eq!(cells_of(&handler), [(base, 101), (base, 102)]);
     }
 
     #[test]
-    fn a_shift_past_the_last_resource_continues_into_the_next_day() {
+    fn a_shift_past_the_last_location_continues_into_the_next_day() {
         let base = today();
         let (mut handler, _) = multi_fixture(Axis::Day(Day::Week));
         drag_piece(&mut handler, 1, 1, 3);
-        assert_eq!(places(&handler), [(base, 104), (after(base, 1), 101)]);
+        assert_eq!(cells_of(&handler), [(base, 104), (after(base, 1), 101)]);
         let commands = handler.card_commands();
         assert_eq!(shown_count(&commands), 2);
     }
@@ -3082,29 +3103,32 @@ mod tests {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         let (key, mut crossing) = entry(1, base, 104, 600, 660);
-        let mut cells = crossing.places.clone();
-        cells.push(Place { day: after(base, 1), resource: identifier(101) });
-        crossing.places = cells;
+        let mut cells = crossing.cells.clone();
+        cells.push(Cell {
+            day:              after(base, 1),
+            spatial_coverage: SpatialCoverage(identifier(101)),
+        });
+        crossing.cells = cells;
         load(&mut handler, vec![(key, crossing)]);
         choose(&mut handler, Axis::Day(Day::Day));
         let commands = handler.card_commands();
         assert_eq!(shown_count(&commands), 1);
         drag_piece(&mut handler, 1, 3, 0);
-        assert_eq!(places(&handler), [(base, 101), (base, 102)]);
+        assert_eq!(cells_of(&handler), [(base, 101), (base, 102)]);
     }
 
     #[test]
     fn dragging_a_multi_cell_card_back_to_its_own_cell_changes_nothing() {
         let (mut handler, _) = multi_fixture(Axis::Day(Day::Week));
-        let before = places(&handler);
+        let before = cells_of(&handler);
         drag_piece(&mut handler, 2, 2, 2);
-        assert_eq!(places(&handler), before);
+        assert_eq!(cells_of(&handler), before);
     }
 
-    fn lone(unit_resource: u32) -> Handler<MemoryStore> {
+    fn lone(unit_location: u32) -> Handler<MemoryStore> {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
-        load(&mut handler, vec![entry(1, base, u128::from(unit_resource), 600, 660)]);
+        load(&mut handler, vec![entry(1, base, u128::from(unit_location), 600, 660)]);
         handler.card_commands();
         handler
     }
@@ -3179,7 +3203,7 @@ mod tests {
         drag_by(&mut handler, 0.0, 2.0 * ROW_PX);
         end(&mut handler);
         assert_eq!(times(&handler), (600, 690));
-        assert_eq!(places(&handler), [(today(), 102)]);
+        assert_eq!(cells_of(&handler), [(today(), 102)]);
     }
 
     #[test]
@@ -3251,7 +3275,7 @@ mod tests {
         press_local(&mut handler, 1, 157.0, 168.0);
         drag_by(&mut handler, 2.0 * COLUMN_MIN_PX, 0.0);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 102), (base, 103), (base, 104)]);
+        assert_eq!(cells_of(&handler), [(base, 102), (base, 103), (base, 104)]);
         assert_eq!(times(&handler), (600, 660));
     }
 
@@ -3263,7 +3287,7 @@ mod tests {
         drag_by(&mut handler, 4.0 * COLUMN_MIN_PX, 0.0);
         end(&mut handler);
         assert_eq!(
-            places(&handler),
+            cells_of(&handler),
             [(base, 102), (base, 103), (base, 104), (after(base, 1), 101), (after(base, 1), 102)]
         );
     }
@@ -3275,7 +3299,7 @@ mod tests {
         press_local(&mut handler, 1, 83.0, 168.0);
         drag_by(&mut handler, -COLUMN_MIN_PX, 0.0);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 101), (base, 102)]);
+        assert_eq!(cells_of(&handler), [(base, 101), (base, 102)]);
     }
 
     #[test]
@@ -3286,7 +3310,7 @@ mod tests {
         assert_eq!(resize_corner(&handler), Some([Some(false), None]));
         drag_by(&mut handler, -COLUMN_MIN_PX, 0.0);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 102)]);
+        assert_eq!(cells_of(&handler), [(base, 102)]);
     }
 
     #[test]
@@ -3296,7 +3320,7 @@ mod tests {
         press_local(&mut handler, 1, 157.0, 221.0);
         drag_by(&mut handler, COLUMN_MIN_PX, 2.0 * ROW_PX);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 102), (base, 103)]);
+        assert_eq!(cells_of(&handler), [(base, 102), (base, 103)]);
         assert_eq!(times(&handler), (600, 690));
     }
 
@@ -3335,9 +3359,12 @@ mod tests {
         let make = || {
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
             let (key, mut crossing) = entry(1, base, 104, 600, 660);
-            let mut cells = crossing.places.clone();
-            cells.push(Place { day: after(base, 1), resource: identifier(101) });
-            crossing.places = cells;
+            let mut cells = crossing.cells.clone();
+            cells.push(Cell {
+                day:              after(base, 1),
+                spatial_coverage: SpatialCoverage(identifier(101)),
+            });
+            crossing.cells = cells;
             load(&mut handler, vec![(key, crossing)]);
             choose(&mut handler, Axis::Day(Day::Day));
             handler.card_commands();
@@ -3348,7 +3375,7 @@ mod tests {
         press_local(&mut handler, 1, 3.0 * column_in_px + 100.0, 221.0);
         drag_by(&mut handler, 0.0, ROW_PX);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 104), (after(base, 1), 101)]);
+        assert_eq!(cells_of(&handler), [(base, 104), (after(base, 1), 101)]);
         assert_eq!(times(&handler), (600, 675));
 
         let mut handler = make();
@@ -3357,7 +3384,7 @@ mod tests {
         drag_by(&mut handler, -2.0 * column_in_px, 0.0);
         end(&mut handler);
         assert_eq!(
-            places(&handler),
+            cells_of(&handler),
             [(base, 102), (base, 103), (base, 104), (after(base, 1), 101)]
         );
     }
@@ -3399,7 +3426,7 @@ mod tests {
         drag_by(&mut handler, COLUMN_MIN_PX, 3.0 * ROW_PX);
         let commands = handler.process_gesture(&Gesture::DragCancel, &pointer(), None).1;
         assert_eq!(times(&handler), (600, 660));
-        assert_eq!(places(&handler), [(today(), 102)]);
+        assert_eq!(cells_of(&handler), [(today(), 102)]);
         assert_eq!(translate_of(&commands, 1), Some((COLUMN_MIN_PX as f32, 112.0)));
         assert!(commands.iter().any(|command| matches!(
             command,
@@ -3554,7 +3581,7 @@ mod tests {
         assert_eq!(appointments(&second).len(), 1116);
         let (_, commands) = second.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(text_of(&commands, &Target::ResourceName(1).to_dom()).unwrap(), "Studio 1");
+        assert_eq!(text_of(&commands, &Target::LocationName(1).to_dom()).unwrap(), "Studio 1");
         assert!(shown_count(&commands) > 0);
     }
 
@@ -3629,7 +3656,7 @@ mod tests {
             field_value(&commands, EditField::Date),
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
         );
-        assert_eq!(field_value(&commands, EditField::Resource), "1");
+        assert_eq!(field_value(&commands, EditField::SpatialCoverage), "1");
         assert_eq!(field_value(&commands, EditField::Start), "10:00");
         assert!(
             matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Modal.to_dom())
@@ -3647,7 +3674,7 @@ mod tests {
         handler.process_gesture(&Gesture::Tap, &pointer(), None).1
     }
 
-    fn form_query(title: &str, date: &str, resource: u32, start: &str, end: &str) -> String {
+    fn form_query(title: &str, date: &str, location: u32, start: &str, end: &str) -> String {
         let parted = |field: EditField, value: &str| {
             let separator = field.separator().unwrap();
             let pairs: Vec<String> = field
@@ -3663,7 +3690,7 @@ mod tests {
             parted(EditField::Start, start),
             parted(EditField::End, end),
         );
-        format!("1={title}&2=1&3=1&{date}&5={resource}&{start}&{end}&8=n")
+        format!("1={title}&2=1&3=1&{date}&5={location}&{start}&{end}&8=n")
     }
 
     fn submit<S: Mount>(handler: &mut Handler<S>, query: &str) -> Vec<Command> {
@@ -3684,7 +3711,7 @@ mod tests {
             field_value(&commands, EditField::Date),
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
         );
-        assert_eq!(field_value(&commands, EditField::Resource), "3");
+        assert_eq!(field_value(&commands, EditField::SpatialCoverage), "3");
         assert_eq!(field_value(&commands, EditField::Start), "10:00");
         assert_eq!(field_value(&commands, EditField::End), "11:00");
         assert!(
@@ -3719,7 +3746,7 @@ mod tests {
         let commands = drag_create(&mut handler, (2.0, 8.0), (2.0, 11.0));
         assert_eq!(field_value(&commands, EditField::Start), "11:00");
         assert_eq!(field_value(&commands, EditField::End), "12:00");
-        assert_eq!(field_value(&commands, EditField::Resource), "3");
+        assert_eq!(field_value(&commands, EditField::SpatialCoverage), "3");
         assert_eq!(
             field_value(&commands, EditField::Date),
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
@@ -3737,8 +3764,17 @@ mod tests {
             panic!("no new form");
         };
         assert_eq!(cells.len(), 4);
-        assert_eq!(cells[0], Place { day: base, resource: identifier(103) });
-        assert_eq!(cells[3], Place { day: after(base, 1), resource: identifier(102) });
+        assert_eq!(
+            cells[0],
+            Cell { day: base, spatial_coverage: SpatialCoverage(identifier(103)) }
+        );
+        assert_eq!(
+            cells[3],
+            Cell {
+                day:              after(base, 1),
+                spatial_coverage: SpatialCoverage(identifier(102)),
+            }
+        );
         let query = form_query(
             "Span",
             &display(base, Language::Ja, YEAR_DAY, Format::Iso),
@@ -3749,7 +3785,7 @@ mod tests {
         submit(&mut handler, &query);
         let all = appointments(&handler);
         let added = all.last().unwrap();
-        assert_eq!(added.places.len(), 4);
+        assert_eq!(added.cells.len(), 4);
         assert_eq!((added.start, added.end), (at(750), at(870)));
     }
 
@@ -3794,7 +3830,7 @@ mod tests {
                 (Target::TimeAxis.to_dom(), String::from("var(--head-height) repeat(44, 3rem)")),
                 (
                     Target::Surface.to_dom(),
-                    String::from("var(--head-title) var(--head-resource) calc(3rem * 44)")
+                    String::from("var(--head-title) var(--head-location) calc(3rem * 44)")
                 ),
             ]
         );
@@ -4290,13 +4326,16 @@ mod tests {
             .collect()
     }
 
-    fn multi(id: u32, places: &[(Stamp, u128)]) -> (u32, Record<Appointment>) {
-        let places: Vec<Place> = places
+    fn multi(id: u32, cells: &[(Stamp, u128)]) -> (u32, Record<Appointment>) {
+        let cells: Vec<Cell> = cells
             .iter()
-            .map(|(day, resource)| Place { day: *day, resource: identifier(*resource) })
+            .map(|(day, location)| Cell {
+                day:              *day,
+                spatial_coverage: SpatialCoverage(identifier(*location)),
+            })
             .collect();
         let appointment =
-            Appointment::new(&places, at(600), at(660), "m", CATEGORY_CODE, STATUS_CODE, "");
+            Appointment::new(&cells, at(600), at(660), "m", CATEGORY_CODE, STATUS_CODE, "");
         (id, Record::new(appointment))
     }
 
@@ -4340,7 +4379,7 @@ mod tests {
                 (
                     Target::Surface.to_dom(),
                     format!(
-                        "var(--head-title) var(--head-resource) calc({ROW_IN_REM}rem * {count})"
+                        "var(--head-title) var(--head-location) calc({ROW_IN_REM}rem * {count})"
                     )
                 ),
             ]
@@ -4388,7 +4427,7 @@ mod tests {
     }
 
     #[test]
-    fn dragging_a_month_card_shifts_its_days_and_keeps_the_time_and_resources() {
+    fn dragging_a_month_card_shifts_its_days_and_keeps_the_time_and_locations() {
         let base = today();
         let mut handler = month_fixture(vec![multi(1, &[(base, 101), (after(base, 1), 102)])]);
         let (x, y) = month_point(4, Some(0));
@@ -4401,10 +4440,16 @@ mod tests {
         end(&mut handler);
         let moved = &appointments(&handler)[0];
         assert_eq!(
-            moved.places.clone(),
+            moved.cells.clone(),
             [
-                Place { day: after(base, 9), resource: identifier(101) },
-                Place { day: after(base, 10), resource: identifier(102) },
+                Cell {
+                    day:              after(base, 9),
+                    spatial_coverage: SpatialCoverage(identifier(101)),
+                },
+                Cell {
+                    day:              after(base, 10),
+                    spatial_coverage: SpatialCoverage(identifier(102)),
+                },
             ]
         );
         assert_eq!((moved.start, moved.end), (at(600), at(660)));
@@ -4420,7 +4465,7 @@ mod tests {
         let commands = handler.process_gesture(&Gesture::Tap, &pointer(), None).1;
         let value = |field| field_value(&commands, field);
         assert_eq!(value(EditField::Date), "2026-10-08");
-        assert_eq!(value(EditField::Resource), "1");
+        assert_eq!(value(EditField::SpatialCoverage), "1");
         assert_eq!(value(EditField::Start), "09:00");
         assert_eq!(value(EditField::End), "10:00");
     }
@@ -4453,7 +4498,7 @@ mod tests {
                 (Target::TimeAxis.to_dom(), format!("var(--head-height) repeat({count}, 3rem)")),
                 (
                     Target::Surface.to_dom(),
-                    format!("var(--head-title) var(--head-resource) calc(3rem * {count})")
+                    format!("var(--head-title) var(--head-location) calc(3rem * {count})")
                 ),
             ]
         );
@@ -4498,11 +4543,14 @@ mod tests {
     }
 
     #[test]
-    fn options_follow_the_loaded_statuses_and_resources() {
+    fn options_follow_the_loaded_statuses_and_locations() {
         let (mut handler, _) = with_store();
         let commands = handler.process_response(&sample_response(1, 200)).1;
         assert_eq!(text_of(&commands, &Target::StatusOption(2).to_dom()).unwrap(), "C");
-        assert_eq!(text_of(&commands, &Target::ResourceOption(4).to_dom()).unwrap(), "Studio 4");
+        assert_eq!(
+            text_of(&commands, &Target::SpatialCoverageOption(4).to_dom()).unwrap(),
+            "Studio 4"
+        );
         assert_eq!(text_of(&commands, &Target::CategoryOption(2).to_dom()).unwrap(), "Follow-up");
 
         let (handler, _) = drag_fixture();
@@ -4520,7 +4568,7 @@ mod tests {
             .collect();
         let present = [Target::StatusOption(1), Target::CategoryOption(1)]
             .into_iter()
-            .chain((1..=4).map(Target::ResourceOption));
+            .chain((1..=4).map(Target::SpatialCoverageOption));
         assert_eq!(shown, present.map(Target::to_dom).collect::<Vec<_>>());
     }
 
@@ -4530,8 +4578,8 @@ mod tests {
         let date = display(base, Language::Ja, YEAR_DAY, Format::Iso);
         for (query, message) in [
             (form_query("x", &date, 1, "10:00", "11:00").replace("&3=1", "&3=2"), "状態が不正です"),
-            (form_query("x", &date, 5, "10:00", "11:00"), "資源が不正です"),
-            (form_query("x", &date, 0, "10:00", "11:00"), "資源が不正です"),
+            (form_query("x", &date, 5, "10:00", "11:00"), "場所が不正です"),
+            (form_query("x", &date, 0, "10:00", "11:00"), "場所が不正です"),
         ] {
             tap_empty(&mut handler, 0.0, 6.0);
             let commands = submit(&mut handler, &query);
@@ -4776,7 +4824,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_resource_leaves_its_appointments_as_they_were_and_they_read_as_unassigned() {
+    fn deleting_a_location_leaves_its_appointments_as_they_were_and_they_read_as_unassigned() {
         let (mut handler, _) = drag_fixture();
         let stored = |handler: &Handler<MemoryStore>, key| {
             handler.store.as_ref().unwrap().get(key).map(<[u8]>::to_vec)
@@ -4794,7 +4842,7 @@ mod tests {
         handler.edit_commands(1, 0);
         let commands = handler.edit_commands(1, 0);
         assert_eq!(
-            value_of(&commands, &Target::EditField(EditField::Resource).to_dom()),
+            value_of(&commands, &Target::EditField(EditField::SpatialCoverage).to_dom()),
             Some(String::new())
         );
         let query = form_query(
@@ -4806,8 +4854,14 @@ mod tests {
         );
         let commands = submit(&mut handler, &query);
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
-        let cells = appointment_of(&handler, 1).body.places;
-        assert_eq!(cells, [Place { day: today(), resource: identifier(103) }]);
+        let cells = appointment_of(&handler, 1).body.cells;
+        assert_eq!(
+            cells,
+            [Cell {
+                day:              today(),
+                spatial_coverage: SpatialCoverage(identifier(103)),
+            }]
+        );
     }
 
     #[test]

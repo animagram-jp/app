@@ -117,8 +117,8 @@ impl Month {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
-    pub day:      u32,
-    pub resource: u32,
+    pub day:              u32,
+    pub spatial_coverage: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,39 +225,41 @@ pub struct Resolved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grid {
     days:      u32,
-    resources: u32,
+    locations: u32,
     pub clock: Clock,
 }
 
 impl Grid {
-    pub const fn new(days: u32, resources: u32, clock: Clock) -> Self {
-        Self { days, resources, clock }
+    pub const fn new(days: u32, locations: u32, clock: Clock) -> Self {
+        Self { days, locations, clock }
     }
 
     pub const fn columns(&self) -> u32 {
-        self.days * self.resources
+        self.days * self.locations
     }
 
     /// ```
     /// # use app::calendar::grid::{CLOCK, Cell, Grid};
     /// let grid = Grid::new(7, 4, CLOCK);
-    /// assert_eq!(grid.unit(Cell { day: 1, resource: 2 }), Some(6));
-    /// assert_eq!(grid.unit(Cell { day: 7, resource: 0 }), None);
+    /// assert_eq!(grid.unit(Cell { day: 1, spatial_coverage: 2 }), Some(6));
+    /// assert_eq!(grid.unit(Cell { day: 7, spatial_coverage: 0 }), None);
     /// ```
     pub fn unit(&self, cell: Cell) -> Option<u32> {
-        (cell.day < self.days && cell.resource < self.resources)
-            .then(|| cell.day * self.resources + cell.resource)
+        (cell.day < self.days && cell.spatial_coverage < self.locations)
+            .then(|| cell.day * self.locations + cell.spatial_coverage)
     }
 
     /// ```
     /// # use app::calendar::grid::{CLOCK, Cell, Grid};
     /// let grid = Grid::new(3, 4, CLOCK);
-    /// assert_eq!(grid.cell(6), Some(Cell { day: 1, resource: 2 }));
+    /// assert_eq!(grid.cell(6), Some(Cell { day: 1, spatial_coverage: 2 }));
     /// assert_eq!(grid.cell(12), None);
     /// ```
     pub fn cell(&self, unit: u32) -> Option<Cell> {
-        (unit < self.columns())
-            .then(|| Cell { day: unit / self.resources, resource: unit % self.resources })
+        (unit < self.columns()).then(|| Cell {
+            day:              unit / self.locations,
+            spatial_coverage: unit % self.locations,
+        })
     }
 
     /// ```
@@ -266,8 +268,8 @@ impl Grid {
     /// assert_eq!(grid.flat(1, 2), 6);
     /// assert_eq!(grid.flat(-1, 3), -1);
     /// ```
-    pub fn flat(&self, day: i32, resource: u32) -> i32 {
-        day * self.resources as i32 + resource as i32
+    pub fn flat(&self, day: i32, spatial_coverage: u32) -> i32 {
+        day * self.locations as i32 + spatial_coverage as i32
     }
 
     /// ```
@@ -277,8 +279,8 @@ impl Grid {
     /// assert_eq!(grid.locate(-1), (-1, 3));
     /// ```
     pub fn locate(&self, flat: i32) -> (i32, u32) {
-        let resources = self.resources as i32;
-        (flat.div_euclid(resources), flat.rem_euclid(resources) as u32)
+        let locations = self.locations as i32;
+        (flat.div_euclid(locations), flat.rem_euclid(locations) as u32)
     }
 
     /// ```
@@ -286,7 +288,7 @@ impl Grid {
     /// let grid = Grid::new(7, 4, CLOCK);
     /// assert_eq!(
     ///     grid.cells(3, 2),
-    ///     [Cell { day: 0, resource: 3 }, Cell { day: 1, resource: 0 }]
+    ///     [Cell { day: 0, spatial_coverage: 3 }, Cell { day: 1, spatial_coverage: 0 }]
     /// );
     /// ```
     pub fn cells(&self, first: u32, length: u32) -> Vec<Cell> {
@@ -298,7 +300,7 @@ impl Grid {
     /// # use app::time::{self, Length};
     /// let at = |hour, minute| Length::new(time::Unit::Hour, hour).with(time::Unit::Minute, minute);
     /// let grid = Grid::new(7, 4, CLOCK);
-    /// let bx = grid.bbox(Cell { day: 1, resource: 2 }, at(10, 0), at(11, 0)).unwrap();
+    /// let bx = grid.bbox(Cell { day: 1, spatial_coverage: 2 }, at(10, 0), at(11, 0)).unwrap();
     /// assert_eq!((bx.base()[0].get(), bx.base()[1].get()), (6.0, 4.0));
     /// assert_eq!((bx.offset()[0].get(), bx.offset()[1].get()), (1.0, 4.0));
     /// ```
@@ -334,7 +336,7 @@ impl Grid {
     /// let grid = Grid::new(7, 4, CLOCK);
     /// let bx = BBox::new([Unit::new(3.0), Unit::new(4.0)], [Unit::new(2.0), Unit::new(4.0)]);
     /// let resolved = grid.resolve(&bx).unwrap();
-    /// assert_eq!(resolved.cells, [Cell { day: 0, resource: 3 }, Cell { day: 1, resource: 0 }]);
+    /// assert_eq!(resolved.cells, [Cell { day: 0, spatial_coverage: 3 }, Cell { day: 1, spatial_coverage: 0 }]);
     /// assert_eq!((resolved.start, resolved.end), (at(10, 0), at(11, 0)));
     /// ```
     pub fn resolve(&self, bx: &BBox<2>) -> Option<Resolved> {
@@ -462,13 +464,13 @@ mod tests {
     fn flat_and_locate_extend_the_axis_beyond_the_view() {
         let axis = grid(3);
         for day in -3..10 {
-            for resource in 0..4 {
-                assert_eq!(axis.locate(axis.flat(day, resource)), (day, resource));
+            for spatial_coverage in 0..4 {
+                assert_eq!(axis.locate(axis.flat(day, spatial_coverage)), (day, spatial_coverage));
             }
         }
         for unit in 0..axis.columns() {
             let cell = axis.cell(unit).unwrap();
-            assert_eq!(axis.flat(cell.day as i32, cell.resource), unit as i32);
+            assert_eq!(axis.flat(cell.day as i32, cell.spatial_coverage), unit as i32);
         }
         assert_eq!(axis.locate(axis.flat(2, 3) + 1), (3, 0));
         assert_eq!(axis.locate(axis.flat(0, 0) - 1), (-1, 3));
@@ -478,17 +480,17 @@ mod tests {
     fn the_same_unit_resolves_differently_per_view() {
         let week = grid(7);
         let day = grid(1);
-        assert_eq!(week.cell(5), Some(Cell { day: 1, resource: 1 }));
+        assert_eq!(week.cell(5), Some(Cell { day: 1, spatial_coverage: 1 }));
         assert_eq!(day.cell(5), None);
-        assert_eq!(week.unit(Cell { day: 1, resource: 1 }), Some(5));
-        assert_eq!(day.unit(Cell { day: 1, resource: 1 }), None);
+        assert_eq!(week.unit(Cell { day: 1, spatial_coverage: 1 }), Some(5));
+        assert_eq!(day.unit(Cell { day: 1, spatial_coverage: 1 }), None);
     }
 
     #[test]
-    fn spans_resolve_across_resource_and_day_boundaries() {
+    fn spans_resolve_across_location_and_day_boundaries() {
         let week = grid(7);
         let cells = |first, length| -> Vec<(u32, u32)> {
-            week.cells(first, length).into_iter().map(|c| (c.day, c.resource)).collect()
+            week.cells(first, length).into_iter().map(|c| (c.day, c.spatial_coverage)).collect()
         };
         assert_eq!(cells(1, 2), [(0, 1), (0, 2)]);
         assert_eq!(cells(3, 2), [(0, 3), (1, 0)]);
@@ -536,7 +538,7 @@ mod tests {
     fn a_fractional_lane_box_resolves_to_its_own_column() {
         let grid = grid(7);
         let resolved = grid.resolve(&bx(5.5, 4.0, 0.5, 4.0)).unwrap();
-        assert_eq!(resolved.cells, [Cell { day: 1, resource: 1 }]);
+        assert_eq!(resolved.cells, [Cell { day: 1, spatial_coverage: 1 }]);
         assert_eq!((resolved.start, resolved.end), (at(600), at(660)));
     }
 
@@ -544,7 +546,10 @@ mod tests {
     fn a_box_over_units_one_and_two_resolves_to_both_columns() {
         let grid = grid(7);
         let resolved = grid.resolve(&bx(1.0, 0.0, 2.0, 2.0)).unwrap();
-        assert_eq!(resolved.cells, [Cell { day: 0, resource: 1 }, Cell { day: 0, resource: 2 }]);
+        assert_eq!(
+            resolved.cells,
+            [Cell { day: 0, spatial_coverage: 1 }, Cell { day: 0, spatial_coverage: 2 }]
+        );
         let straddling = grid.resolve(&bx(1.5, 0.0, 1.0, 1.0)).unwrap();
         assert_eq!(straddling.cells.len(), 2);
     }
@@ -562,15 +567,15 @@ mod tests {
     fn resolve_clips_a_box_that_runs_past_the_edges() {
         let grid = grid(1);
         let resolved = grid.resolve(&bx(3.0, 42.0, 3.0, 5.0)).unwrap();
-        assert_eq!(resolved.cells, [Cell { day: 0, resource: 3 }]);
+        assert_eq!(resolved.cells, [Cell { day: 0, spatial_coverage: 3 }]);
         assert_eq!((resolved.start, resolved.end), (at(540 + 42 * 15), at(1200)));
     }
 
     #[test]
     fn bbox_of_an_out_of_range_cell_or_time_is_none() {
         let grid = grid(1);
-        assert!(grid.bbox(Cell { day: 1, resource: 0 }, at(600), at(660)).is_none());
-        assert!(grid.bbox(Cell { day: 0, resource: 0 }, at(1300), at(1400)).is_none());
+        assert!(grid.bbox(Cell { day: 1, spatial_coverage: 0 }, at(600), at(660)).is_none());
+        assert!(grid.bbox(Cell { day: 0, spatial_coverage: 0 }, at(1300), at(1400)).is_none());
     }
 
     #[test]

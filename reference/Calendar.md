@@ -19,11 +19,11 @@ TAIに代表されるデジタル時刻システムにおいて、最小単位�
 
 - `time::stamp: [u8; 8]`: 4桁のyear以下、0.01 secondまでを保持したデータレイアウト。year, month, dayの値が0..0である時、値はtimestampのパターンを意味する。hour以下、最小単位から連続して0..0の値を持つ時、それはnoneまたはワイルドカードとして解釈できる。
 
-## その他の概念
+## カレンダーとその周辺概念
 
 - event: 現実で起きた出来事。入力されるentryとは区別される。
 - entry: システムがUI表示時に扱う、UIと1対1に対応したランタイムデータ
-- resource: 電子計算機がentryを内部で解釈処理するためのストアデータ群
+- 電子計算機がentryを内部で解釈処理するためのストアデータ群
     - recurrence: 複数のentryを作成するためのリソース
     - record: 1つのentryを作成するためのリソース。recurrenceとの抵触時は、patchとして機能する
 
@@ -40,7 +40,7 @@ TAIに代表されるデジタル時刻システムにおいて、最小単位�
 
 ### Grid feature
 
-- いわゆるreservationやappointmentと言われるグリッド管理機能は、calendarに最小単位を置いて作るtimeslotや、youbiをその他resource(locationやassignee)と共に管理するもので、より上位層として時系データ管理とは分離される。
+- いわゆるreservationやappointmentと言われるグリッド管理機能は、calendarに最小単位を置いて作るtimeslotや、youbiをspatial coverageやassigneeと共に管理するもので、より上位層として時系データ管理とは分離される。
 - 暦は人間のための系であるから、timeslotもその生理特性に対して妥当な粒度を持つべきである。従って、15分間を最小粒度とする。
 
 ---

@@ -56,7 +56,7 @@ crate::enumerate! {
     pub SurfaceList(u8) {
         Other,
         Day,
-        Resource,
+        Location,
         Band,
         Card,
         Preview,
@@ -95,7 +95,7 @@ crate::enumerate! {
         Category,
         Status,
         Date,
-        Resource,
+        SpatialCoverage,
         Start,
         End,
         Note,
@@ -226,8 +226,8 @@ pub enum Target {
     BandList,
     Day(u32),
     DayTitle(u32),
-    Resource(u32),
-    ResourceName(u32),
+    Location(u32),
+    LocationName(u32),
     Band(u32),
     BandLabel(u32),
     Card(u32),
@@ -247,7 +247,7 @@ pub enum Target {
     EditPart(EditField, EditPart),
     CategoryOption(u32),
     StatusOption(u32),
-    ResourceOption(u32),
+    SpatialCoverageOption(u32),
     EditMessage,
     Submit(Submit),
     Delete,
@@ -332,9 +332,9 @@ impl Target {
             Self::BandList => join(surface(), &[(Tag::Ol, Some(SurfaceList::Band as u32))]),
             Self::Day(n) => list(SurfaceList::Day, Some(n)),
             Self::DayTitle(n) => join(list(SurfaceList::Day, Some(n)), &[(Tag::H3, None)]),
-            Self::Resource(n) => list(SurfaceList::Resource, Some(n)),
-            Self::ResourceName(n) => {
-                join(list(SurfaceList::Resource, Some(n)), &[(Tag::Strong, None)])
+            Self::Location(n) => list(SurfaceList::Location, Some(n)),
+            Self::LocationName(n) => {
+                join(list(SurfaceList::Location, Some(n)), &[(Tag::Strong, None)])
             }
             Self::Band(n) => list(SurfaceList::Band, Some(n)),
             Self::BandLabel(n) => join(list(SurfaceList::Band, Some(n)), &[(Tag::Span, None)]),
@@ -375,7 +375,7 @@ impl Target {
             Self::EditField(field) => {
                 let n = field.number();
                 let tail = match field {
-                    EditField::Category | EditField::Status | EditField::Resource => {
+                    EditField::Category | EditField::Status | EditField::SpatialCoverage => {
                         Some(Tag::Select)
                     }
                     EditField::Note => Some(Tag::Textarea),
@@ -396,7 +396,9 @@ impl Target {
             ),
             Self::CategoryOption(n) => join(option(EditField::Category), &[(Tag::Option, Some(n))]),
             Self::StatusOption(n) => join(option(EditField::Status), &[(Tag::Option, Some(n))]),
-            Self::ResourceOption(n) => join(option(EditField::Resource), &[(Tag::Option, Some(n))]),
+            Self::SpatialCoverageOption(n) => {
+                join(option(EditField::SpatialCoverage), &[(Tag::Option, Some(n))])
+            }
             Self::EditMessage => join(dialog(), &[(Tag::Output, None)]),
             Self::Submit(_) => join(dialog(), &[(Tag::Button, Some(DialogButton::Submit as u32))]),
             Self::Delete => join(dialog(), &[(Tag::Button, Some(DialogButton::Delete as u32))]),
@@ -462,9 +464,9 @@ impl Target {
                     (SurfaceList::Band, []) => Self::BandList,
                     (SurfaceList::Day, [(Tag::Li, Some(n))]) => Self::Day(*n),
                     (SurfaceList::Day, [(Tag::Li, Some(n)), (Tag::H3, None)]) => Self::DayTitle(*n),
-                    (SurfaceList::Resource, [(Tag::Li, Some(n))]) => Self::Resource(*n),
-                    (SurfaceList::Resource, [(Tag::Li, Some(n)), (Tag::Strong, None)]) => {
-                        Self::ResourceName(*n)
+                    (SurfaceList::Location, [(Tag::Li, Some(n))]) => Self::Location(*n),
+                    (SurfaceList::Location, [(Tag::Li, Some(n)), (Tag::Strong, None)]) => {
+                        Self::LocationName(*n)
                     }
                     (SurfaceList::Band, [(Tag::Li, Some(n))]) => Self::Band(*n),
                     (SurfaceList::Band, [(Tag::Li, Some(n)), (Tag::Span, None)]) => {
@@ -525,7 +527,7 @@ impl Target {
                 ] => match EditField::list().get(n.checked_sub(1)? as usize)? {
                     EditField::Category => Self::CategoryOption(*k),
                     EditField::Status => Self::StatusOption(*k),
-                    EditField::Resource => Self::ResourceOption(*k),
+                    EditField::SpatialCoverage => Self::SpatialCoverageOption(*k),
                     _ => return None,
                 },
                 [(Tag::Dl, None), (Tag::Dd, Some(n))] => {
@@ -628,7 +630,7 @@ mod tests {
             ]
         }));
         targets.extend((1..=4).flat_map(|n| {
-            [Target::CategoryOption(n), Target::StatusOption(n), Target::ResourceOption(n)]
+            [Target::CategoryOption(n), Target::StatusOption(n), Target::SpatialCoverageOption(n)]
         }));
         targets.extend(StepButton::LIST[1..].iter().copied().map(Target::Step));
         targets.extend(Toast::parts().map(Target::Toast));
@@ -638,8 +640,8 @@ mod tests {
             targets.extend((2..=45).map(|row| Target::AxisLabel(side, row)));
         }
         for n in 1..=7 {
-            targets.extend([Target::Day(n), Target::DayTitle(n), Target::Resource(n)]);
-            targets.push(Target::ResourceName(n));
+            targets.extend([Target::Day(n), Target::DayTitle(n), Target::Location(n)]);
+            targets.push(Target::LocationName(n));
         }
         for n in 1..=3 {
             targets.push(Target::Card(n));

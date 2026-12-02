@@ -10,8 +10,8 @@
 
 #main {
     --head-title:    2rem;
-    --head-resource: 3rem;
-    --head-height:   calc(var(--head-title) + var(--head-resource));
+    --head-location: 3rem;
+    --head-height:   calc(var(--head-title) + var(--head-location));
     --column-width:  5rem;
     --axis-width:    4rem;
     display:         grid;
