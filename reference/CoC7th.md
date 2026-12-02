@@ -464,11 +464,11 @@ def example_judge(trials: int = 100000, display: bool = False):
 
 | Term | Meaning |
 |-|-|
-| identifier | UUID (iCalendar: UID) |
+| identifier | iCalendar: UID |
 | title | 資源に与えられた名前	シート名。PC名とは別概念（「クトゥルフ神話TRPG 探索者記録用紙」も title たりうる）。混同注意 |	
-| creator | 資源を作成した主体。PL名 / HO作成者。値は文字列でも Agent オブジェクトでもよい |
-| created | 資源の作成日。紙シートが書かれた日。全体が不明なら YYYY-MM や YYYY でよく、範囲は / 区切り。 |
-| modified | 資源が変更された日。セッション後の更新。配列にして履歴化も可 |
+| creator | 資源を作成した主体。PL名 / HO作成者。 |
+| created | 資源の作成日。紙シートが書かれた日。全体が不明なら YYYY-MM や YYYY でよい。 |
+| modified | 資源が変更された日。セッション後の更新。 |
 | source | 記述対象がそこから派生した関連資源。保管所URL、元PDF、写真スキャン。変換元の記録として最重要 |
 | medium | 資源の物理的な担体。定義域は Physical Resource、値域は Physical Medium（例: 紙、カンヴァス、DVD）	"paper" / "pdf"。 |
 | provenance | 作成以降の所有・管理の変遷のうち、真正性・完全性・解釈に重要なもの。歴代の管理者が加えた変更の記述を含みうる。「2026-08に手入力で電子化」「PL交代でGMが引き継ぎ」。自由文でよい |

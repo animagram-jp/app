@@ -6,11 +6,10 @@ use core::{
     fmt::{self, Debug, Display, Formatter},
     iter::Iterator,
     marker::Copy,
-    num::ParseIntError,
     ops::{Deref, DerefMut},
     option::Option::{self, None, Some},
     primitive::{i64, u8, u16, u32, u64, u128},
-    result::Result::{self, Ok},
+    result::Result::{self, Err, Ok},
     str::FromStr,
 };
 
@@ -31,15 +30,19 @@ use crate::{
 #[derive(Debug)]
 pub enum ObjectError {
     Decode(u32),
+    Identifier,
 }
 
 bit::field! {
     /// ```
     /// # use app::object::Identifier;
-    /// let identifier: Identifier = "340282366920938463463374607431768211455".parse().unwrap();
-    /// assert_eq!(identifier, Identifier::from(u128::MAX.to_le_bytes()));
-    /// assert_eq!(format!("{identifier}"), "340282366920938463463374607431768211455");
-    /// assert!("0x1".parse::<Identifier>().is_err());
+    /// let identifier: Identifier = "01a225ea48597af5aa3b601e309f1071".parse().unwrap();
+    /// assert_eq!(identifier, Identifier::from(0x01a225ea48597af5aa3b601e309f1071u128.to_le_bytes()));
+    /// assert_eq!(format!("{identifier}"), "01a225ea48597af5aa3b601e309f1071");
+    /// assert_eq!("01A225EA48597AF5AA3B601E309F1071".parse::<Identifier>().unwrap(), identifier);
+    /// assert!("1".parse::<Identifier>().is_err());
+    /// assert!("+1a225ea48597af5aa3b601e309f1071".parse::<Identifier>().is_err());
+    /// assert!("01a225ea-4859-7af5-aa3b-601e309f1071".parse::<Identifier>().is_err());
     /// ```
     pub Identifier([u8; 16]),
     pub Created(Stamp),
@@ -59,16 +62,20 @@ impl Output for Identifier {
 }
 
 impl FromStr for Identifier {
-    type Err = ParseIntError;
+    type Err = ObjectError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        Ok(Self(text.parse::<u128>()?.to_le_bytes()))
+        if text.len() != 32 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ObjectError::Identifier);
+        }
+        let value = u128::from_str_radix(text, 16).map_err(|_| ObjectError::Identifier)?;
+        Ok(Self(value.to_le_bytes()))
     }
 }
 
 impl Display for Identifier {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", u128::from_le_bytes(self.0))
+        write!(f, "{:032x}", u128::from_le_bytes(self.0))
     }
 }
 

@@ -226,9 +226,9 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
 
     let mut identifiers: BTreeSet<Identifier> = BTreeSet::new();
     for item in page("resources")? {
-        let (identifier, name) = (identifier(item, "uid")?, text(item, "name")?);
+        let (identifier, name) = (identifier(item, "identifier")?, text(item, "name")?);
         if !identifiers.insert(identifier) {
-            return Err(format_error("uid", &identifier.to_string()));
+            return Err(format_error("identifier", &identifier.to_string()));
         }
         let id = store.issue_id();
         let mut record = Record::new(Tag::new(Parent::Resource, "", name));
@@ -249,9 +249,9 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
 
     let mut identifiers: BTreeSet<Identifier> = BTreeSet::new();
     for item in page("appointments")? {
-        let identifier = identifier(item, "uid")?;
+        let identifier = identifier(item, "identifier")?;
         if !identifiers.insert(identifier) {
-            return Err(format_error("uid", &identifier.to_string()));
+            return Err(format_error("identifier", &identifier.to_string()));
         }
         let places = field(item, "places")?
             .as_array()
@@ -260,7 +260,7 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
             .map(|place| {
                 Ok(Place {
                     day:      parse_date(text(place, "day")?)?,
-                    resource: self::identifier(place, "resource_uid")?,
+                    resource: self::identifier(place, "resource")?,
                 })
             })
             .collect::<Result<Vec<_>, CalendarError>>()?;
@@ -300,10 +300,10 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
             let places: Vec<Value> = a
                 .places
                 .iter()
-                .map(|c| json!({"day": date(c.day), "resource_uid": c.resource.to_string()}))
+                .map(|c| json!({"day": date(c.day), "resource": c.resource.to_string()}))
                 .collect();
             json!({
-                "uid": a.head.get::<Identifier>().to_string(),
+                "identifier": a.head.get::<Identifier>().to_string(),
                 "places": places,
                 "start": add(anchor, a.start).map_or_else(String::new, |stamp| {
                     display(stamp, Language::Ja, HOUR_MINUTE, Format::Iso)
@@ -319,9 +319,17 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
         })
         .collect();
     let root = json!({
+        "@context": {
+            "dcterms": "http://purl.org/dc/terms/",
+            "xsd": "http://www.w3.org/2001/XMLSchema#",
+            "identifier": {
+                "@id": "dcterms:identifier",
+                "@type": "xsd:hexBinary"
+            }
+        },
         "resources": tags(store, Parent::Resource)
             .iter()
-            .map(|r| json!({"uid": r.head.get::<Identifier>().to_string(), "name": r.label}))
+            .map(|r| json!({"identifier": r.head.get::<Identifier>().to_string(), "name": r.label}))
             .collect::<Vec<_>>(),
         "statuses": tags(store, Parent::Status).iter().map(option).collect::<Vec<_>>(),
         "categories": tags(store, Parent::Category).iter().map(option).collect::<Vec<_>>(),
@@ -342,7 +350,7 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, CalendarError> {
 
 fn identifier(value: &Value, key: &str) -> Result<Identifier, CalendarError> {
     let text = text(value, key)?;
-    text.parse().map_err(|_| format_error("uid", text))
+    text.parse().map_err(|_| format_error(key, text))
 }
 
 fn shape(key: &str) -> CalendarError {
@@ -558,7 +566,7 @@ mod tests {
         assert_eq!(edited["start"], "11:00");
         assert_eq!(edited["end"], "12:15");
         assert_eq!(
-            edited["places"][0]["resource_uid"],
+            edited["places"][0]["resource"],
             resources[3].head.get::<Identifier>().to_string()
         );
     }
@@ -566,11 +574,9 @@ mod tests {
     #[test]
     fn import_accepts_a_reference_to_nothing() {
         let text = String::from_utf8(sample()).unwrap();
-        let bad = text.replacen("\"status\": \"scheduled\"", "\"status\": \"gone\"", 1).replacen(
-            "\"resource_uid\": \"",
-            "\"resource_uid\": \"1",
-            1,
-        );
+        let text = text.replacen("\"status\": \"scheduled\"", "\"status\": \"gone\"", 1);
+        let start = text.find("\"resource\": \"").unwrap() + "\"resource\": \"".len();
+        let bad = format!("{}{}{}", &text[..start], "f".repeat(32), &text[start + 32..]);
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         import(&mut store, bad.as_bytes()).unwrap();
         assert_eq!(value(&export(&store).unwrap()), value(bad.as_bytes()));
@@ -588,9 +594,12 @@ mod tests {
         ));
         let text = String::from_utf8(sample()).unwrap();
         assert!(rejected(&text.replacen("\"start\": \"", "\"start\": \"x", 1)));
-        assert!(rejected(&text.replacen("\"uid\": \"", "\"uid\": \"0x", 1)));
-        let identifiers: Vec<&str> =
-            text.split("\"uid\": \"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
+        assert!(rejected(&text.replacen("\"identifier\": \"", "\"identifier\": \"0x", 1)));
+        let identifiers: Vec<&str> = text
+            .split("\"identifier\": \"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap())
+            .collect();
         assert!(rejected(&text.replacen(identifiers[1], identifiers[0], 1)));
         assert!(rejected(&text.replacen("\"code\": \"checked_in\"", "\"code\": \"scheduled\"", 1)));
         let shared = text.replacen("\"code\": \"follow_up\"", "\"code\": \"scheduled\"", 1);

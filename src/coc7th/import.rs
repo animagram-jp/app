@@ -52,10 +52,10 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     let mut record = Record::new(Investigator::ZERO);
     record.head.stamp(now_in_ms);
     let mut skipped = Vec::new();
-    if let Some(uid) = root.get("uid") {
-        match uid.as_str().and_then(|text| text.parse::<Identifier>().ok()) {
+    if let Some(identifier) = root.get("identifier") {
+        match identifier.as_str().and_then(|text| text.parse::<Identifier>().ok()) {
             Some(identifier) => record.head.set(identifier),
-            None => skipped.push(String::from("uid")),
+            None => skipped.push(String::from("identifier")),
         }
     }
     let investigator = &mut record.body;
@@ -321,17 +321,20 @@ mod tests {
     }
 
     #[test]
-    fn the_uid_becomes_the_identifier_and_is_issued_when_absent_or_unreadable() {
+    fn the_identifier_is_kept_and_is_issued_when_absent_or_unreadable() {
         let read = |text: &str| import(text.as_bytes(), 0).unwrap();
-        let given = read(r#"{ "uid": "42" }"#);
-        assert_eq!(given.investigator.head.get::<Identifier>(), "42".parse().unwrap());
+        let given = read(r#"{ "identifier": "01a225ea48597af5aa3b601e309f1071" }"#);
+        assert_eq!(
+            given.investigator.head.get::<Identifier>(),
+            "01a225ea48597af5aa3b601e309f1071".parse().unwrap()
+        );
         assert!(given.skipped.is_empty());
         let absent = read("{}");
         assert_ne!(absent.investigator.head.get::<Identifier>(), Identifier::ZERO);
         assert!(absent.skipped.is_empty());
-        let unreadable = read(r#"{ "uid": "0x1" }"#);
+        let unreadable = read(r#"{ "identifier": "0x1" }"#);
         assert_ne!(unreadable.investigator.head.get::<Identifier>(), Identifier::ZERO);
-        assert_eq!(unreadable.skipped, ["uid"]);
+        assert_eq!(unreadable.skipped, ["identifier"]);
     }
 
     #[test]
