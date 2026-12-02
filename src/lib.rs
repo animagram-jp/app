@@ -65,7 +65,7 @@ pub mod vault;
 // --- Global allocator ---
 
 #[cfg(target_arch = "wasm32")]
-use talc::{sync::TalcLock, wasm::*};
+use talc::{sync::lock_api_05::TalcLock, wasm::*};
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
