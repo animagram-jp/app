@@ -151,10 +151,8 @@ mod tests {
         Output,
         bit::Zero,
         credential::PROTOCOL,
-        server::{
-            handler::Config,
-            sync::{Flags, IDENTIFIER_LENGTH},
-        },
+        object::{IDENTIFIER_LENGTH, Identifier},
+        server::{handler::Config, sync::Flags},
     };
 
     fn frame(method: &str, path: &str, body: &[u8]) -> Vec<u8> {
@@ -260,13 +258,13 @@ mod tests {
                 store:   String::from("calendar"),
                 entries: vec![
                     Entry {
-                        identifier: [1u8; IDENTIFIER_LENGTH],
+                        identifier: Identifier::from([1u8; IDENTIFIER_LENGTH]),
                         base:       0,
                         flags:      Flags::ZERO,
                         ciphertext: b"c1".to_vec(),
                     },
                     Entry {
-                        identifier: [2u8; IDENTIFIER_LENGTH],
+                        identifier: Identifier::from([2u8; IDENTIFIER_LENGTH]),
                         base:       3,
                         flags:      Flags::tombstone(),
                         ciphertext: Vec::new(),

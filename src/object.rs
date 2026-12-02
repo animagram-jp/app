@@ -16,7 +16,7 @@ use arbitrary_int::u2;
 
 use crate::{
     Input, Output,
-    bit::{Bits, Zero},
+    bit::{self, Bits, Field, Unit, Zero},
     event::store::Persistence,
     file_store::FileStore,
     host::{
@@ -31,54 +31,90 @@ pub enum ObjectError {
     Decode(u32),
 }
 
-/// ```
-/// # use app::{bit::Zero, object::Head};
-/// let mut head = Head::ZERO;
-/// head.stamp(946684800000);
-/// let (identifier, created) = (head.identifier, head.created);
-/// assert_ne!(identifier, 0);
-/// head.touch(946684860000);
-/// assert_eq!((head.identifier, head.created), (identifier, created));
-/// assert_ne!(head.modified, created);
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Head {
-    pub identifier: u128,
-    pub created:    Stamp,
-    pub modified:   Stamp,
+pub const IDENTIFIER_LENGTH: usize = 16;
+
+bit::field! {
+    pub Identifier([u8; IDENTIFIER_LENGTH]),
 }
 
-impl Zero for Head {
-    const ZERO: Self = Self { identifier: 0, created: Stamp::ZERO, modified: Stamp::ZERO };
+impl Input<'_> for Identifier {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        Some(Self(Input::decode(input)?))
+    }
+}
+
+impl Output for Identifier {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.0.encode(output);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Created(pub Stamp);
+
+impl Field for Created {
+    const BITS: u32 = <Stamp as Field>::BITS;
+    const UNIT: Unit = <Stamp as Field>::UNIT;
+    const MASK: &'static [u8] = <Stamp as Field>::MASK;
+
+    fn read(bytes: &[u8], position: u32) -> Self {
+        Self(Stamp::read(bytes, position))
+    }
+
+    fn write(self, bytes: &mut [u8], position: u32) {
+        self.0.write(bytes, position)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Modified(pub Stamp);
+
+impl Field for Modified {
+    const BITS: u32 = <Stamp as Field>::BITS;
+    const UNIT: Unit = <Stamp as Field>::UNIT;
+    const MASK: &'static [u8] = <Stamp as Field>::MASK;
+
+    fn read(bytes: &[u8], position: u32) -> Self {
+        Self(Stamp::read(bytes, position))
+    }
+
+    fn write(self, bytes: &mut [u8], position: u32) {
+        self.0.write(bytes, position)
+    }
+}
+
+bit::composite! {
+    /// ```
+    /// # use app::{bit::Zero, object::{Created, Head, Identifier, Modified}};
+    /// let mut head = Head::ZERO;
+    /// head.stamp(946684800000);
+    /// let (identifier, created) = (head.get::<Identifier>(), head.get::<Created>());
+    /// assert_ne!(identifier, Identifier::ZERO);
+    /// head.touch(946684860000);
+    /// assert_eq!((head.get::<Identifier>(), head.get::<Created>()), (identifier, created));
+    /// assert_ne!(head.get::<Modified>().0, created.0);
+    /// ```
+    pub struct Head { Identifier, Created, Modified }
 }
 
 impl Head {
     pub fn stamp(&mut self, now_in_ms: u64) {
-        self.identifier = new_identifier(now_in_ms);
-        self.created = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
-        self.modified = self.created;
+        let now = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
+        self.set(new_identifier(now_in_ms));
+        self.set(Created(now));
+        self.set(Modified(now));
     }
 
     pub fn touch(&mut self, now_in_ms: u64) {
-        self.modified = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
+        self.set(Modified(from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO)));
     }
 }
 
 impl Input<'_> for Head {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self {
-            identifier: u128::decode(input)?,
-            created:    Stamp::decode(input)?,
-            modified:   Stamp::decode(input)?,
-        })
-    }
-}
-
-impl Output for Head {
-    fn encode(&self, output: &mut Vec<u8>) {
-        self.identifier.encode(output);
-        self.created.encode(output);
-        self.modified.encode(output);
+        let head = Self::from_le_bytes(Input::decode(input)?);
+        let valid = |stamp: Stamp| Stamp::decode(&mut &stamp.to_le_bytes()[..]).is_some();
+        (valid(head.get::<Created>().0) && valid(head.get::<Modified>().0)).then_some(head)
     }
 }
 
@@ -132,13 +168,18 @@ impl<B: Body> Output for Record<B> {
     }
 }
 
-pub fn new_identifier(now_in_ms: u64) -> u128 {
+pub fn new_identifier(now_in_ms: u64) -> Identifier {
     let unix_timestamp_in_ms = u128::from(now_in_ms);
     let mut bytes = [0u8; 10];
     getrandom::fill(&mut bytes).unwrap();
     let random_a = u128::from(u16::from_le_bytes([bytes[0], bytes[1]]) & 0x0FFF);
     let random_b = u128::from(u64::from_le_bytes(bytes[2..].try_into().unwrap()) >> 2);
-    (unix_timestamp_in_ms & 0xFFFF_FFFF_FFFF) << 80 | 7 << 76 | random_a << 64 | 2 << 62 | random_b
+    let value = (unix_timestamp_in_ms & 0xFFFF_FFFF_FFFF) << 80
+        | 7 << 76
+        | random_a << 64
+        | 2 << 62
+        | random_b;
+    Identifier::from(value.to_le_bytes())
 }
 
 // --- store ---

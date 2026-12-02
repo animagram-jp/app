@@ -24,14 +24,12 @@ use crate::{
     Input, Output, WireError,
     bit::{self, Zero},
     file_store::FileStoreError,
+    object::{IDENTIFIER_LENGTH, Identifier},
 };
 
-pub const IDENTIFIER_LENGTH: usize = 16;
 pub const CIPHERTEXT_SIZE_MAX: usize = u16::MAX as usize;
 pub const PULL_SIZE_MAX: usize = 768 * 1024;
 pub const PUSH_COUNT_MAX: usize = 15;
-
-pub type Identifier = [u8; IDENTIFIER_LENGTH];
 
 bit::field! {
     pub Deleted(u1),
@@ -336,7 +334,7 @@ mod tests {
     use crate::FrameError;
 
     pub(super) fn identifier(number: u8) -> Identifier {
-        [number; IDENTIFIER_LENGTH]
+        Identifier::from([number; IDENTIFIER_LENGTH])
     }
 
     pub(super) fn entry(number: u8, base: u64, ciphertext: &[u8]) -> Entry {
@@ -378,7 +376,7 @@ mod tests {
         assert_eq!(u64::decode(&mut rest), Some(7));
         assert_eq!(u8::decode(&mut rest), Some(1));
         assert_eq!(u16::decode(&mut rest), Some(1));
-        assert_eq!(<[u8; 16]>::decode(&mut rest), Some(identifier(1)));
+        assert_eq!(Identifier::decode(&mut rest), Some(identifier(1)));
         assert_eq!(u64::decode(&mut rest), Some(2));
         assert_eq!(u8::decode(&mut rest), Some(0));
         assert_eq!(<&[u8]>::decode(&mut rest), Some(&b"x"[..]));
@@ -518,7 +516,7 @@ mod collection_tests {
         let (all, more) = collection.pull(0, usize::MAX);
         assert!(!more);
         assert_eq!(
-            all.iter().map(|record| (record.identifier[0], record.version)).collect::<Vec<_>>(),
+            all.iter().map(|record| (record.identifier.0[0], record.version)).collect::<Vec<_>>(),
             [(2, 2), (3, 3), (1, 4)]
         );
 

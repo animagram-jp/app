@@ -32,7 +32,7 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{self, List, Preservation, Record, Toast, ToastPart},
+    object::{self, Identifier, List, Preservation, Record, Toast, ToastPart},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -499,7 +499,9 @@ impl<S: FileStore> Handler<S> {
             (EditField::Date, display(place.day, self.language, YEAR_DAY, Format::Iso)),
             (
                 EditField::Resource,
-                option_value(&self.tags(Parent::Resource), |r| r.head.identifier == place.resource),
+                option_value(&self.tags(Parent::Resource), |r| {
+                    r.head.get::<Identifier>() == place.resource
+                }),
             ),
             (
                 EditField::Start,
@@ -648,7 +650,7 @@ impl<S: FileStore> Handler<S> {
                 let resource = resources.get(cell.resource as usize)?;
                 Some(Place {
                     day:      add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day)))?,
-                    resource: resource.head.identifier,
+                    resource: resource.head.get(),
                 })
             })
             .collect();
@@ -701,7 +703,7 @@ impl<S: FileStore> Handler<S> {
             else {
                 return vec![];
             };
-            let place = Place { day, resource: resource.head.identifier };
+            let place = Place { day, resource: resource.head.get() };
             return self.new_form(vec![place], start, end);
         }
         let [Ok(column), Ok(row)] =
@@ -727,7 +729,7 @@ impl<S: FileStore> Handler<S> {
         let Some(day) = add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day))) else {
             return vec![];
         };
-        let place = Place { day, resource: resource.head.identifier };
+        let place = Place { day, resource: resource.head.get() };
         self.new_form(vec![place], start, end)
     }
 
@@ -933,7 +935,7 @@ impl<S: FileStore> Handler<S> {
             (first..last)
                 .map(|flat| {
                     let (day, resource) = grid.locate(flat);
-                    let resource = resources.get(resource as usize)?.head.identifier;
+                    let resource = resources.get(resource as usize)?.head.get();
                     Some(Place { day: shift(base, TimeUnit::Day, i64::from(day))?, resource })
                 })
                 .collect::<Option<Vec<Place>>>()
@@ -1035,7 +1037,7 @@ impl<S: FileStore> Handler<S> {
             .iter()
             .map(|place| {
                 let (day, resource) = axis.locate(flat(place)? + delta);
-                let resource = resources.get(resource as usize)?.head.identifier;
+                let resource = resources.get(resource as usize)?.head.get();
                 Some(Place { day: shift(base, TimeUnit::Day, i64::from(day))?, resource })
             })
             .collect::<Option<_>>()?;
@@ -1914,8 +1916,8 @@ fn option_commands(language: Language) -> [Command; 2] {
     ]
 }
 
-fn column_of(resources: &[Record<Tag>], identifier: u128) -> Option<usize> {
-    resources.iter().position(|resource| resource.head.identifier == identifier)
+fn column_of(resources: &[Record<Tag>], identifier: Identifier) -> Option<usize> {
+    resources.iter().position(|resource| resource.head.get::<Identifier>() == identifier)
 }
 
 fn shift_cells(
@@ -1925,7 +1927,7 @@ fn shift_cells(
     resource: usize,
 ) -> Result<Vec<Place>, &'static str> {
     let first = cells.first().ok_or("予約がありません")?;
-    let target = resources.get(resource).ok_or("資源が不正です")?.head.identifier;
+    let target = resources.get(resource).ok_or("資源が不正です")?.head.get();
     let Some(origin) = column_of(resources, first.resource) else {
         return Ok(vec![Place { day, resource: target }]);
     };
@@ -1937,7 +1939,7 @@ fn shift_cells(
             let position = column_of(resources, place.resource).ok_or("資源が不正です")?;
             let index =
                 usize::try_from(position as i32 + resource_delta).map_err(|_| "範囲外です")?;
-            let moved = resources.get(index).ok_or("範囲外です")?.head.identifier;
+            let moved = resources.get(index).ok_or("範囲外です")?.head.get();
             let day = shift(place.day, TimeUnit::Day, day_delta).ok_or("範囲外です")?;
             Ok(Place { day, resource: moved })
         })
@@ -1990,7 +1992,7 @@ fn decode_form(
     let resource = option_position(resources, &resource).ok_or("資源が不正です")?;
     let status = option_position(statuses, &status).ok_or("状態が不正です")?;
     let category = option_position(categories, &category).ok_or("カテゴリが不正です")?;
-    let place = Place { day, resource: resources[resource].head.identifier };
+    let place = Place { day, resource: resources[resource].head.get() };
     let category = categories[category].code.clone();
     let status = statuses[status].code.clone();
     Ok(Record::new(0, Appointment::new(&[place], start, end, &title, &category, &status, &note)))
@@ -2498,7 +2500,7 @@ mod tests {
         Record::new(
             id,
             Appointment::new(
-                &[Place { day, resource }],
+                &[Place { day, resource: identifier(resource) }],
                 at(start),
                 at(end),
                 &format!("t{id}"),
@@ -2518,9 +2520,13 @@ mod tests {
         handler.appointments()
     }
 
+    fn identifier(value: u128) -> Identifier {
+        Identifier::from(value.to_le_bytes())
+    }
+
     fn resource(id: u32, label: &str) -> Record<Tag> {
         let mut record = Record::new(id, Tag::new(Parent::Resource, "", label));
-        record.head.identifier = u128::from(id);
+        record.head.set(identifier(u128::from(id)));
         record
     }
 
@@ -2843,7 +2849,7 @@ mod tests {
         let commands = end(&mut handler);
         let moved = &appointments(&handler)[0];
         assert_eq!(moved.places[0].day, after(base, 2));
-        assert_eq!(moved.places[0].resource, 103);
+        assert_eq!(moved.places[0].resource, identifier(103));
         assert_eq!((moved.start, moved.end), (at(540 + 150), at(540 + 210)));
         assert_eq!(shown_count(&commands), 2);
         assert!(matches!(
@@ -2898,7 +2904,7 @@ mod tests {
             let unchanged = &appointments(&handler)[0];
             assert_eq!(
                 (unchanged.places[0].day, unchanged.places[0].resource, unchanged.start),
-                (base, 101, at(600))
+                (base, identifier(101), at(600))
             );
             assert_eq!(translate_of(&commands, 1), Some((0.0, 112.0)));
             grab(&mut handler, 1);
@@ -2942,7 +2948,7 @@ mod tests {
         drag_to(&mut handler, ox + column_in_px * 3.0 + 5.0, oy + 4.0 * ROW_PX + GRAB_Y);
         end(&mut handler);
         let moved = &appointments(&handler)[0];
-        assert_eq!((moved.places[0].day, moved.places[0].resource), (base, 104));
+        assert_eq!((moved.places[0].day, moved.places[0].resource), (base, identifier(104)));
     }
 
     #[test]
@@ -2975,7 +2981,7 @@ mod tests {
                 );
                 assert_eq!(
                     moved.places[0].resource,
-                    101 + u128::from(cell.resource),
+                    identifier(101 + u128::from(cell.resource)),
                     "view {days} unit {unit}"
                 );
                 assert_eq!(moved.start, at(600));
@@ -3002,7 +3008,7 @@ mod tests {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         let mut spanning = entry(1, base, 102, 600, 660);
         let mut cells = spanning.places.clone();
-        cells.push(Place { day: base, resource: 103 });
+        cells.push(Place { day: base, resource: identifier(103) });
         spanning.places = cells;
         load(&mut handler, vec![spanning]);
         choose(&mut handler, view);
@@ -3031,7 +3037,7 @@ mod tests {
             .places
             .clone()
             .iter()
-            .map(|place| (place.day, place.resource))
+            .map(|place| (place.day, u128::from_le_bytes(place.resource.into())))
             .collect()
     }
 
@@ -3077,7 +3083,7 @@ mod tests {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         let mut crossing = entry(1, base, 104, 600, 660);
         let mut cells = crossing.places.clone();
-        cells.push(Place { day: after(base, 1), resource: 101 });
+        cells.push(Place { day: after(base, 1), resource: identifier(101) });
         crossing.places = cells;
         load(&mut handler, vec![crossing]);
         choose(&mut handler, Axis::Day(Day::Day));
@@ -3330,7 +3336,7 @@ mod tests {
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
             let mut crossing = entry(1, base, 104, 600, 660);
             let mut cells = crossing.places.clone();
-            cells.push(Place { day: after(base, 1), resource: 101 });
+            cells.push(Place { day: after(base, 1), resource: identifier(101) });
             crossing.places = cells;
             load(&mut handler, vec![crossing]);
             choose(&mut handler, Axis::Day(Day::Day));
@@ -3731,8 +3737,8 @@ mod tests {
             panic!("no new form");
         };
         assert_eq!(cells.len(), 4);
-        assert_eq!(cells[0], Place { day: base, resource: 103 });
-        assert_eq!(cells[3], Place { day: after(base, 1), resource: 102 });
+        assert_eq!(cells[0], Place { day: base, resource: identifier(103) });
+        assert_eq!(cells[3], Place { day: after(base, 1), resource: identifier(102) });
         let query = form_query(
             "Span",
             &display(base, Language::Ja, YEAR_DAY, Format::Iso),
@@ -3855,9 +3861,9 @@ mod tests {
                 handler.tags(Parent::Status)[0].code.clone()
             )
         );
-        assert_ne!(added.head.identifier, 0);
+        assert_ne!(added.head.get::<Identifier>(), Identifier::ZERO);
         assert_eq!(
-            added.head.created,
+            added.head.get::<object::Created>().0,
             from_unix_timestamp_in_ms(handler.now_in_ms as i64, Zone::ZERO),
             "a new record is created now"
         );
@@ -3868,7 +3874,7 @@ mod tests {
         let key = added.id;
         let saved = object::get::<Appointment>(handler.store.as_ref().unwrap(), key).unwrap();
         assert_eq!(
-            saved.head.modified,
+            saved.head.get::<object::Modified>().0,
             from_unix_timestamp_in_ms(handler.now_in_ms as i64, Zone::ZERO)
         );
     }
@@ -4285,8 +4291,10 @@ mod tests {
     }
 
     fn multi(id: u32, places: &[(Stamp, u128)]) -> Record<Appointment> {
-        let places: Vec<Place> =
-            places.iter().map(|(day, resource)| Place { day: *day, resource: *resource }).collect();
+        let places: Vec<Place> = places
+            .iter()
+            .map(|(day, resource)| Place { day: *day, resource: identifier(*resource) })
+            .collect();
         Record::new(
             id,
             Appointment::new(&places, at(600), at(660), "m", CATEGORY_CODE, STATUS_CODE, ""),
@@ -4396,8 +4404,8 @@ mod tests {
         assert_eq!(
             moved.places.clone(),
             [
-                Place { day: after(base, 9), resource: 101 },
-                Place { day: after(base, 10), resource: 102 },
+                Place { day: after(base, 9), resource: identifier(101) },
+                Place { day: after(base, 10), resource: identifier(102) },
             ]
         );
         assert_eq!((moved.start, moved.end), (at(600), at(660)));
@@ -4800,7 +4808,7 @@ mod tests {
         let commands = submit(&mut handler, &query);
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         let cells = appointment_of(&handler, 1).body.places;
-        assert_eq!(cells, [Place { day: today(), resource: 103 }]);
+        assert_eq!(cells, [Place { day: today(), resource: identifier(103) }]);
     }
 
     #[test]
