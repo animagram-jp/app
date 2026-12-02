@@ -273,7 +273,7 @@ impl<S: FileStore> Collection<S> {
             if let Some(previous) = current {
                 self.by_version.remove(&previous.version);
             }
-            self.store.set(id, record.to_bytes());
+            self.store.encode(id, &record);
             self.by_identifier.insert(entry.identifier, id);
             self.by_version.insert(record.version, id);
             outcomes.push(Outcome::Accepted(record.version));

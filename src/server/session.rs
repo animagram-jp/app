@@ -211,7 +211,7 @@ impl<S: FileStore> Session<S> {
             seen: now,
         };
         let id = self.store.issue_id();
-        self.store.set(id, session.to_bytes());
+        self.store.encode(id, &session);
         self.by_digest.insert(session.digest, id);
         Ok((token, session))
     }
@@ -236,7 +236,7 @@ impl<S: FileStore> Session<S> {
         }
         if now > session.seen {
             session.seen = now;
-            self.store.set(id, session.to_bytes());
+            self.store.encode(id, &session);
         }
         Some(session)
     }

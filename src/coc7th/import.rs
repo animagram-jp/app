@@ -8,7 +8,7 @@ use core::{
     fmt::{self, Display, Formatter},
     iter::Iterator,
     option::Option::{self, None, Some},
-    primitive::{i16, i64, str, u8, u16, u32, u64},
+    primitive::{i16, i64, str, u8, u16, u64},
     result::Result::{self, Err, Ok},
 };
 
@@ -49,8 +49,7 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     if !root.is_object() {
         return Err(ImportError::Root);
     }
-    let id = root.get("ID").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let mut record = Record::new(id, Investigator::ZERO);
+    let mut record = Record::new(Investigator::ZERO);
     record.head.stamp(now_in_ms);
     let investigator = &mut record.body;
     let mut skipped = Vec::new();
@@ -319,7 +318,6 @@ mod tests {
     #[test]
     fn the_profile_is_read_into_the_sheet() {
         let sheet = imported().investigator;
-        assert_eq!(sheet.id, 5);
         assert_eq!((sheet.name.as_str(), sheet.pronunciation.as_str()), ("鏖", "じん"));
         assert_eq!(Occupation::display(&sheet.occupation, None, None, EN), "Soldier");
         assert_eq!(sheet.birthplace, "日本");

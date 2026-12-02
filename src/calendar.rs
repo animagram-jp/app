@@ -22,6 +22,7 @@ use crate::{
     bit::Zero,
     file_store::FileStore,
     object::{self, Body, Identifier, ObjectError, Record},
+    parse,
     time::{Day, Format, Length, Month, Stamp, Unit, YEARS, Year, add, days_in_month, display},
 };
 
@@ -199,8 +200,8 @@ pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
 pub fn check(store: &impl FileStore) -> Result<(), CalendarError> {
     for (id, bytes) in store.range(0, u32::MAX) {
         let decoded = match bytes.first().map(|&kind| Kind::from(kind)) {
-            Some(Kind::Tag) => Record::<Tag>::decode(id, bytes).is_some(),
-            Some(Kind::Appointment) => Record::<Appointment>::decode(id, bytes).is_some(),
+            Some(Kind::Tag) => parse::<Record<Tag>>(bytes).is_some(),
+            Some(Kind::Appointment) => parse::<Record<Appointment>>(bytes).is_some(),
             Some(Kind::Other) => return Err(CalendarError::Kind(bytes[0])),
             None => false,
         };
@@ -225,7 +226,7 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
             return Err(format_error("uid", &display_identifier(identifier)));
         }
         let id = store.issue_id();
-        let mut record = Record::new(id, Tag::new(Parent::Resource, "", name));
+        let mut record = Record::new(Tag::new(Parent::Resource, "", name));
         record.head.set(identifier);
         staged.push((id, record.to_bytes()));
     }
@@ -237,7 +238,7 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
                 return Err(format_error(name, code));
             }
             let id = store.issue_id();
-            staged.push((id, Record::new(id, Tag::new(parent, code, label)).to_bytes()));
+            staged.push((id, Record::new(Tag::new(parent, code, label)).to_bytes()));
         }
     }
 
@@ -276,7 +277,7 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
             text(item, "note")?,
         );
         let id = store.issue_id();
-        let mut record = Record::new(id, appointment);
+        let mut record = Record::new(appointment);
         record.head.set(identifier);
         staged.push((id, record.to_bytes()));
     }
@@ -429,7 +430,7 @@ mod tests {
     use super::*;
     use crate::{
         file_store::{MemoryHandles, MemoryStore},
-        object::{exists, get, list, set},
+        object::{exists, keys, list},
         time::pack,
     };
 
@@ -441,8 +442,8 @@ mod tests {
         Identifier::from(value.to_le_bytes())
     }
 
-    fn resource(id: u32, value: u128, label: &str) -> Record<Tag> {
-        let mut record = Record::new(id, Tag::new(Parent::Resource, "", label));
+    fn resource(value: u128, label: &str) -> Record<Tag> {
+        let mut record = Record::new(Tag::new(Parent::Resource, "", label));
         record.head.set(identifier(value));
         record
     }
@@ -471,37 +472,32 @@ mod tests {
     #[test]
     fn a_record_survives_the_byte_round_trip() {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        let mut tag = Record::new(store.issue_id(), Tag::new(Parent::Status, "done", "完了"));
+        let (tag_key, appointment_key) = (store.issue_id(), store.issue_id());
+        let mut tag = Record::new(Tag::new(Parent::Status, "done", "完了"));
         tag.head.stamp(946684800000);
-        let mut appointment = Record::new(
-            store.issue_id(),
-            Appointment::new(
-                &[
-                    Place {
-                        day:      pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
-                        resource: identifier(1),
-                    },
-                    Place {
-                        day:      pack(0, 0, 0, 0, 3, 10, 2026, 0, 0),
-                        resource: identifier(u128::MAX),
-                    },
-                ],
-                at(9, 30),
-                at(24, 0),
-                "t",
-                "c",
-                "s",
-                "note\n",
-            ),
-        );
+        let mut appointment = Record::new(Appointment::new(
+            &[
+                Place { day: pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), resource: identifier(1) },
+                Place {
+                    day:      pack(0, 0, 0, 0, 3, 10, 2026, 0, 0),
+                    resource: identifier(u128::MAX),
+                },
+            ],
+            at(9, 30),
+            at(24, 0),
+            "t",
+            "c",
+            "s",
+            "note\n",
+        ));
         appointment.head.stamp(946684800000);
         appointment.head.touch(946684860000);
-        set(&mut store, &tag);
-        set(&mut store, &appointment);
-        assert_eq!(get::<Tag>(&store, tag.id), Some(tag.clone()));
-        assert_eq!(get::<Appointment>(&store, appointment.id), Some(appointment.clone()));
-        assert_eq!(get::<Appointment>(&store, tag.id), None);
-        assert_eq!(get::<Tag>(&store, appointment.id), None);
+        store.encode(tag_key, &tag);
+        store.encode(appointment_key, &appointment);
+        assert_eq!(store.decode(tag_key), Some(tag.clone()));
+        assert_eq!(store.decode(appointment_key), Some(appointment.clone()));
+        assert_eq!(store.decode::<Record<Appointment>>(tag_key), None);
+        assert_eq!(store.decode::<Record<Tag>>(appointment_key), None);
         assert_eq!(list::<Tag>(&store).unwrap(), [tag]);
         assert_eq!(list::<Appointment>(&store).unwrap(), [appointment]);
     }
@@ -513,7 +509,7 @@ mod tests {
         let unknown = store.issue_id();
         store.set(unknown, vec![9]);
         assert!(matches!(check(&store), Err(CalendarError::Kind(9))));
-        assert!(get::<Tag>(&store, unknown).is_none());
+        assert!(store.decode::<Record<Tag>>(unknown).is_none());
         for (bytes, kind) in [(Vec::from(*b"{"), Some(b'{')), (Vec::new(), None)] {
             let mut store = imported();
             store.set(1, bytes);
@@ -539,16 +535,16 @@ mod tests {
         assert_eq!(tags(&store, Parent::Status).len(), 4);
         assert_eq!(tags(&store, Parent::Category).len(), 4);
         assert_eq!(list::<Tag>(&store).unwrap().len(), 12);
-        let appointments = list::<Appointment>(&store).unwrap();
-        assert_eq!(appointments.len(), 1116);
-        let ids: Vec<u32> = appointments.iter().map(|a| a.id).collect();
+        assert_eq!(list::<Appointment>(&store).unwrap().len(), 1116);
+        let ids: Vec<u32> = keys::<Appointment>(&store).collect();
+        assert_eq!(ids.len(), 1116);
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
         let resources = tags(&store, Parent::Resource);
         assert_eq!(
             resources.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
             ["Studio 1", "Studio 2", "Studio 3", "Studio 4"]
         );
-        assert_eq!(resources[0].id, 1);
+        assert_eq!(keys::<Tag>(&store).next(), Some(1));
         assert!(
             tags(&store, Parent::Status)
                 .iter()
@@ -567,11 +563,12 @@ mod tests {
     fn export_reflects_edits() {
         let mut store = imported();
         let resources = tags(&store, Parent::Resource);
-        let mut first = list::<Appointment>(&store).unwrap().remove(0);
+        let key = keys::<Appointment>(&store).next().unwrap();
+        let mut first: Record<Appointment> = store.decode(key).unwrap();
         first.places[0].resource = resources[3].head.get();
         first.start = at(11, 0);
         first.end = at(12, 15);
-        set(&mut store, &first);
+        store.encode(key, &first);
         let document = value(&export(&store).unwrap());
         let edited = &document["appointments"][0];
         assert_eq!(edited["start"], "11:00");
@@ -639,8 +636,8 @@ mod tests {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         let id = store.issue_id();
         let appointment = Appointment::new(&[valid, broken], at(9, 0), at(10, 0), "", "", "", "");
-        set(&mut store, &Record::new(id, appointment));
-        assert!(get::<Appointment>(&store, id).is_none());
+        store.encode(id, &Record::new(appointment));
+        assert!(store.decode::<Record<Appointment>>(id).is_none());
         assert!(
             matches!(check(&store), Err(CalendarError::Object(ObjectError::Decode(k))) if k == id)
         );
@@ -651,21 +648,18 @@ mod tests {
         let disk = MemoryHandles::new();
         let mut store = MemoryStore::new(disk.clone()).unwrap();
         let (booked, gone) = (store.issue_id(), store.issue_id());
-        let mut booking = Record::new(
-            booked,
-            Appointment::new(
-                &[Place { day: pack(1, 0, 0, 0, 0, 0, 0, 0, 0), resource: identifier(42) }],
-                at(10, 0),
-                at(11, 0),
-                "t",
-                "c",
-                "s",
-                "",
-            ),
-        );
+        let mut booking = Record::new(Appointment::new(
+            &[Place { day: pack(1, 0, 0, 0, 0, 0, 0, 0, 0), resource: identifier(42) }],
+            at(10, 0),
+            at(11, 0),
+            "t",
+            "c",
+            "s",
+            "",
+        ));
         booking.head.stamp(0);
-        set(&mut store, &booking);
-        set(&mut store, &resource(gone, 42, "gone"));
+        store.encode(booked, &booking);
+        store.encode(gone, &resource(42, "gone"));
         store.save().unwrap();
 
         store.delete(gone);
@@ -673,12 +667,12 @@ mod tests {
         let mut reopened = MemoryStore::new(disk).unwrap();
         let id = reopened.issue_id();
         assert_eq!(id, gone, "the id of the deleted record is issued again");
-        set(&mut reopened, &resource(id, 43, "new"));
+        reopened.encode(id, &resource(43, "new"));
 
         let resources = tags(&reopened, Parent::Resource);
         let place = list::<Appointment>(&reopened).unwrap()[0].places[0];
         assert_eq!(resources.len(), 1);
         assert!(resources.iter().all(|r| r.head.get::<Identifier>() != place.resource));
-        assert_eq!(get::<Appointment>(&reopened, booked), Some(booking));
+        assert_eq!(reopened.decode(booked), Some(booking));
     }
 }

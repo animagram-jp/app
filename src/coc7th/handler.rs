@@ -117,8 +117,8 @@ impl<S: FileStore> Handler<S> {
         };
         self.investigator = imported.investigator;
         if let Some(store) = self.investigators.as_mut() {
-            self.investigator.id = store.issue_id();
-            object::set(store, &self.investigator);
+            let key = store.issue_id();
+            store.encode(key, &self.investigator);
         }
         let mut commands = sheet_commands(&self.investigator, self.language);
         commands.push(self.preservation.mark(Persistence::Unsaved));
@@ -214,7 +214,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             keyring: Keyring::LOCKED,
             language: Language::Ja,
             toast: Toast::ZERO,
-            investigator: Record::new(0, Investigator::ZERO),
+            investigator: Record::new(Investigator::ZERO),
             now_in_ms,
             investigators: None,
             preservation: Preservation::new(Persistence::Stored),
@@ -458,8 +458,6 @@ fn label_commands(language: Language) -> Vec<Command> {
 fn sheet_commands(investigator: &Record<Investigator>, language: Language) -> Vec<Command> {
     let mut commands = Vec::new();
     commands.push(text(Page::Investigator.to_dom(), investigator.name.clone()));
-    let [_, identity_dom] = Management::Identity.dom();
-    commands.push(text(identity_dom, format!("{}", investigator.id)));
 
     let name_dom = Profile::Name.dom();
     commands.push(value(name_dom[1].clone(), investigator.name.clone()));
@@ -857,7 +855,7 @@ mod handler_tests {
         let store = handler.investigators.as_ref().unwrap();
         assert_eq!(store.pending().len(), 0);
         assert_eq!(
-            Record::<Investigator>::decode(1, store.get(1).unwrap()).map(|s| s.name.clone()),
+            store.decode::<Record<Investigator>>(1).map(|s| s.name.clone()),
             Some(String::from("鏖"))
         );
     }
@@ -867,7 +865,7 @@ mod handler_tests {
         let mut handler = ready();
         handler.process_response(&response(STATUS_OK));
         change(&mut handler, Page::Preservation);
-        handler.investigator = Record::new(0, Investigator::ZERO);
+        handler.investigator = Record::new(Investigator::ZERO);
         let (_, commands) = handler.initial_draw();
         assert_eq!(options(&commands)[0], (1, String::from("鏖")));
         let commands = click(&mut handler, Page::InvestigatorOption(1).to_dom());

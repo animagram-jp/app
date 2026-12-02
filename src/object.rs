@@ -91,23 +91,22 @@ pub trait Body: Output + for<'a> Input<'a> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record<B: Body> {
-    pub id:   u32,
     pub head: Head,
     pub body: B,
 }
 
 impl<B: Body> Record<B> {
-    pub fn new(id: u32, body: B) -> Self {
-        Self { id, head: Head::ZERO, body }
+    pub fn new(body: B) -> Self {
+        Self { head: Head::ZERO, body }
     }
+}
 
-    pub fn decode(id: u32, bytes: &[u8]) -> Option<Self> {
-        let (&kind, mut input) = bytes.split_first()?;
-        if B::Kind::from(kind) != B::KIND {
+impl<B: Body> Input<'_> for Record<B> {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        if B::Kind::from(u8::decode(input)?) != B::KIND {
             return None;
         }
-        let record = Self { id, head: Head::decode(&mut input)?, body: B::decode(&mut input)? };
-        input.is_empty().then_some(record)
+        Some(Self { head: Head::decode(input)?, body: B::decode(input)? })
     }
 }
 
@@ -150,21 +149,16 @@ pub fn new_identifier(now_in_ms: u64) -> Identifier {
 
 // --- store ---
 
-pub fn get<B: Body>(store: &impl FileStore, id: u32) -> Option<Record<B>> {
-    Record::decode(id, store.get(id)?)
-}
-
-pub fn set<B: Body>(store: &mut impl FileStore, record: &Record<B>) {
-    store.set(record.id, record.to_bytes());
-}
-
-pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
+pub fn keys<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
     let kind: u8 = B::KIND.into();
     store
         .range(0, u32::MAX)
-        .filter(|(_, bytes)| bytes.first() == Some(&kind))
-        .map(|(id, bytes)| Record::decode(id, bytes).ok_or(ObjectError::Decode(id)))
-        .collect()
+        .filter(move |(_, bytes)| bytes.first() == Some(&kind))
+        .map(|(id, _)| id)
+}
+
+pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
+    keys::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
 }
 
 pub fn exists(store: &impl FileStore) -> bool {

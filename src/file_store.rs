@@ -55,7 +55,7 @@ use web_sys::{
     FileSystemReadWriteOptions, FileSystemSyncAccessHandle, WorkerGlobalScope,
 };
 
-use crate::{Input, WireError};
+use crate::{Input, Output, WireError};
 
 // === wire format & replay ===
 
@@ -502,6 +502,10 @@ pub trait FileStore: Sized {
         index.memory.insert(id, bytes);
         index.unsaved.insert(id);
         index.deleted.remove(&id);
+    }
+
+    fn encode<T: Output>(&mut self, id: u32, value: &T) {
+        self.set(id, value.to_bytes())
     }
 
     /// Remove `id` from memory and mark the deletion pending — the reserved
