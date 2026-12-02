@@ -16,7 +16,7 @@ use arbitrary_int::u2;
 
 use crate::{
     Input, Output,
-    bit::{self, Bits, Field, Unit, Zero},
+    bit::{self, Bits, Zero},
     event::store::Persistence,
     file_store::FileStore,
     host::{
@@ -35,6 +35,8 @@ pub const IDENTIFIER_LENGTH: usize = 16;
 
 bit::field! {
     pub Identifier([u8; IDENTIFIER_LENGTH]),
+    pub Created(Stamp),
+    pub Modified(Stamp),
 }
 
 impl Input<'_> for Identifier {
@@ -46,40 +48,6 @@ impl Input<'_> for Identifier {
 impl Output for Identifier {
     fn encode(&self, output: &mut Vec<u8>) {
         self.0.encode(output);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Created(pub Stamp);
-
-impl Field for Created {
-    const BITS: u32 = <Stamp as Field>::BITS;
-    const UNIT: Unit = <Stamp as Field>::UNIT;
-    const MASK: &'static [u8] = <Stamp as Field>::MASK;
-
-    fn read(bytes: &[u8], position: u32) -> Self {
-        Self(Stamp::read(bytes, position))
-    }
-
-    fn write(self, bytes: &mut [u8], position: u32) {
-        self.0.write(bytes, position)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Modified(pub Stamp);
-
-impl Field for Modified {
-    const BITS: u32 = <Stamp as Field>::BITS;
-    const UNIT: Unit = <Stamp as Field>::UNIT;
-    const MASK: &'static [u8] = <Stamp as Field>::MASK;
-
-    fn read(bytes: &[u8], position: u32) -> Self {
-        Self(Stamp::read(bytes, position))
-    }
-
-    fn write(self, bytes: &mut [u8], position: u32) {
-        self.0.write(bytes, position)
     }
 }
 

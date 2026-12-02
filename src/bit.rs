@@ -6,7 +6,10 @@ use core::{
     primitive::{i8, i16, i32, u8, u16, u32, u64, usize},
 };
 
-use arbitrary_int::traits::Integer;
+use arbitrary_int::{
+    Int, UInt,
+    traits::{BuiltinInteger, Integer, SignedInteger, UnsignedInteger},
+};
 
 #[derive(Clone, Copy)]
 pub enum Unit {
@@ -80,6 +83,34 @@ macro_rules! primitive {
     )+};
 }
 primitive!(@zero u8, u16, u32, i8, i16, i32);
+
+impl<T: UnsignedInteger + BuiltinInteger, const N: usize> Bits for UInt<T, N>
+where
+    Self: Integer,
+{
+    type Value = Self;
+}
+
+impl<T: SignedInteger + BuiltinInteger, const N: usize> Bits for Int<T, N>
+where
+    Self: Integer,
+{
+    type Value = Self;
+}
+
+impl<T: UnsignedInteger + BuiltinInteger, const N: usize> Zero for UInt<T, N>
+where
+    Self: Integer,
+{
+    const ZERO: Self = <Self as Integer>::ZERO;
+}
+
+impl<T: SignedInteger + BuiltinInteger, const N: usize> Zero for Int<T, N>
+where
+    Self: Integer,
+{
+    const ZERO: Self = <Self as Integer>::ZERO;
+}
 primitive!(@field u8, u16, u32, i8, i16, i32);
 
 pub const fn bits<V: Integer>() -> u32 {
@@ -217,12 +248,22 @@ macro_rules! field {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
         $vis struct $name(pub $value);
 
-        impl $crate::bit::Bits for $name {
-            type Value = $value;
+        impl $crate::bit::Field for $name {
+            const BITS: u32 = <$value as $crate::bit::Field>::BITS;
+            const UNIT: $crate::bit::Unit = <$value as $crate::bit::Field>::UNIT;
+            const MASK: &'static [u8] = <$value as $crate::bit::Field>::MASK;
+
+            fn read(bytes: &[u8], position: u32) -> Self {
+                Self(<$value as $crate::bit::Field>::read(bytes, position))
+            }
+
+            fn write(self, bytes: &mut [u8], position: u32) {
+                <$value as $crate::bit::Field>::write(self.0, bytes, position)
+            }
         }
 
         impl $crate::bit::Zero for $name {
-            const ZERO: Self = Self(<$value as ::arbitrary_int::traits::Integer>::ZERO);
+            const ZERO: Self = Self(<$value as $crate::bit::Zero>::ZERO);
         }
 
         impl From<$value> for $name {
