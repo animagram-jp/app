@@ -16,13 +16,14 @@ use core::{
 use arbitrary_int::u2;
 
 use crate::{
-    Input, Output,
+    Input, Language, Output,
     bit::{self, Bits, Zero},
     event::store::Persistence,
     file_store::FileStore,
     host::{
         Attribute, Command, FnName,
         dom::{Id, Segment, Tag},
+        parse_url_search_params,
     },
     time::{Stamp, Zone, from_unix_timestamp_in_ms},
 };
@@ -431,6 +432,89 @@ impl<const N: u32> Submit<N> {
     }
 }
 
+// --- form ---
+
+crate::enumerate! {
+    pub Field(u8) {
+        Other,
+        Email,
+        Password,
+        Create,
+    }
+}
+
+impl Field {
+    pub fn list() -> &'static [Self] {
+        &Self::LIST[1..]
+    }
+
+    /// ```
+    /// # use app::object::Field;
+    /// assert_eq!(Field::Email.number(), 1);
+    /// assert_eq!(Field::Password.number(), 2);
+    /// assert_eq!(Field::Create.number(), 3);
+    /// ```
+    pub fn number(self) -> u32 {
+        u32::from(u8::from(self))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Other => "",
+            Self::Email => "email",
+            Self::Password => "password",
+            Self::Create => "create",
+        }
+    }
+
+    /// ```
+    /// # use app::{Language, object::Field};
+    /// assert_eq!(Field::Email.display(Language::Ja), "メールアドレス");
+    /// assert_eq!(Field::Password.display(Language::Ja), "パスワード");
+    /// assert_eq!(Field::Create.display(Language::Ja), "作成");
+    /// ```
+    pub fn display(self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Other, _) => "",
+            (Self::Email, Language::En(_)) => "Email",
+            (Self::Email, Language::Ja) => "メールアドレス",
+            (Self::Password, Language::En(_)) => "Password",
+            (Self::Password, Language::Ja) => "パスワード",
+            (Self::Create, Language::En(_)) => "Create",
+            (Self::Create, Language::Ja) => "作成",
+        }
+    }
+}
+
+/// ```
+/// # use app::object::Form;
+/// assert_eq!(
+///     Form::from("email=a%40example.jp&password=secret&create=on"),
+///     Form { email: "a@example.jp".into(), password: "secret".into(), create: true }
+/// );
+/// assert_eq!(Form::from(""), Form { email: "".into(), password: "".into(), create: false });
+/// ```
+#[derive(Debug, PartialEq)]
+pub struct Form {
+    pub email:    String,
+    pub password: String,
+    pub create:   bool,
+}
+
+impl From<&str> for Form {
+    fn from(value: &str) -> Self {
+        let pairs = parse_url_search_params(value);
+        let first = |field: Field| {
+            pairs.iter().find(|(key, _)| key == field.name()).map(|(_, value)| value.clone())
+        };
+        Self {
+            email:    first(Field::Email).unwrap_or_default(),
+            password: first(Field::Password).unwrap_or_default(),
+            create:   first(Field::Create).is_some(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod toast_tests {
     use alloc::format;
@@ -553,5 +637,38 @@ mod dialog_tests {
         assert_eq!(Submit::<0>::from_dom(&Submit::<1>::to_dom()), None);
         assert_eq!(Dialog::from_dom(&Submit::<1>::to_dom()), None);
         assert_eq!(Password::<2>::from_dom(&Dialog::to_dom()), None);
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use alloc::format;
+
+    use super::*;
+    use crate::Rng;
+
+    #[test]
+    fn a_form_takes_the_first_value_of_each_field_and_ignores_other_names() {
+        let names = ["email", "password", "create", "1", "2", "8", "x"];
+        for seed in 0..500 {
+            let mut rng = Rng::new(seed);
+            let pairs: Vec<(&str, String)> = (0..rng.below(7))
+                .map(|_| (names[rng.below(names.len())], format!("v{}", rng.below(100))))
+                .collect();
+            let value = pairs
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<String>>()
+                .join("&");
+            let first = |name: &str| {
+                pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.clone())
+            };
+            let expected = Form {
+                email:    first("email").unwrap_or_default(),
+                password: first("password").unwrap_or_default(),
+                create:   first("create").is_some(),
+            };
+            assert_eq!(Form::from(value.as_str()), expected, "{value}");
+        }
     }
 }

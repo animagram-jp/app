@@ -11,9 +11,8 @@ use core::{
 use crate::{
     ColorScheme, Language,
     coc7th::investigator::{Possession, Profile, Section, join, sheet},
-    credential::Field,
     host::dom::{Id, Tag},
-    object::{Dialog, Password, Preservation, Submit, Toast, ToastPart},
+    object::{Dialog, Field, Password, Preservation, Submit, Toast, ToastPart},
 };
 
 pub const INVESTIGATOR_OPTIONS: u32 = 4;
@@ -95,7 +94,6 @@ pub enum Label {
     ArmorPoints,
     Notes,
     Login,
-    Create,
 }
 
 impl Label {
@@ -147,8 +145,6 @@ impl Label {
             (Self::Notes, Language::Ja) => "備考",
             (Self::Login, Language::En(_)) => "Login",
             (Self::Login, Language::Ja) => "ログイン",
-            (Self::Create, Language::En(_)) => "Create",
-            (Self::Create, Language::Ja) => "作成",
         }
     }
 
@@ -285,11 +281,6 @@ impl Label {
             Self::Login => {
                 vec![Id::new(&[(Tag::Header, None), (Tag::Label, None), (Tag::Span, None)])]
             }
-            Self::Create => vec![Id::new(&[
-                (Tag::Dialog, None),
-                (Tag::Label, Some(DialogLabel::Create as u32)),
-                (Tag::Span, None),
-            ])],
         }
     }
 
@@ -318,7 +309,6 @@ impl Label {
             Self::ArmorPoints,
             Self::Notes,
             Self::Login,
-            Self::Create,
         ]
     }
 }
@@ -405,8 +395,6 @@ pub enum Page {
     DialogNumber,
     DialogNumberInput,
     DialogSubmit,
-    Create,
-    CreateInput,
     Form,
     Toast(ToastPart),
 }
@@ -478,10 +466,6 @@ impl Page {
                 dialog(&[(Tag::Label, Some(DialogLabel::Number as u32)), (Tag::Input, None)])
             }
             Self::DialogSubmit => Submit::<0>::to_dom(),
-            Self::Create => dialog(&[(Tag::Label, Some(DialogLabel::Create as u32))]),
-            Self::CreateInput => {
-                dialog(&[(Tag::Label, Some(DialogLabel::Create as u32)), (Tag::Input, None)])
-            }
             Self::Form => Id::new(&[(Tag::Form, None)]),
             Self::Toast(part) => Toast::to_dom(part),
         }
@@ -545,8 +529,6 @@ impl Page {
             [(Tag::Dialog, None), (Tag::Button, None)] => Self::DialogSubmit,
             [(Tag::Dialog, None), (Tag::Label, Some(n)), rest @ ..] => {
                 match (DialogLabel::from(u8::try_from(*n).unwrap()), rest) {
-                    (DialogLabel::Create, []) => Self::Create,
-                    (DialogLabel::Create, [(Tag::Input, None)]) => Self::CreateInput,
                     (DialogLabel::Number, []) => Self::DialogNumber,
                     (DialogLabel::Number, [(Tag::Input, None)]) => Self::DialogNumberInput,
                     (label, rest) => {
@@ -594,8 +576,6 @@ impl Page {
             Self::DialogNumber,
             Self::DialogNumberInput,
             Self::DialogSubmit,
-            Self::Create,
-            Self::CreateInput,
             Self::Form,
         ]);
         pages.extend(Field::list().iter().flat_map(|&field| {
@@ -617,6 +597,7 @@ fn to_label(field: Field) -> DialogLabel {
     match field {
         Field::Email => DialogLabel::Email,
         Field::Password => DialogLabel::Password,
+        Field::Create => DialogLabel::Create,
         Field::Other => DialogLabel::Other,
     }
 }
@@ -625,6 +606,7 @@ fn to_field(label: DialogLabel) -> Option<Field> {
     match label {
         DialogLabel::Email => Some(Field::Email),
         DialogLabel::Password => Some(Field::Password),
+        DialogLabel::Create => Some(Field::Create),
         _ => None,
     }
 }
@@ -672,7 +654,7 @@ mod tests {
             (Page::ChatLog, "aria-label=\"Chat Log\""),
             (Page::CredentialInput(Field::Email), "name=\"email\""),
             (Page::CredentialInput(Field::Password), "name=\"password\""),
-            (Page::CreateInput, "name=\"create\""),
+            (Page::CredentialInput(Field::Create), "name=\"create\""),
             (Page::DialogNumberInput, "inputmode=\"numeric\""),
         ] {
             let tag = opening_tag(&html, &page.to_dom());

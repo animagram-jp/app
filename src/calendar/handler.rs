@@ -22,7 +22,6 @@ use crate::{
         parse_date, parse_time,
         target::{CardPart, Dialog, EditField, HeaderInput, StepButton, Submit, Target},
     },
-    credential::{self, Field},
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
         gesture::{Gesture, Pointer},
@@ -33,7 +32,7 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{self, List, Preservation, Record, Toast, ToastPart},
+    object::{self, Field, Form, List, Preservation, Record, Toast, ToastPart},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -548,8 +547,6 @@ impl<S: FileStore> Handler<S> {
                 true,
             ));
         }
-        commands.push(hidden(Target::Create.to_dom(), true));
-        commands.push(toggle(Target::CreateInput.to_dom(), Attribute::Disabled, true));
         commands.push(Command::ShowModal { id: Target::Modal.to_dom() });
         self.dialog = Dialog::Edit;
         self.editing = Some(editing);
@@ -796,8 +793,6 @@ impl<S: FileStore> Handler<S> {
                 false,
             ));
         }
-        commands.push(hidden(Target::Create.to_dom(), false));
-        commands.push(toggle(Target::CreateInput.to_dom(), Attribute::Disabled, false));
         commands.push(Command::ShowModal { id: Target::Modal.to_dom() });
         self.dialog = Dialog::Unlock;
         commands
@@ -812,7 +807,11 @@ impl<S: FileStore> Handler<S> {
                         id:    Target::CredentialInput(Field::Password).to_dom(),
                         value: String::new(),
                     },
-                    toggle(Target::CreateInput.to_dom(), Attribute::Checked, false),
+                    toggle(
+                        Target::CredentialInput(Field::Create).to_dom(),
+                        Attribute::Checked,
+                        false,
+                    ),
                 ];
                 if !self.keyring.is_unlocked() {
                     commands.push(toggle(Target::Unlock.to_dom(), Attribute::Checked, false));
@@ -1516,7 +1515,7 @@ impl<S: FileStore> Handler<S> {
             })
             .collect();
         commands.extend(
-            [Target::Step(StepButton::Today), Target::UnlockName, Target::CreateName]
+            [Target::Step(StepButton::Today), Target::UnlockName]
                 .into_iter()
                 .chain(Field::list().iter().copied().map(Target::CredentialName))
                 .filter_map(|target| {
@@ -1719,10 +1718,7 @@ impl<S: Mount> Handler<S> {
     }
 
     fn submit_unlock(&mut self, value: &str) -> Vec<Command> {
-        let form = match credential::read_form(value) {
-            Ok(form) => form,
-            Err(error) => return vec![Command::Error { error: Error::Credential(error) }],
-        };
+        let form = Form::from(value);
         if let Err(error) = self.unlock(&form) {
             return vec![Command::Error { error }];
         }
@@ -3995,8 +3991,6 @@ mod tests {
             for id in &edits {
                 dom.push((id.clone(), Attribute::Disabled, true));
             }
-            dom.push((Target::Create.to_dom(), Attribute::Hidden, true));
-            dom.push((Target::CreateInput.to_dom(), Attribute::Disabled, true));
             dom.push((Target::EditList.to_dom(), Attribute::Hidden, true));
             dom.push((Target::Delete.to_dom(), Attribute::Hidden, true));
             dom.push((Target::Delete.to_dom(), Attribute::Disabled, true));
@@ -4116,9 +4110,6 @@ mod tests {
                 for id in &edits {
                     assert_eq!(lookup(&dom, id, Attribute::Disabled), unlock, "{seed} {step}");
                 }
-                let create = [Target::Create.to_dom(), Target::CreateInput.to_dom()];
-                assert_eq!(lookup(&dom, &create[0], Attribute::Hidden), !unlock, "{seed} {step}");
-                assert_eq!(lookup(&dom, &create[1], Attribute::Disabled), !unlock, "{seed} {step}");
                 let list = Target::EditList.to_dom();
                 assert_eq!(lookup(&dom, &list, Attribute::Hidden), unlock, "{seed} {step}");
                 let delete = Target::Delete.to_dom();

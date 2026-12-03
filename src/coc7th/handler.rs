@@ -17,7 +17,6 @@ use crate::{
         },
         page::{self, HeaderInput, INVESTIGATOR_OPTIONS, Page},
     },
-    credential::{self, Field},
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
         gesture::Pointer,
@@ -25,7 +24,7 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
-    object::{self, Created, List, Modified, Preservation, Record, Toast, ToastPart},
+    object::{self, Created, Field, Form, List, Modified, Preservation, Record, Toast, ToastPart},
     time::{Format, Stamp, Unit, display},
 };
 
@@ -150,8 +149,6 @@ impl<S: FileStore> Handler<S> {
                 false,
             ));
         }
-        commands.push(toggle(Page::Create.to_dom(), Attribute::Hidden, false));
-        commands.push(toggle(Page::CreateInput.to_dom(), Attribute::Disabled, false));
         commands.push(Command::ShowModal { id: Page::Dialog.to_dom() });
         self.dialog = Dialog::Unlock;
         commands
@@ -162,7 +159,11 @@ impl<S: FileStore> Handler<S> {
             Dialog::Unlock => {
                 let mut commands = vec![
                     value(Page::CredentialInput(Field::Password).to_dom(), ""),
-                    toggle(Page::CreateInput.to_dom(), Attribute::Checked, false),
+                    toggle(
+                        Page::CredentialInput(Field::Create).to_dom(),
+                        Attribute::Checked,
+                        false,
+                    ),
                 ];
                 if !self.keyring.is_unlocked() {
                     commands.push(toggle(Page::Unlock.to_dom(), Attribute::Checked, false));
@@ -183,10 +184,7 @@ impl<S: Mount> Handler<S> {
         if !matches!(self.dialog, Dialog::Unlock) {
             return vec![];
         }
-        let form = match credential::read_form(value) {
-            Ok(form) => form,
-            Err(error) => return vec![Command::Error { error: Error::Credential(error) }],
-        };
+        let form = Form::from(value);
         if let Err(error) = self.unlock(&form) {
             return vec![Command::Error { error }];
         }
@@ -1037,8 +1035,6 @@ mod handler_tests {
                 dom.push((Page::Credential(field).to_dom(), Attribute::Hidden, true));
                 dom.push((Page::CredentialInput(field).to_dom(), Attribute::Disabled, true));
             }
-            dom.push((Page::Create.to_dom(), Attribute::Hidden, true));
-            dom.push((Page::CreateInput.to_dom(), Attribute::Disabled, true));
             dom.push((Page::DialogOptions.to_dom(), Attribute::Hidden, true));
             dom.push((Page::DialogNumber.to_dom(), Attribute::Hidden, true));
             dom.push((Page::DialogNumberInput.to_dom(), Attribute::Disabled, true));
@@ -1198,8 +1194,6 @@ mod handler_tests {
                     assert!(!lookup(&dom, label, Attribute::Hidden), "{seed} {step}");
                     assert!(!lookup(&dom, input, Attribute::Disabled), "{seed} {step}");
                 }
-                assert!(!lookup(&dom, Page::Create, Attribute::Hidden), "{seed} {step}");
-                assert!(!lookup(&dom, Page::CreateInput, Attribute::Disabled), "{seed} {step}");
                 assert!(lookup(&dom, Page::DialogOptions, Attribute::Hidden), "{seed} {step}");
                 assert!(lookup(&dom, Page::DialogNumber, Attribute::Hidden), "{seed} {step}");
                 assert!(

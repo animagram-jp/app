@@ -11,9 +11,8 @@ use core::{
 use super::grid::{AXES, Axis};
 use crate::{
     ColorScheme, Language,
-    credential::Field,
     host::dom::{Id, Tag},
-    object::{self, Preservation, Toast, ToastPart},
+    object::{self, Field, Preservation, Toast, ToastPart},
 };
 
 crate::enumerate! {
@@ -237,9 +236,6 @@ pub enum Target {
     Credential(Field),
     CredentialName(Field),
     CredentialInput(Field),
-    Create,
-    CreateName,
-    CreateInput,
     Form,
     EditList,
     EditHeading,
@@ -261,8 +257,6 @@ impl Target {
             (Self::Step(StepButton::Today), Language::Ja) => Some("本日"),
             (Self::UnlockName, Language::En(_)) => Some("Login"),
             (Self::UnlockName, Language::Ja) => Some("ログイン"),
-            (Self::CreateName, Language::En(_)) => Some("Create"),
-            (Self::CreateName, Language::Ja) => Some("作成"),
             (Self::CredentialName(field), _) => Some(field.display(language)),
             _ => None,
         }
@@ -361,14 +355,6 @@ impl Target {
             Self::CredentialInput(field) => join(
                 dialog(),
                 &[(Tag::Label, Some(to_label(field) as u32)), (Tag::Input, to_input_number(field))],
-            ),
-            Self::Create => join(dialog(), &[(Tag::Label, Some(DialogLabel::Create as u32))]),
-            Self::CreateName => {
-                join(dialog(), &[(Tag::Label, Some(DialogLabel::Create as u32)), (Tag::Span, None)])
-            }
-            Self::CreateInput => join(
-                dialog(),
-                &[(Tag::Label, Some(DialogLabel::Create as u32)), (Tag::Input, None)],
             ),
             Self::Form => Id::new(&[(Tag::Form, None)]),
             Self::EditList => join(dialog(), &[(Tag::Dl, None)]),
@@ -495,21 +481,14 @@ impl Target {
             [(Tag::Dialog, None), rest @ ..] => match rest {
                 [] => Self::Modal,
                 [(Tag::Label, Some(n)), tail @ ..] => {
-                    match (DialogLabel::from(u8::try_from(*n).unwrap()), tail) {
-                        (DialogLabel::Create, []) => Self::Create,
-                        (DialogLabel::Create, [(Tag::Span, None)]) => Self::CreateName,
-                        (DialogLabel::Create, [(Tag::Input, None)]) => Self::CreateInput,
-                        (label, tail) => {
-                            let field = to_field(label)?;
-                            match tail {
-                                [] => Self::Credential(field),
-                                [(Tag::Span, None)] => Self::CredentialName(field),
-                                [(Tag::Input, input)] if *input == to_input_number(field) => {
-                                    Self::CredentialInput(field)
-                                }
-                                _ => return None,
-                            }
+                    let field = to_field(DialogLabel::from(u8::try_from(*n).unwrap()))?;
+                    match tail {
+                        [] => Self::Credential(field),
+                        [(Tag::Span, None)] => Self::CredentialName(field),
+                        [(Tag::Input, input)] if *input == to_input_number(field) => {
+                            Self::CredentialInput(field)
                         }
+                        _ => return None,
                     }
                 }
                 [(Tag::Dl, None)] => Self::EditList,
@@ -568,6 +547,7 @@ fn to_label(field: Field) -> DialogLabel {
     match field {
         Field::Email => DialogLabel::Email,
         Field::Password => DialogLabel::Password,
+        Field::Create => DialogLabel::Create,
         Field::Other => DialogLabel::Other,
     }
 }
@@ -576,6 +556,7 @@ fn to_field(label: DialogLabel) -> Option<Field> {
     match label {
         DialogLabel::Email => Some(Field::Email),
         DialogLabel::Password => Some(Field::Password),
+        DialogLabel::Create => Some(Field::Create),
         _ => None,
     }
 }
@@ -608,9 +589,6 @@ mod tests {
             Target::Modal,
             Target::Form,
             Target::EditList,
-            Target::Create,
-            Target::CreateName,
-            Target::CreateInput,
             Target::EditHeading,
             Target::EditMessage,
             Target::Submit(Submit),
@@ -699,7 +677,7 @@ mod tests {
             (Target::Delete, "type=\"button\""),
             (Target::CredentialInput(Field::Email), "name=\"email\""),
             (Target::CredentialInput(Field::Password), "name=\"password\""),
-            (Target::CreateInput, "name=\"create\""),
+            (Target::CredentialInput(Field::Create), "name=\"create\""),
         ] {
             let tag = opening_tag(&html, &target.to_dom());
             assert!(tag.contains(attribute), "{target:?}: {tag}");
