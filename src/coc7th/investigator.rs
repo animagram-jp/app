@@ -2299,15 +2299,15 @@ fn entry(part: u32, tag: Tag, id: u32, tail: &[(Tag, Option<u32>)]) -> Id {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Management {
-    CreatedAt,
-    ModifiedAt,
+    Created,
+    Modified,
 }
 
 impl Management {
     pub const fn number(&self) -> u32 {
         match self {
-            Self::CreatedAt => 2,
-            Self::ModifiedAt => 3,
+            Self::Created => 1,
+            Self::Modified => 2,
         }
     }
 
@@ -2316,15 +2316,15 @@ impl Management {
     }
 
     pub fn list() -> &'static [Self] {
-        &[Self::CreatedAt, Self::ModifiedAt]
+        &[Self::Created, Self::Modified]
     }
 
     pub fn display(&self, language: Language) -> &'static str {
         match (self, language) {
-            (Self::CreatedAt, Language::En(_)) => "Created",
-            (Self::CreatedAt, Language::Ja) => "作成日",
-            (Self::ModifiedAt, Language::En(_)) => "Modified",
-            (Self::ModifiedAt, Language::Ja) => "更新日",
+            (Self::Created, Language::En(_)) => "Created",
+            (Self::Created, Language::Ja) => "作成日",
+            (Self::Modified, Language::En(_)) => "Modified",
+            (Self::Modified, Language::Ja) => "更新日",
         }
     }
 
@@ -2808,7 +2808,7 @@ mod dom_tests {
         for entry in Backstory::list() {
             assert_eq!(Backstory::from_number(entry.number()), Some(entry));
         }
-        assert_eq!(Management::from_number(2), Some(Management::CreatedAt));
+        assert_eq!(Management::from_number(1), Some(Management::Created));
         assert_eq!(Section::from_number(40), Some(Section::Skill));
         assert_eq!(WealthField::from_number(2), Some(WealthField::Cash));
     }
