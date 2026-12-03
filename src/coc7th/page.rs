@@ -18,7 +18,9 @@ use crate::{
         Attribute, Command,
         dom::{Id, Tag},
     },
-    object::{self, Content, Field, Preservation, Submit, Toast, ToastPart, toggle},
+    object::{
+        self, Authentication, Content, Field, Preservation, Submit, Toast, ToastPart, toggle,
+    },
 };
 
 pub const INVESTIGATOR_OPTIONS: u32 = 4;
@@ -85,14 +87,6 @@ crate::enumerate! {
         Password,
         Create,
         Number,
-    }
-}
-
-crate::enumerate! {
-    pub PasswordInput(u8) {
-        Other,
-        Entry,
-        Reveal,
     }
 }
 
@@ -170,8 +164,7 @@ impl Label {
             (Self::ArmorPoints, Language::Ja) => "装甲値",
             (Self::Notes, Language::En(_)) => "Notes",
             (Self::Notes, Language::Ja) => "備考",
-            (Self::Login, Language::En(_)) => "Login",
-            (Self::Login, Language::Ja) => "ログイン",
+            (Self::Login, _) => Authentication.display(language),
         }
     }
 
@@ -475,14 +468,9 @@ impl Page {
                 main(&[(Tag::Section, Some(MainSection::ChatBox as u32)), (Tag::Button, None)])
             }
             Self::Dialog => Dialog::to_dom(),
-            Self::Credential(field) => dialog(&[(Tag::Label, Some(to_label(field) as u32))]),
-            Self::CredentialName(field) => {
-                dialog(&[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
-            }
-            Self::CredentialInput(field) => dialog(&[
-                (Tag::Label, Some(to_label(field) as u32)),
-                (Tag::Input, to_input_number(field)),
-            ]),
+            Self::Credential(field) => Authentication::to_dom(field),
+            Self::CredentialName(field) => Authentication::to_name(field),
+            Self::CredentialInput(field) => Authentication::to_input(field),
             Self::DialogHeading => dialog(&[(Tag::H3, None)]),
             Self::DialogOptions => dialog(&[(Tag::Div, None)]),
             Self::DialogNumber => dialog(&[(Tag::Label, Some(DialogLabel::Number as u32))]),
@@ -555,18 +543,19 @@ impl Page {
                 match (DialogLabel::from(u8::try_from(*n).unwrap()), rest) {
                     (DialogLabel::Number, []) => Self::DialogNumber,
                     (DialogLabel::Number, [(Tag::Input, None)]) => Self::DialogNumberInput,
-                    (label, rest) => {
-                        let Some(field) = to_field(label) else {
+                    _ => {
+                        let Some(&field) = Field::list().iter().find(|field| field.number() == *n)
+                        else {
                             return Some(Self::Dialog);
                         };
-                        match rest {
-                            [] => Self::Credential(field),
-                            [(Tag::Span, None)] => Self::CredentialName(field),
-                            [(Tag::Input, input)] if *input == to_input_number(field) => {
-                                Self::CredentialInput(field)
-                            }
-                            _ => Self::Dialog,
-                        }
+                        [
+                            Self::Credential(field),
+                            Self::CredentialName(field),
+                            Self::CredentialInput(field),
+                        ]
+                        .into_iter()
+                        .find(|page| page.to_dom() == *id)
+                        .unwrap_or(Self::Dialog)
                     }
                 }
             }
@@ -610,28 +599,6 @@ impl Page {
         pages.extend(Language::list().iter().map(|&l| Self::LanguageOption(l)));
         pages.extend(ColorScheme::list().iter().map(|&c| Self::AppearanceOption(c)));
         pages
-    }
-}
-
-fn to_input_number(field: Field) -> Option<u32> {
-    (field == Field::Password).then_some(PasswordInput::Entry as u32)
-}
-
-fn to_label(field: Field) -> DialogLabel {
-    match field {
-        Field::Email => DialogLabel::Email,
-        Field::Password => DialogLabel::Password,
-        Field::Create => DialogLabel::Create,
-        Field::Other => DialogLabel::Other,
-    }
-}
-
-fn to_field(label: DialogLabel) -> Option<Field> {
-    match label {
-        DialogLabel::Email => Some(Field::Email),
-        DialogLabel::Password => Some(Field::Password),
-        DialogLabel::Create => Some(Field::Create),
-        _ => None,
     }
 }
 

@@ -425,17 +425,44 @@ impl<E: Content, const N: u32> Dialog<E, N> {
 
 // --- authentication ---
 
+/// ```
+/// # use app::{Language, host::dom::{Id, Tag}};
+/// # use app::object::{Authentication, Field};
+/// assert_eq!(
+///     Authentication::to_dom(Field::Email),
+///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(1))])
+/// );
+/// assert_eq!(
+///     Authentication::to_name(Field::Create),
+///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(3)), (Tag::Span, None)])
+/// );
+/// assert_eq!(
+///     Authentication::to_input(Field::Password),
+///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(2)), (Tag::Input, Some(1))])
+/// );
+/// assert_eq!(
+///     Authentication::to_input(Field::Email),
+///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(1)), (Tag::Input, None)])
+/// );
+/// assert_eq!(Authentication.display(Language::Ja), "ログイン");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Authentication;
 
 impl Authentication {
     const ENTRY: u32 = 1;
 
-    fn to_dom(field: Field) -> Id {
+    pub fn to_dom(field: Field) -> Id {
         Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(field.number()))])
     }
 
-    fn to_input(field: Field) -> Id {
+    pub fn to_name(field: Field) -> Id {
+        let mut id = Self::to_dom(field);
+        id.0.push(Segment { tag: Tag::Span, n: None });
+        id
+    }
+
+    pub fn to_input(field: Field) -> Id {
         let mut id = Self::to_dom(field);
         id.0.push(Segment {
             tag: Tag::Input,
@@ -444,7 +471,7 @@ impl Authentication {
         id
     }
 
-    fn display(&self, language: Language) -> &'static str {
+    pub fn display(&self, language: Language) -> &'static str {
         match language {
             Language::En(_) => "Login",
             Language::Ja => "ログイン",

@@ -24,7 +24,8 @@ use crate::{
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
     object::{
-        self, Authentication, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart,
+        self, Authentication, Created, Form, List, Modified, Preservation, Record, Toast,
+        ToastPart, toggle,
     },
     time::{Format, Stamp, Unit, display},
 };
@@ -326,14 +327,6 @@ fn appearance_commands(color_scheme: ColorScheme) -> Vec<Command> {
             value:     String::from(color_scheme.name()),
         },
     ]
-}
-
-fn toggle(id: Id, attribute: Attribute, on: bool) -> Command {
-    if on {
-        Command::SetAttribute { id, attribute, value: String::new() }
-    } else {
-        Command::RemoveAttribute { id, attribute }
-    }
 }
 
 fn skill_sum(base: u16, (occupation, interest, change, modifier): (u16, u16, i16, i16)) -> i32 {

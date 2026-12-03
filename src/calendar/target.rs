@@ -18,7 +18,7 @@ use crate::{
         Attribute, Command,
         dom::{Id, Tag},
     },
-    object::{self, Content, Field, Preservation, Toast, ToastPart, toggle},
+    object::{self, Authentication, Content, Field, Preservation, Toast, ToastPart, toggle},
 };
 
 crate::enumerate! {
@@ -69,27 +69,10 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    pub DialogLabel(u8) {
-        Other,
-        Email,
-        Password,
-        Create,
-    }
-}
-
-crate::enumerate! {
     pub DialogButton(u8) {
         Other,
         Submit,
         Delete,
-    }
-}
-
-crate::enumerate! {
-    pub PasswordInput(u8) {
-        Other,
-        Entry,
-        Reveal,
     }
 }
 
@@ -285,8 +268,7 @@ impl Target {
         match (self, language) {
             (Self::Step(StepButton::Today), Language::En(_)) => Some("Today"),
             (Self::Step(StepButton::Today), Language::Ja) => Some("本日"),
-            (Self::UnlockName, Language::En(_)) => Some("Login"),
-            (Self::UnlockName, Language::Ja) => Some("ログイン"),
+            (Self::UnlockName, _) => Some(Authentication.display(language)),
             (Self::CredentialName(field), _) => Some(field.display(language)),
             _ => None,
         }
@@ -373,16 +355,9 @@ impl Target {
             ),
             Self::Preview => Id::new(&list(SurfaceList::Preview, None)),
             Self::Modal => Dialog::to_dom(),
-            Self::Credential(field) => {
-                join(dialog(), &[(Tag::Label, Some(to_label(field) as u32))])
-            }
-            Self::CredentialName(field) => {
-                join(dialog(), &[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
-            }
-            Self::CredentialInput(field) => join(
-                dialog(),
-                &[(Tag::Label, Some(to_label(field) as u32)), (Tag::Input, to_input_number(field))],
-            ),
+            Self::Credential(field) => Authentication::to_dom(field),
+            Self::CredentialName(field) => Authentication::to_name(field),
+            Self::CredentialInput(field) => Authentication::to_input(field),
             Self::Form => Id::new(&[(Tag::Form, None)]),
             Self::EditList => join(dialog(), &[(Tag::Dl, None)]),
             Self::EditHeading => join(dialog(), &[(Tag::Header, None), (Tag::H3, None)]),
@@ -507,16 +482,15 @@ impl Target {
             [(Tag::Toast, None), ..] => Self::Toast(Toast::from_dom(id)?),
             [(Tag::Dialog, None), rest @ ..] => match rest {
                 [] => Self::Modal,
-                [(Tag::Label, Some(n)), tail @ ..] => {
-                    let field = to_field(DialogLabel::from(u8::try_from(*n).unwrap()))?;
-                    match tail {
-                        [] => Self::Credential(field),
-                        [(Tag::Span, None)] => Self::CredentialName(field),
-                        [(Tag::Input, input)] if *input == to_input_number(field) => {
-                            Self::CredentialInput(field)
-                        }
-                        _ => return None,
-                    }
+                [(Tag::Label, Some(n)), ..] => {
+                    let field = *Field::list().iter().find(|field| field.number() == *n)?;
+                    [
+                        Self::Credential(field),
+                        Self::CredentialName(field),
+                        Self::CredentialInput(field),
+                    ]
+                    .into_iter()
+                    .find(|target| target.to_dom() == *id)?
                 }
                 [(Tag::Dl, None)] => Self::EditList,
                 [(Tag::Header, None), (Tag::H3, None)] => Self::EditHeading,
@@ -563,28 +537,6 @@ impl Target {
             }
             _ => return None,
         })
-    }
-}
-
-fn to_input_number(field: Field) -> Option<u32> {
-    (field == Field::Password).then_some(PasswordInput::Entry as u32)
-}
-
-fn to_label(field: Field) -> DialogLabel {
-    match field {
-        Field::Email => DialogLabel::Email,
-        Field::Password => DialogLabel::Password,
-        Field::Create => DialogLabel::Create,
-        Field::Other => DialogLabel::Other,
-    }
-}
-
-fn to_field(label: DialogLabel) -> Option<Field> {
-    match label {
-        DialogLabel::Email => Some(Field::Email),
-        DialogLabel::Password => Some(Field::Password),
-        DialogLabel::Create => Some(Field::Create),
-        _ => None,
     }
 }
 
