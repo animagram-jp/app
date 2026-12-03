@@ -18,9 +18,7 @@ use crate::{
         Attribute, Command,
         dom::{Id, Tag},
     },
-    object::{
-        self, Authentication, Content, Field, Preservation, Submit, Toast, ToastPart, toggle,
-    },
+    object::{self, Authentication, Content, Field, Preservation, Submit, Toast, ToastPart},
 };
 
 pub const INVESTIGATOR_OPTIONS: u32 = 4;
@@ -39,9 +37,9 @@ impl Content for Entry {
     fn conceal() -> Vec<Command> {
         Vec::from([
             Command::SetText { id: Page::DialogHeading.to_dom(), value: String::new() },
-            toggle(Page::DialogOptions.to_dom(), Attribute::Hidden, true),
-            toggle(Page::DialogNumber.to_dom(), Attribute::Hidden, true),
-            toggle(Page::DialogNumberInput.to_dom(), Attribute::Disabled, true),
+            Command::toggle(Page::DialogOptions.to_dom(), Attribute::Hidden, true),
+            Command::toggle(Page::DialogNumber.to_dom(), Attribute::Hidden, true),
+            Command::toggle(Page::DialogNumberInput.to_dom(), Attribute::Disabled, true),
         ])
     }
 }

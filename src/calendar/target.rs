@@ -18,7 +18,7 @@ use crate::{
         Attribute, Command,
         dom::{Id, Tag},
     },
-    object::{self, Authentication, Content, Preservation, Toast, ToastPart, toggle},
+    object::{self, Authentication, Content, Preservation, Toast, ToastPart},
 };
 
 crate::enumerate! {
@@ -172,19 +172,20 @@ impl Content for Entry {
     }
 
     fn reveal(&self) -> Vec<Command> {
-        let mut commands = Vec::from([toggle(Target::EditList.to_dom(), Attribute::Hidden, false)]);
+        let mut commands =
+            Vec::from([Command::toggle(Target::EditList.to_dom(), Attribute::Hidden, false)]);
         commands.extend(
             EditField::list()
                 .iter()
                 .flat_map(|&field| field.controls())
-                .map(|target| toggle(target.to_dom(), Attribute::Disabled, false)),
+                .map(|target| Command::toggle(target.to_dom(), Attribute::Disabled, false)),
         );
-        commands.push(toggle(
+        commands.push(Command::toggle(
             Target::Delete.to_dom(),
             Attribute::Hidden,
             matches!(self, Self::New(_)),
         ));
-        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, false));
+        commands.push(Command::toggle(Target::Delete.to_dom(), Attribute::Disabled, false));
         commands
     }
 
@@ -192,16 +193,16 @@ impl Content for Entry {
         let mut commands = Vec::from([
             Command::SetText { id: Target::EditHeading.to_dom(), value: String::new() },
             Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
-            toggle(Target::EditList.to_dom(), Attribute::Hidden, true),
+            Command::toggle(Target::EditList.to_dom(), Attribute::Hidden, true),
         ]);
         commands.extend(
             EditField::list()
                 .iter()
                 .flat_map(|&field| field.controls())
-                .map(|target| toggle(target.to_dom(), Attribute::Disabled, true)),
+                .map(|target| Command::toggle(target.to_dom(), Attribute::Disabled, true)),
         );
-        commands.push(toggle(Target::Delete.to_dom(), Attribute::Hidden, true));
-        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, true));
+        commands.push(Command::toggle(Target::Delete.to_dom(), Attribute::Hidden, true));
+        commands.push(Command::toggle(Target::Delete.to_dom(), Attribute::Disabled, true));
         commands
     }
 }

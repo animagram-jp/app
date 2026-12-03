@@ -24,8 +24,7 @@ use crate::{
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
     object::{
-        self, Authentication, Created, Form, List, Modified, Preservation, Record, Toast,
-        ToastPart, toggle,
+        self, Authentication, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart,
     },
     time::{Format, Stamp, Unit, display},
 };
@@ -154,7 +153,7 @@ impl<S: FileStore> Handler<S> {
 
     fn release(&self, dialog: &Dialog) -> Option<Command> {
         (matches!(dialog, Dialog::Authentication(_)) && !self.keyring.is_unlocked())
-            .then(|| toggle(Page::Unlock.to_dom(), Attribute::Checked, false))
+            .then(|| Command::toggle(Page::Unlock.to_dom(), Attribute::Checked, false))
     }
 }
 
@@ -320,7 +319,7 @@ fn value(id: Id, value: impl Into<String>) -> Command {
 
 fn appearance_commands(color_scheme: ColorScheme) -> Vec<Command> {
     vec![
-        toggle(Page::AppearanceOption(color_scheme).to_dom(), Attribute::Checked, true),
+        Command::toggle(Page::AppearanceOption(color_scheme).to_dom(), Attribute::Checked, true),
         Command::SetAttribute {
             id:        Page::Html.to_dom(),
             attribute: Attribute::DataColorScheme,
