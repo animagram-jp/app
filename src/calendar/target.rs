@@ -8,11 +8,17 @@ use core::{
     primitive::u32,
 };
 
-use super::grid::{AXES, Axis};
+use super::{
+    Entry,
+    grid::{AXES, Axis},
+};
 use crate::{
     ColorScheme, Language,
-    host::dom::{Id, Tag},
-    object::{self, Field, Preservation, Toast, ToastPart},
+    host::{
+        Attribute, Command,
+        dom::{Id, Tag},
+    },
+    object::{self, Content, Field, Preservation, Toast, ToastPart, toggle},
 };
 
 crate::enumerate! {
@@ -172,24 +178,48 @@ impl EditPart {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Dialog {
-    Edit = 1,
-    Unlock,
-    None = 0,
-}
+pub type Dialog = object::Dialog<Entry, { DialogButton::Submit as u32 }>;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Submit;
-
-impl Submit {
-    pub fn display(self, dialog: Dialog, language: Language) -> &'static str {
-        match (dialog, language) {
-            (Dialog::Unlock, Language::En(_)) => "Login",
-            (Dialog::Unlock, Language::Ja) => "ログイン",
-            (_, Language::En(_)) => "Save",
-            (_, Language::Ja) => "保存",
+impl Content for Entry {
+    fn display(&self, language: Language) -> &'static str {
+        match language {
+            Language::En(_) => "Save",
+            Language::Ja => "保存",
         }
+    }
+
+    fn reveal(&self) -> Vec<Command> {
+        let mut commands = Vec::from([toggle(Target::EditList.to_dom(), Attribute::Hidden, false)]);
+        commands.extend(
+            EditField::list()
+                .iter()
+                .flat_map(|&field| field.controls())
+                .map(|target| toggle(target.to_dom(), Attribute::Disabled, false)),
+        );
+        commands.push(toggle(
+            Target::Delete.to_dom(),
+            Attribute::Hidden,
+            matches!(self, Self::New(_)),
+        ));
+        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, false));
+        commands
+    }
+
+    fn conceal() -> Vec<Command> {
+        let mut commands = Vec::from([
+            Command::SetText { id: Target::EditHeading.to_dom(), value: String::new() },
+            Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
+            toggle(Target::EditList.to_dom(), Attribute::Hidden, true),
+        ]);
+        commands.extend(
+            EditField::list()
+                .iter()
+                .flat_map(|&field| field.controls())
+                .map(|target| toggle(target.to_dom(), Attribute::Disabled, true)),
+        );
+        commands.push(toggle(Target::Delete.to_dom(), Attribute::Hidden, true));
+        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, true));
+        commands
     }
 }
 
@@ -245,7 +275,7 @@ pub enum Target {
     StatusOption(u32),
     SpatialCoverageOption(u32),
     EditMessage,
-    Submit(Submit),
+    Submit,
     Delete,
     Toast(ToastPart),
 }
@@ -342,15 +372,12 @@ impl Target {
                 },
             ),
             Self::Preview => Id::new(&list(SurfaceList::Preview, None)),
-            Self::Modal => object::Dialog::to_dom(),
+            Self::Modal => Dialog::to_dom(),
             Self::Credential(field) => {
                 join(dialog(), &[(Tag::Label, Some(to_label(field) as u32))])
             }
             Self::CredentialName(field) => {
                 join(dialog(), &[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
-            }
-            Self::CredentialInput(Field::Password) => {
-                object::Password::<{ DialogLabel::Password as u32 }>::to_dom()
             }
             Self::CredentialInput(field) => join(
                 dialog(),
@@ -388,7 +415,7 @@ impl Target {
                 join(option(EditField::SpatialCoverage), &[(Tag::Option, Some(n))])
             }
             Self::EditMessage => join(dialog(), &[(Tag::Output, None)]),
-            Self::Submit(_) => object::Submit::<{ DialogButton::Submit as u32 }>::to_dom(),
+            Self::Submit => object::Submit::<{ DialogButton::Submit as u32 }>::to_dom(),
             Self::Delete => join(dialog(), &[(Tag::Button, Some(DialogButton::Delete as u32))]),
             Self::Toast(part) => Toast::to_dom(part),
         }
@@ -495,7 +522,7 @@ impl Target {
                 [(Tag::Header, None), (Tag::H3, None)] => Self::EditHeading,
                 [(Tag::Output, None)] => Self::EditMessage,
                 [(Tag::Button, Some(n))] => match DialogButton::from(u8::try_from(*n).unwrap()) {
-                    DialogButton::Submit => Self::Submit(Submit),
+                    DialogButton::Submit => Self::Submit,
                     DialogButton::Delete => Self::Delete,
                     DialogButton::Other => return None,
                 },
@@ -591,7 +618,7 @@ mod tests {
             Target::EditList,
             Target::EditHeading,
             Target::EditMessage,
-            Target::Submit(Submit),
+            Target::Submit,
             Target::Delete,
         ]);
         targets.extend(ColorScheme::list().iter().map(|&c| Target::AppearanceOption(c)));
@@ -673,7 +700,7 @@ mod tests {
             (Target::Step(StepButton::Previous), "aria-label=\"previous\""),
             (Target::Step(StepButton::Next), "aria-label=\"next\""),
             (Target::Step(StepButton::NextPage), "aria-label=\"next page\""),
-            (Target::Submit(Submit), "type=\"submit\""),
+            (Target::Submit, "type=\"submit\""),
             (Target::Delete, "type=\"button\""),
             (Target::CredentialInput(Field::Email), "name=\"email\""),
             (Target::CredentialInput(Field::Password), "name=\"password\""),

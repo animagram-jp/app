@@ -1,6 +1,5 @@
 use alloc::{format, string::String, vec, vec::Vec};
 use core::{
-    mem,
     option::Option::{None, Some},
     primitive::{f64, i32, u8, u32, u64},
 };
@@ -15,7 +14,7 @@ use crate::{
             Management, Memo, Occupation, OccupationSkillPoints, Possession, Profile,
             SecondaryAttribute, Section, Skill, WealthField,
         },
-        page::{self, HeaderInput, INVESTIGATOR_OPTIONS, Page},
+        page::{self, Dialog, HeaderInput, INVESTIGATOR_OPTIONS, Page},
     },
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
@@ -24,17 +23,11 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
-    object::{self, Created, Field, Form, List, Modified, Preservation, Record, Toast, ToastPart},
+    object::{
+        self, Authentication, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart,
+    },
     time::{Format, Stamp, Unit, display},
 };
-
-pub enum Dialog {
-    None,
-    Drawer,
-    Select { step: u8, index: u32 },
-    Input { step: u8, value: u32 },
-    Unlock,
-}
 
 pub struct Log;
 const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2" };
@@ -45,7 +38,7 @@ const STATUS_OK: u16 = 200;
 
 pub struct Handler<S: FileStore> {
     color_scheme:  ColorScheme,
-    dialog:        Dialog,
+    dialog:        Option<Dialog>,
     keyring:       Keyring,
     language:      Language,
     toast:         Toast,
@@ -134,44 +127,33 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn unlock_commands(&mut self) -> Vec<Command> {
-        let mut commands = vec![
-            text(Page::DialogHeading.to_dom(), ""),
-            text(Page::DialogSubmit.to_dom(), page::Label::Login.display(self.language)),
-            toggle(Page::DialogOptions.to_dom(), Attribute::Hidden, true),
-            toggle(Page::DialogNumber.to_dom(), Attribute::Hidden, true),
-            toggle(Page::DialogNumberInput.to_dom(), Attribute::Disabled, true),
-        ];
-        for &field in Field::list() {
-            commands.push(toggle(Page::Credential(field).to_dom(), Attribute::Hidden, false));
-            commands.push(toggle(
-                Page::CredentialInput(field).to_dom(),
-                Attribute::Disabled,
-                false,
-            ));
-        }
-        commands.push(Command::ShowModal { id: Page::Dialog.to_dom() });
-        self.dialog = Dialog::Unlock;
+        let dialog = Dialog::Authentication(Authentication);
+        let commands = dialog.show(self.language);
+        self.dialog = Some(dialog);
         commands
     }
 
     fn close_dialog(&mut self) -> Vec<Command> {
-        match mem::replace(&mut self.dialog, Dialog::None) {
-            Dialog::Unlock => {
-                let mut commands = vec![
-                    value(Page::CredentialInput(Field::Password).to_dom(), ""),
-                    toggle(
-                        Page::CredentialInput(Field::Create).to_dom(),
-                        Attribute::Checked,
-                        false,
-                    ),
-                ];
-                if !self.keyring.is_unlocked() {
-                    commands.push(toggle(Page::Unlock.to_dom(), Attribute::Checked, false));
-                }
-                commands
-            }
-            _ => vec![],
-        }
+        let Some(dialog) = self.dialog.take() else {
+            return vec![];
+        };
+        let mut commands = dialog.hide();
+        commands.extend(self.release(&dialog));
+        commands
+    }
+
+    fn reset_dialog(&mut self) -> Vec<Command> {
+        let Some(dialog) = self.dialog.take() else {
+            return vec![];
+        };
+        let mut commands = dialog.reset();
+        commands.extend(self.release(&dialog));
+        commands
+    }
+
+    fn release(&self, dialog: &Dialog) -> Option<Command> {
+        (matches!(dialog, Dialog::Authentication(_)) && !self.keyring.is_unlocked())
+            .then(|| toggle(Page::Unlock.to_dom(), Attribute::Checked, false))
     }
 }
 
@@ -181,15 +163,14 @@ impl<S: Mount> Handler<S> {
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
-        if !matches!(self.dialog, Dialog::Unlock) {
+        if !matches!(self.dialog, Some(Dialog::Authentication(_))) {
             return vec![];
         }
         let form = Form::from(value);
         if let Err(error) = self.unlock(&form) {
             return vec![Command::Error { error }];
         }
-        let mut commands = vec![Command::Close { id: Page::Dialog.to_dom() }];
-        commands.extend(self.close_dialog());
+        let mut commands = self.close_dialog();
         commands.extend(if form.create { self.register() } else { self.login() });
         commands
     }
@@ -209,7 +190,7 @@ impl<S: Mount> event::Handler for Handler<S> {
     ) -> Self {
         let mut handler = Self {
             color_scheme,
-            dialog: Dialog::None,
+            dialog: None,
             keyring: Keyring::LOCKED,
             language: Language::Ja,
             toast: Toast::ZERO,
@@ -304,7 +285,7 @@ impl<S: Mount> event::Handler for Handler<S> {
                 self.color_scheme = c;
                 (vec![], appearance_commands(c))
             }
-            (EventType::Close, Some(Page::Dialog)) => (vec![], self.close_dialog()),
+            (EventType::Close, Some(Page::Dialog)) => (vec![], self.reset_dialog()),
             (EventType::Submit, Some(Page::Form)) => (vec![], self.submit(&event.value)),
             _ => (vec![], vec![]),
         }
@@ -631,6 +612,7 @@ mod handler_tests {
         event::{LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST},
         file_store::{FileStoreError, MemoryStore, Mount},
         host::{Flags, FnName, KeyName, Method, dom},
+        object::Field,
         vault,
     };
 
@@ -1177,7 +1159,11 @@ mod handler_tests {
                         _ => {}
                     }
                 }
-                assert_eq!(matches!(handler.dialog, Dialog::Unlock), open, "{seed} {step}");
+                assert_eq!(
+                    matches!(handler.dialog, Some(Dialog::Authentication(_))),
+                    open,
+                    "{seed} {step}"
+                );
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
                 assert_eq!(
                     handler.keyring.session().map(|s| (s.user, s.device, s.peer, *s.root())),

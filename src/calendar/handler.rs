@@ -1,7 +1,6 @@
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use core::{
     cell::RefCell,
-    mem,
     option::Option::{self, None, Some},
     primitive::{f64, i32, i64, u32, u64, usize},
     result::Result::Ok,
@@ -16,11 +15,11 @@ use crate::{
     ColorScheme, Decimal, Error, Language,
     bit::Zero,
     calendar::{
-        self, Appointment, CalendarError, Cell, HOUR_MINUTE, MONTH_DAY, Parent, SpatialCoverage,
-        Tag, YEAR_DAY,
+        self, Appointment, CalendarError, Cell, Entry, HOUR_MINUTE, MONTH_DAY, Parent,
+        SpatialCoverage, Tag, YEAR_DAY,
         grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, lane_box, lanes, span},
         parse_date, parse_time,
-        target::{CardPart, Dialog, EditField, HeaderInput, StepButton, Submit, Target},
+        target::{CardPart, Dialog, EditField, HeaderInput, StepButton, Target},
     },
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
@@ -32,7 +31,7 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{self, Field, Form, List, Preservation, Record, Toast, ToastPart},
+    object::{self, Authentication, Field, Form, List, Preservation, Record, Toast, ToastPart},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -113,12 +112,6 @@ pub struct Band {
     pub bx:   BBox<2>,
 }
 
-#[derive(Clone)]
-enum Editing {
-    Existing(u32),
-    New(Vec<Cell>),
-}
-
 struct CreateDrag {
     anchor:  [i32; 2],
     current: [i32; 2],
@@ -143,8 +136,7 @@ pub struct Handler<S: FileStore> {
     base:                 Stamp,
     placed:               RefCell<Vec<Placed>>,
     bands:                RefCell<Vec<Band>>,
-    dialog:               Dialog,
-    editing:              Option<Editing>,
+    dialog:               Option<Dialog>,
     keyring:              Keyring,
     pending_tap:          Option<[f64; 2]>,
     create:               Option<CreateDrag>,
@@ -211,8 +203,7 @@ impl<S: FileStore> Handler<S> {
             base: today,
             placed: RefCell::new(Vec::new()),
             bands: RefCell::new(Vec::new()),
-            dialog: Dialog::None,
-            editing: None,
+            dialog: None,
             keyring: Keyring::LOCKED,
             pending_tap: None,
             create: None,
@@ -480,7 +471,7 @@ impl<S: FileStore> Handler<S> {
 
     fn form_commands(
         &mut self,
-        editing: Editing,
+        entry: Entry,
         heading: String,
         draft: &Appointment,
         cell: Cell,
@@ -523,33 +514,12 @@ impl<S: FileStore> Handler<S> {
         let mut commands = vec![
             Command::SetText { id: Target::EditHeading.to_dom(), value: heading },
             Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
-            Command::SetText {
-                id:    Target::Submit(Submit).to_dom(),
-                value: Submit.display(Dialog::Edit, self.language).into(),
-            },
         ];
         commands
             .extend(values.into_iter().flat_map(|(field, value)| value_commands(field, &value)));
-        commands.push(hidden(Target::EditList.to_dom(), false));
-        commands.extend(
-            EditField::list()
-                .iter()
-                .flat_map(|&field| field.controls())
-                .map(|target| toggle(target.to_dom(), Attribute::Disabled, false)),
-        );
-        commands.push(hidden(Target::Delete.to_dom(), matches!(editing, Editing::New(_))));
-        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, false));
-        for &field in Field::list() {
-            commands.push(hidden(Target::Credential(field).to_dom(), true));
-            commands.push(toggle(
-                Target::CredentialInput(field).to_dom(),
-                Attribute::Disabled,
-                true,
-            ));
-        }
-        commands.push(Command::ShowModal { id: Target::Modal.to_dom() });
-        self.dialog = Dialog::Edit;
-        self.editing = Some(editing);
+        let dialog = Dialog::Entry(entry);
+        commands.extend(dialog.show(self.language));
+        self.dialog = Some(dialog);
         commands
     }
 
@@ -673,7 +643,7 @@ impl<S: FileStore> Handler<S> {
         let category = categories.first().map(|t| t.code.clone()).unwrap_or_default();
         let status = statuses.first().map(|t| t.code.clone()).unwrap_or_default();
         let draft = Appointment::new(&[cell], start, end, "", &category, &status, "");
-        self.form_commands(Editing::New(cells), String::from("新規"), &draft, cell)
+        self.form_commands(Entry::New(cells), String::from("新規"), &draft, cell)
     }
 
     fn create_commands(&mut self) -> Vec<Command> {
@@ -744,11 +714,11 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         };
         let cell = *cell;
-        self.form_commands(Editing::Existing(key), String::new(), &entry, cell)
+        self.form_commands(Entry::Existing(key), String::new(), &entry, cell)
     }
 
     fn delete_commands(&mut self) -> Vec<Command> {
-        let Some(Editing::Existing(key)) = self.editing.clone() else {
+        let Some(Dialog::Entry(Entry::Existing(key))) = self.dialog else {
             return vec![];
         };
         if self.appointment(key).is_none() {
@@ -758,68 +728,41 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         };
         store.delete(key);
-        self.dialog = Dialog::None;
-        self.editing = None;
         let mut commands = Vec::new();
         commands.extend(self.mark_dirty());
-        commands.push(Command::Close { id: Target::Modal.to_dom() });
+        commands.extend(self.close_dialog());
         commands.extend(self.card_commands());
         commands
     }
 
     fn unlock_commands(&mut self) -> Vec<Command> {
-        let mut commands = vec![
-            Command::SetText { id: Target::EditHeading.to_dom(), value: String::new() },
-            Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
-            Command::SetText {
-                id:    Target::Submit(Submit).to_dom(),
-                value: Submit.display(Dialog::Unlock, self.language).into(),
-            },
-            hidden(Target::EditList.to_dom(), true),
-        ];
-        commands.extend(
-            EditField::list()
-                .iter()
-                .flat_map(|&field| field.controls())
-                .map(|target| toggle(target.to_dom(), Attribute::Disabled, true)),
-        );
-        commands.push(hidden(Target::Delete.to_dom(), true));
-        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, true));
-        for &field in Field::list() {
-            commands.push(hidden(Target::Credential(field).to_dom(), false));
-            commands.push(toggle(
-                Target::CredentialInput(field).to_dom(),
-                Attribute::Disabled,
-                false,
-            ));
-        }
-        commands.push(Command::ShowModal { id: Target::Modal.to_dom() });
-        self.dialog = Dialog::Unlock;
+        let dialog = Dialog::Authentication(Authentication);
+        let commands = dialog.show(self.language);
+        self.dialog = Some(dialog);
         commands
     }
 
     fn close_dialog(&mut self) -> Vec<Command> {
-        self.editing = None;
-        match mem::replace(&mut self.dialog, Dialog::None) {
-            Dialog::Unlock => {
-                let mut commands = vec![
-                    Command::SetValue {
-                        id:    Target::CredentialInput(Field::Password).to_dom(),
-                        value: String::new(),
-                    },
-                    toggle(
-                        Target::CredentialInput(Field::Create).to_dom(),
-                        Attribute::Checked,
-                        false,
-                    ),
-                ];
-                if !self.keyring.is_unlocked() {
-                    commands.push(toggle(Target::Unlock.to_dom(), Attribute::Checked, false));
-                }
-                commands
-            }
-            _ => vec![],
-        }
+        let Some(dialog) = self.dialog.take() else {
+            return vec![];
+        };
+        let mut commands = dialog.hide();
+        commands.extend(self.release(&dialog));
+        commands
+    }
+
+    fn reset_dialog(&mut self) -> Vec<Command> {
+        let Some(dialog) = self.dialog.take() else {
+            return vec![];
+        };
+        let mut commands = dialog.reset();
+        commands.extend(self.release(&dialog));
+        commands
+    }
+
+    fn release(&self, dialog: &Dialog) -> Option<Command> {
+        (matches!(dialog, Dialog::Authentication(_)) && !self.keyring.is_unlocked())
+            .then(|| toggle(Target::Unlock.to_dom(), Attribute::Checked, false))
     }
 
     fn reject(message: &str) -> Vec<Command> {
@@ -827,7 +770,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
-        let Some(editing) = self.editing.clone() else {
+        let Some(Dialog::Entry(entry)) = self.dialog.clone() else {
             return vec![];
         };
         if !self.loaded() {
@@ -843,14 +786,12 @@ impl<S: FileStore> Handler<S> {
             Ok(draft) => draft,
             Err(message) => return Self::reject(message),
         };
-        match self.apply_form(editing, draft) {
-            Ok((key, entry)) => {
-                self.dialog = Dialog::None;
-                self.editing = None;
-                self.persist(key, entry);
+        match self.apply_form(entry, draft) {
+            Ok((key, appointment)) => {
+                self.persist(key, appointment);
                 let mut commands = Vec::new();
                 commands.extend(self.mark_dirty());
-                commands.push(Command::Close { id: Target::Modal.to_dom() });
+                commands.extend(self.close_dialog());
                 commands.extend(self.loaded_commands());
                 commands
             }
@@ -860,15 +801,15 @@ impl<S: FileStore> Handler<S> {
 
     fn apply_form(
         &mut self,
-        editing: Editing,
+        entry: Entry,
         draft: Appointment,
     ) -> Result<(u32, Record<Appointment>), &'static str> {
         let locations = self.tags(Parent::Location);
         let cell = *draft.cells.first().ok_or("入力を読み取れません")?;
         let location = column_of(&locations, cell.spatial_coverage).ok_or("場所が不正です")?;
         let range = (draft.start, draft.end);
-        match editing {
-            Editing::New(pending) => {
+        match entry {
+            Entry::New(pending) => {
                 let cells = shift_cells(&locations, &pending, cell.day, location)?;
                 let store = self.store.as_mut().ok_or("データがありません")?;
                 let key = store.issue_id();
@@ -884,7 +825,7 @@ impl<S: FileStore> Handler<S> {
                 entry.head.stamp(self.now_in_ms);
                 Ok((key, entry))
             }
-            Editing::Existing(key) => {
+            Entry::Existing(key) => {
                 let mut entry = self.appointment(key).ok_or("予約がありません")?;
                 let cells = shift_cells(&locations, &entry.cells, cell.day, location)?;
                 entry.cells = cells;
@@ -1098,11 +1039,7 @@ impl<S: FileStore> Handler<S> {
                 commands.extend(language_commands(l));
                 (vec![], commands)
             }
-            Target::Modal => {
-                let mut commands = vec![Command::Close { id: Target::Modal.to_dom() }];
-                commands.extend(self.close_dialog());
-                (vec![], commands)
-            }
+            Target::Modal => (vec![], self.close_dialog()),
             Target::Delete => (vec![], self.delete_commands()),
             Target::Reload => self.discard_commands(),
             _ => (vec![], vec![]),
@@ -1722,8 +1659,7 @@ impl<S: Mount> Handler<S> {
         if let Err(error) = self.unlock(&form) {
             return vec![Command::Error { error }];
         }
-        let mut commands = vec![Command::Close { id: Target::Modal.to_dom() }];
-        commands.extend(self.close_dialog());
+        let mut commands = self.close_dialog();
         commands.extend(if form.create { self.register() } else { self.login() });
         commands
     }
@@ -1835,9 +1771,9 @@ impl<S: Mount> event::Handler for Handler<S> {
                 _ => (vec![], vec![]),
             },
             EventType::PointerDown => (vec![], self.press(event, target)),
-            EventType::Close if target == Some(Target::Modal) => (vec![], self.close_dialog()),
+            EventType::Close if target == Some(Target::Modal) => (vec![], self.reset_dialog()),
             EventType::Submit if target == Some(Target::Form) => match self.dialog {
-                Dialog::Unlock => (vec![], self.submit_unlock(&event.value)),
+                Some(Dialog::Authentication(_)) => (vec![], self.submit_unlock(&event.value)),
                 _ => (vec![], self.submit(&event.value)),
             },
             EventType::Scroll => {
@@ -3713,7 +3649,7 @@ mod tests {
         assert!(
             matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Modal.to_dom())
         );
-        assert!(matches!(handler.editing, Some(Editing::New(_))));
+        assert!(matches!(handler.dialog, Some(Dialog::Entry(Entry::New(_)))));
     }
 
     fn drag_create(
@@ -3756,7 +3692,7 @@ mod tests {
     fn dragging_upward_and_across_columns_makes_a_multi_cell_appointment() {
         let (mut handler, base) = drag_fixture();
         drag_create(&mut handler, (5.0, 14.0), (2.0, 10.0));
-        let Some(Editing::New(cells)) = handler.editing.clone() else {
+        let Some(Dialog::Entry(Entry::New(cells))) = handler.dialog.clone() else {
             panic!("no new form");
         };
         assert_eq!(cells.len(), 4);
@@ -3903,7 +3839,7 @@ mod tests {
         assert!(handler.dirty());
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert!(pending(&handler) == 1);
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
         let saved: Record<Appointment> = handler.store.as_ref().unwrap().decode(key).unwrap();
         assert_eq!(
             saved.head.get::<object::Modified>().0,
@@ -3929,7 +3865,7 @@ mod tests {
             "入力を読み取れません"
         );
         assert_eq!(appointments(&handler).len(), 2);
-        assert!(matches!(handler.dialog, Dialog::Edit));
+        assert!(matches!(handler.dialog, Some(Dialog::Entry(_))));
     }
 
     #[test]
@@ -3938,7 +3874,7 @@ mod tests {
         tap_empty(&mut handler, 0.0, 0.0);
         let commands = press(&mut handler, Target::Modal.to_dom());
         assert!(matches!(commands.as_slice(), [Command::Close { .. }]));
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
     }
 
     fn modal_closed<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
@@ -3951,9 +3887,9 @@ mod tests {
     fn closing_the_dialog_natively_clears_the_editing_state() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
-        assert!(matches!(handler.dialog, Dialog::Edit));
+        assert!(matches!(handler.dialog, Some(Dialog::Entry(_))));
         assert!(modal_closed(&mut handler).is_empty());
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
     }
 
     #[test]
@@ -3961,9 +3897,9 @@ mod tests {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
         press(&mut handler, Target::Modal.to_dom());
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
         assert!(modal_closed(&mut handler).is_empty());
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
     }
 
     #[test]
@@ -4076,9 +4012,7 @@ mod tests {
                         {
                             checked = false;
                         }
-                        Command::SetText { id, value }
-                            if *id == Target::Submit(Submit).to_dom() =>
-                        {
+                        Command::SetText { id, value } if *id == Target::Submit.to_dom() => {
                             submit_text = value.clone();
                         }
                         Command::SetAttribute { id, attribute, .. } => {
@@ -4091,9 +4025,9 @@ mod tests {
                     }
                 }
                 let state = match handler.dialog {
-                    Dialog::None => 0,
-                    Dialog::Edit => 1,
-                    Dialog::Unlock => 2,
+                    None => 0,
+                    Some(Dialog::Entry(_)) => 1,
+                    Some(Dialog::Authentication(_)) => 2,
                 };
                 assert_eq!(state, model, "{seed} {step}");
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
@@ -4474,7 +4408,7 @@ mod tests {
         assert!(commands.iter().any(|command| matches!(command,
             Command::SetAttribute { id, attribute: Attribute::Hidden, .. }
                 if *id == Target::Band(4).to_dom())));
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
     }
 
     #[test]
@@ -4750,7 +4684,10 @@ mod tests {
         let commands = tap_empty(&mut handler, 0.0, 0.0);
         assert_eq!(delete_hidden(&commands), Some(true));
         assert!(press(&mut handler, Target::Delete.to_dom()).is_empty());
-        assert!(matches!(handler.dialog, Dialog::Edit), "a new form has nothing to delete");
+        assert!(
+            matches!(handler.dialog, Some(Dialog::Entry(_))),
+            "a new form has nothing to delete"
+        );
         assert!(!handler.dirty());
     }
 
@@ -4763,7 +4700,7 @@ mod tests {
         let commands = press(&mut handler, Target::Delete.to_dom());
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert_eq!(sync_checks(&commands), [false]);
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
         assert!(handler.dirty());
         assert_eq!(appointments(&handler).len(), before - 1);
         assert!(handler.appointment(key).is_none());

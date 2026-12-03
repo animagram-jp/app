@@ -340,71 +340,142 @@ impl<const N: u32> Preservation<N> {
 
 // --- dialog ---
 
-/// ```
-/// # use app::host::{Command, dom::{Id, Tag}};
-/// # use app::object::Dialog;
-/// assert_eq!(Dialog::to_dom(), Id::new(&[(Tag::Dialog, None)]));
-/// assert_eq!(Dialog::from_dom(&Dialog::to_dom()), Some(Dialog));
-/// assert_eq!(Dialog::show(), Command::ShowModal { id: Dialog::to_dom() });
-/// assert_eq!(Dialog::hide(), Command::Close { id: Dialog::to_dom() });
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Dialog;
+pub trait Content {
+    fn display(&self, language: Language) -> &'static str;
+    fn reveal(&self) -> Vec<Command>;
+    fn conceal() -> Vec<Command>;
+}
 
-impl Dialog {
+/// ```
+/// # use app::{Language, host::{Command, dom::{Id, Tag}}};
+/// # use app::object::{Authentication, Content, Dialog};
+/// struct Entry;
+/// impl Content for Entry {
+///     fn display(&self, _: Language) -> &'static str { "Save" }
+///     fn reveal(&self) -> Vec<Command> { vec![] }
+///     fn conceal() -> Vec<Command> { vec![] }
+/// }
+/// let dialog = Dialog::<Entry, 1>::Authentication(Authentication);
+/// assert_eq!(Dialog::<Entry, 1>::to_dom(), Id::new(&[(Tag::Dialog, None)]));
+/// assert_eq!(dialog.display(Language::Ja), "ログイン");
+/// let shown = dialog.show(Language::Ja);
+/// assert_eq!(shown.last(), Some(&Command::ShowModal { id: Dialog::<Entry, 1>::to_dom() }));
+/// assert!(shown.contains(&Command::SetText {
+///     id:    Id::new(&[(Tag::Dialog, None), (Tag::Button, Some(1))]),
+///     value: "ログイン".into(),
+/// }));
+/// let hidden = Dialog::<Entry, 1>::Entry(Entry).hide();
+/// assert_eq!(hidden, [Command::Close { id: Dialog::<Entry, 1>::to_dom() }]);
+/// assert_eq!(dialog.hide()[1..], dialog.reset());
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dialog<E, const N: u32> {
+    Authentication(Authentication),
+    Entry(E),
+}
+
+impl<E, const N: u32> Dialog<E, N> {
     pub fn to_dom() -> Id {
         Id::new(&[(Tag::Dialog, None)])
     }
+}
 
-    pub fn from_dom(id: &Id) -> Option<Self> {
-        (*id == Self::to_dom()).then_some(Self)
+impl<E: Content, const N: u32> Dialog<E, N> {
+    pub fn display(&self, language: Language) -> &'static str {
+        match self {
+            Self::Authentication(authentication) => authentication.display(language),
+            Self::Entry(entry) => entry.display(language),
+        }
     }
 
-    pub fn show() -> Command {
-        Command::ShowModal { id: Self::to_dom() }
+    pub fn show(&self, language: Language) -> Vec<Command> {
+        let mut commands = match self {
+            Self::Authentication(authentication) => {
+                let mut commands = E::conceal();
+                commands.extend(authentication.reveal());
+                commands
+            }
+            Self::Entry(entry) => {
+                let mut commands = Authentication::conceal();
+                commands.extend(entry.reveal());
+                commands
+            }
+        };
+        commands.push(Command::SetText {
+            id:    Submit::<N>::to_dom(),
+            value: String::from(self.display(language)),
+        });
+        commands.push(Command::ShowModal { id: Self::to_dom() });
+        commands
     }
 
-    pub fn hide() -> Command {
-        Command::Close { id: Self::to_dom() }
+    pub fn hide(&self) -> Vec<Command> {
+        let mut commands = vec![Command::Close { id: Self::to_dom() }];
+        commands.extend(self.reset());
+        commands
+    }
+
+    pub fn reset(&self) -> Vec<Command> {
+        match self {
+            Self::Authentication(authentication) => authentication.reset(),
+            Self::Entry(_) => vec![],
+        }
     }
 }
 
-// --- password ---
+// --- authentication ---
 
-/// ```
-/// # use app::host::{Command, dom::{Id, Tag}};
-/// # use app::object::Password;
-/// assert_eq!(
-///     Password::<2>::to_dom(),
-///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(2)), (Tag::Input, Some(1))])
-/// );
-/// assert_eq!(Password::<2>::from_dom(&Password::<2>::to_dom()), Some(Password));
-/// assert_eq!(
-///     Password::<2>::clear(),
-///     Command::SetValue { id: Password::<2>::to_dom(), value: String::new() }
-/// );
-/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Password<const N: u32>;
+pub struct Authentication;
 
-impl<const N: u32> Password<N> {
+impl Authentication {
     const ENTRY: u32 = 1;
 
-    pub fn to_dom() -> Id {
-        let mut id = Dialog::to_dom();
-        id.0.extend([
-            Segment { tag: Tag::Label, n: Some(N) },
-            Segment { tag: Tag::Input, n: Some(Self::ENTRY) },
-        ]);
+    fn to_dom(field: Field) -> Id {
+        Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(field.number()))])
+    }
+
+    fn to_input(field: Field) -> Id {
+        let mut id = Self::to_dom(field);
+        id.0.push(Segment {
+            tag: Tag::Input,
+            n:   (field == Field::Password).then_some(Self::ENTRY),
+        });
         id
     }
 
-    pub fn from_dom(id: &Id) -> Option<Self> {
-        (*id == Self::to_dom()).then_some(Self)
+    fn display(&self, language: Language) -> &'static str {
+        match language {
+            Language::En(_) => "Login",
+            Language::Ja => "ログイン",
+        }
     }
 
-    pub fn clear() -> Command {
-        Command::SetValue { id: Self::to_dom(), value: String::new() }
+    fn reveal(&self) -> Vec<Command> {
+        Self::draw(false)
+    }
+
+    fn conceal() -> Vec<Command> {
+        Self::draw(true)
+    }
+
+    fn draw(concealed: bool) -> Vec<Command> {
+        Field::list()
+            .iter()
+            .flat_map(|&field| {
+                [
+                    toggle(Self::to_dom(field), Attribute::Hidden, concealed),
+                    toggle(Self::to_input(field), Attribute::Disabled, concealed),
+                ]
+            })
+            .collect()
+    }
+
+    fn reset(&self) -> Vec<Command> {
+        vec![
+            Command::SetValue { id: Self::to_input(Field::Password), value: String::new() },
+            toggle(Self::to_input(Field::Create), Attribute::Checked, false),
+        ]
     }
 }
 
@@ -422,13 +493,32 @@ pub struct Submit<const N: u32>;
 
 impl<const N: u32> Submit<N> {
     pub fn to_dom() -> Id {
-        let mut id = Dialog::to_dom();
-        id.0.push(Segment { tag: Tag::Button, n: (N > 0).then_some(N) });
-        id
+        Id::new(&[(Tag::Dialog, None), (Tag::Button, (N > 0).then_some(N))])
     }
 
     pub fn from_dom(id: &Id) -> Option<Self> {
         (*id == Self::to_dom()).then_some(Self)
+    }
+}
+
+/// ```
+/// # use app::host::{Attribute, Command, dom::{Id, Tag}};
+/// # use app::object::toggle;
+/// let id = Id::new(&[(Tag::Dialog, None)]);
+/// assert_eq!(
+///     toggle(id.clone(), Attribute::Hidden, true),
+///     Command::SetAttribute { id: id.clone(), attribute: Attribute::Hidden, value: String::new() }
+/// );
+/// assert_eq!(
+///     toggle(id.clone(), Attribute::Hidden, false),
+///     Command::RemoveAttribute { id, attribute: Attribute::Hidden }
+/// );
+/// ```
+pub fn toggle(id: Id, attribute: Attribute, on: bool) -> Command {
+    if on {
+        Command::SetAttribute { id, attribute, value: String::new() }
+    } else {
+        Command::RemoveAttribute { id, attribute }
     }
 }
 
@@ -620,23 +710,105 @@ mod preservation_tests {
 #[cfg(test)]
 mod dialog_tests {
     use super::*;
+    use crate::En;
 
-    #[test]
-    fn password_and_submit_sit_under_the_dialog_at_the_number_given_by_their_type() {
-        assert_eq!(
-            Password::<3>::to_dom(),
-            Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(3)), (Tag::Input, Some(1))])
-        );
-        assert_eq!(Submit::<2>::to_dom(), Id::new(&[(Tag::Dialog, None), (Tag::Button, Some(2))]));
+    struct Entry;
+
+    impl Content for Entry {
+        fn display(&self, _: Language) -> &'static str {
+            "Save"
+        }
+
+        fn reveal(&self) -> Vec<Command> {
+            vec![Command::SetText {
+                id:    Id::new(&[(Tag::Dialog, None), (Tag::H3, None)]),
+                value: String::from("revealed"),
+            }]
+        }
+
+        fn conceal() -> Vec<Command> {
+            vec![Command::SetText {
+                id:    Id::new(&[(Tag::Dialog, None), (Tag::H3, None)]),
+                value: String::new(),
+            }]
+        }
+    }
+
+    type Subject = Dialog<Entry, 2>;
+
+    fn state(commands: &[Command], id: &Id, attribute: Attribute) -> Option<bool> {
+        commands.iter().rev().find_map(|command| match command {
+            Command::SetAttribute { id: i, attribute: a, .. } if i == id && *a == attribute => {
+                Some(true)
+            }
+            Command::RemoveAttribute { id: i, attribute: a } if i == id && *a == attribute => {
+                Some(false)
+            }
+            _ => None,
+        })
     }
 
     #[test]
-    fn ids_of_other_numbers_belong_to_no_password_or_submit() {
-        assert_eq!(Password::<2>::from_dom(&Password::<1>::to_dom()), None);
+    fn showing_one_content_conceals_the_other() {
+        for language in [Language::Ja, Language::En(En::Gb)] {
+            for (dialog, authenticating) in
+                [(Subject::Authentication(Authentication), true), (Subject::Entry(Entry), false)]
+            {
+                let commands = dialog.show(language);
+                for &field in Field::list() {
+                    let label = Authentication::to_dom(field);
+                    let input = Authentication::to_input(field);
+                    assert_eq!(state(&commands, &label, Attribute::Hidden), Some(!authenticating));
+                    assert_eq!(
+                        state(&commands, &input, Attribute::Disabled),
+                        Some(!authenticating)
+                    );
+                }
+                let heading = if authenticating { "" } else { "revealed" };
+                assert!(commands.contains(&Command::SetText {
+                    id:    Id::new(&[(Tag::Dialog, None), (Tag::H3, None)]),
+                    value: String::from(heading),
+                }));
+                assert!(commands.contains(&Command::SetText {
+                    id:    Submit::<2>::to_dom(),
+                    value: String::from(dialog.display(language)),
+                }));
+                assert_eq!(commands.last(), Some(&Command::ShowModal { id: Subject::to_dom() }));
+            }
+        }
+    }
+
+    #[test]
+    fn hiding_authentication_closes_first_and_forgets_the_password_and_the_creation() {
+        assert_eq!(
+            Subject::Authentication(Authentication).hide(),
+            [
+                Command::Close { id: Subject::to_dom() },
+                Command::SetValue {
+                    id:    Id::new(&[
+                        (Tag::Dialog, None),
+                        (Tag::Label, Some(2)),
+                        (Tag::Input, Some(1))
+                    ]),
+                    value: String::new(),
+                },
+                Command::RemoveAttribute {
+                    id:        Id::new(&[
+                        (Tag::Dialog, None),
+                        (Tag::Label, Some(3)),
+                        (Tag::Input, None)
+                    ]),
+                    attribute: Attribute::Checked,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn ids_of_other_numbers_belong_to_no_submit() {
         assert_eq!(Submit::<1>::from_dom(&Submit::<0>::to_dom()), None);
         assert_eq!(Submit::<0>::from_dom(&Submit::<1>::to_dom()), None);
-        assert_eq!(Dialog::from_dom(&Submit::<1>::to_dom()), None);
-        assert_eq!(Password::<2>::from_dom(&Dialog::to_dom()), None);
+        assert_eq!(Submit::<1>::from_dom(&Subject::to_dom()), None);
     }
 }
 

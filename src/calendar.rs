@@ -144,6 +144,12 @@ impl Output for Cell {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    Existing(u32),
+    New(Vec<Cell>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Appointment {
     pub cells:    Vec<Cell>,
     pub start:    Length,

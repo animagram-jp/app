@@ -1,4 +1,4 @@
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
     cmp::PartialEq,
@@ -10,12 +10,39 @@ use core::{
 
 use crate::{
     ColorScheme, Language,
-    coc7th::investigator::{Possession, Profile, Section, join, sheet},
-    host::dom::{Id, Tag},
-    object::{Dialog, Field, Password, Preservation, Submit, Toast, ToastPart},
+    coc7th::{
+        Entry,
+        investigator::{Possession, Profile, Section, join, sheet},
+    },
+    host::{
+        Attribute, Command,
+        dom::{Id, Tag},
+    },
+    object::{self, Content, Field, Preservation, Submit, Toast, ToastPart, toggle},
 };
 
 pub const INVESTIGATOR_OPTIONS: u32 = 4;
+
+pub type Dialog = object::Dialog<Entry, 0>;
+
+impl Content for Entry {
+    fn display(&self, _: Language) -> &'static str {
+        ""
+    }
+
+    fn reveal(&self) -> Vec<Command> {
+        Vec::new()
+    }
+
+    fn conceal() -> Vec<Command> {
+        Vec::from([
+            Command::SetText { id: Page::DialogHeading.to_dom(), value: String::new() },
+            toggle(Page::DialogOptions.to_dom(), Attribute::Hidden, true),
+            toggle(Page::DialogNumber.to_dom(), Attribute::Hidden, true),
+            toggle(Page::DialogNumberInput.to_dom(), Attribute::Disabled, true),
+        ])
+    }
+}
 
 crate::enumerate! {
     pub HeaderButton(u8) {
@@ -451,9 +478,6 @@ impl Page {
             Self::Credential(field) => dialog(&[(Tag::Label, Some(to_label(field) as u32))]),
             Self::CredentialName(field) => {
                 dialog(&[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
-            }
-            Self::CredentialInput(Field::Password) => {
-                Password::<{ DialogLabel::Password as u32 }>::to_dom()
             }
             Self::CredentialInput(field) => dialog(&[
                 (Tag::Label, Some(to_label(field) as u32)),
