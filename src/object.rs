@@ -22,7 +22,7 @@ use crate::{
     file_store::FileStore,
     host::{
         Attribute, Command, FnName,
-        dom::{Id, Tag},
+        dom::{Id, Segment, Tag},
     },
     time::{Stamp, Zone, from_unix_timestamp_in_ms},
 };
@@ -337,12 +337,105 @@ impl<const N: u32> Preservation<N> {
     }
 }
 
+// --- dialog ---
+
+/// ```
+/// # use app::host::{Command, dom::{Id, Tag}};
+/// # use app::object::Dialog;
+/// assert_eq!(Dialog::to_dom(), Id::new(&[(Tag::Dialog, None)]));
+/// assert_eq!(Dialog::from_dom(&Dialog::to_dom()), Some(Dialog));
+/// assert_eq!(Dialog::show(), Command::ShowModal { id: Dialog::to_dom() });
+/// assert_eq!(Dialog::close(), Command::Close { id: Dialog::to_dom() });
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dialog;
+
+impl Dialog {
+    pub fn to_dom() -> Id {
+        Id::new(&[(Tag::Dialog, None)])
+    }
+
+    pub fn from_dom(id: &Id) -> Option<Self> {
+        (*id == Self::to_dom()).then_some(Self)
+    }
+
+    pub fn show() -> Command {
+        Command::ShowModal { id: Self::to_dom() }
+    }
+
+    pub fn close() -> Command {
+        Command::Close { id: Self::to_dom() }
+    }
+}
+
+// --- password ---
+
+/// ```
+/// # use app::host::{Command, dom::{Id, Tag}};
+/// # use app::object::Password;
+/// assert_eq!(
+///     Password::<2>::to_dom(),
+///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(2)), (Tag::Input, Some(1))])
+/// );
+/// assert_eq!(Password::<2>::from_dom(&Password::<2>::to_dom()), Some(Password));
+/// assert_eq!(
+///     Password::<2>::clear(),
+///     Command::SetValue { id: Password::<2>::to_dom(), value: String::new() }
+/// );
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Password<const N: u32>;
+
+impl<const N: u32> Password<N> {
+    const ENTRY: u32 = 1;
+
+    pub fn to_dom() -> Id {
+        let mut id = Dialog::to_dom();
+        id.0.extend([
+            Segment { tag: Tag::Label, n: Some(N) },
+            Segment { tag: Tag::Input, n: Some(Self::ENTRY) },
+        ]);
+        id
+    }
+
+    pub fn from_dom(id: &Id) -> Option<Self> {
+        (*id == Self::to_dom()).then_some(Self)
+    }
+
+    pub fn clear() -> Command {
+        Command::SetValue { id: Self::to_dom(), value: String::new() }
+    }
+}
+
+// --- submit ---
+
+/// ```
+/// # use app::host::dom::{Id, Tag};
+/// # use app::object::Submit;
+/// assert_eq!(Submit::<1>::to_dom(), Id::new(&[(Tag::Dialog, None), (Tag::Button, Some(1))]));
+/// assert_eq!(Submit::<0>::to_dom(), Id::new(&[(Tag::Dialog, None), (Tag::Button, None)]));
+/// assert_eq!(Submit::<1>::from_dom(&Submit::<1>::to_dom()), Some(Submit));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Submit<const N: u32>;
+
+impl<const N: u32> Submit<N> {
+    pub fn to_dom() -> Id {
+        let mut id = Dialog::to_dom();
+        id.0.push(Segment { tag: Tag::Button, n: (N > 0).then_some(N) });
+        id
+    }
+
+    pub fn from_dom(id: &Id) -> Option<Self> {
+        (*id == Self::to_dom()).then_some(Self)
+    }
+}
+
 #[cfg(test)]
 mod toast_tests {
     use alloc::format;
 
     use super::*;
-    use crate::host::dom::Segment;
 
     #[test]
     fn every_toast_part_survives_the_dom_round_trip_under_a_distinct_id() {
@@ -437,5 +530,28 @@ mod preservation_tests {
                 assert_eq!(preservation.draw(), expected, "{from:?} -> {to:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dialog_tests {
+    use super::*;
+
+    #[test]
+    fn password_and_submit_sit_under_the_dialog_at_the_number_given_by_their_type() {
+        assert_eq!(
+            Password::<3>::to_dom(),
+            Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(3)), (Tag::Input, Some(1))])
+        );
+        assert_eq!(Submit::<2>::to_dom(), Id::new(&[(Tag::Dialog, None), (Tag::Button, Some(2))]));
+    }
+
+    #[test]
+    fn ids_of_other_numbers_belong_to_no_password_or_submit() {
+        assert_eq!(Password::<2>::from_dom(&Password::<1>::to_dom()), None);
+        assert_eq!(Submit::<1>::from_dom(&Submit::<0>::to_dom()), None);
+        assert_eq!(Submit::<0>::from_dom(&Submit::<1>::to_dom()), None);
+        assert_eq!(Dialog::from_dom(&Submit::<1>::to_dom()), None);
+        assert_eq!(Password::<2>::from_dom(&Dialog::to_dom()), None);
     }
 }

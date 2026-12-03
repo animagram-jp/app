@@ -13,7 +13,7 @@ use crate::{
     ColorScheme, Language,
     credential::Field,
     host::dom::{Id, Tag},
-    object::{Preservation, Toast, ToastPart},
+    object::{self, Preservation, Toast, ToastPart},
 };
 
 crate::enumerate! {
@@ -350,12 +350,15 @@ impl Target {
                 },
             ),
             Self::Preview => list(SurfaceList::Preview, None),
-            Self::Modal => Vec::from([(Tag::Dialog, None)]),
+            Self::Modal => return object::Dialog::to_dom(),
             Self::Credential(field) => {
                 join(dialog(), &[(Tag::Label, Some(to_label(field) as u32))])
             }
             Self::CredentialName(field) => {
                 join(dialog(), &[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
+            }
+            Self::CredentialInput(Field::Password) => {
+                return object::Password::<{ DialogLabel::Password as u32 }>::to_dom();
             }
             Self::CredentialInput(field) => join(
                 dialog(),
@@ -400,7 +403,7 @@ impl Target {
                 join(option(EditField::SpatialCoverage), &[(Tag::Option, Some(n))])
             }
             Self::EditMessage => join(dialog(), &[(Tag::Output, None)]),
-            Self::Submit(_) => join(dialog(), &[(Tag::Button, Some(DialogButton::Submit as u32))]),
+            Self::Submit(_) => return object::Submit::<{ DialogButton::Submit as u32 }>::to_dom(),
             Self::Delete => join(dialog(), &[(Tag::Button, Some(DialogButton::Delete as u32))]),
             Self::Toast(part) => return Toast::to_dom(part),
         };

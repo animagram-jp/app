@@ -13,7 +13,7 @@ use crate::{
     coc7th::investigator::{Possession, Profile, Section, join, sheet},
     credential::Field,
     host::dom::{Id, Tag},
-    object::{Preservation, Toast, ToastPart},
+    object::{Dialog, Password, Preservation, Submit, Toast, ToastPart},
 };
 
 pub const INVESTIGATOR_OPTIONS: u32 = 4;
@@ -459,10 +459,13 @@ impl Page {
             Self::ChatSend => {
                 main(&[(Tag::Section, Some(MainSection::ChatBox as u32)), (Tag::Button, None)])
             }
-            Self::Dialog => dialog(&[]),
+            Self::Dialog => Dialog::to_dom(),
             Self::Credential(field) => dialog(&[(Tag::Label, Some(to_label(field) as u32))]),
             Self::CredentialName(field) => {
                 dialog(&[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
+            }
+            Self::CredentialInput(Field::Password) => {
+                Password::<{ DialogLabel::Password as u32 }>::to_dom()
             }
             Self::CredentialInput(field) => dialog(&[
                 (Tag::Label, Some(to_label(field) as u32)),
@@ -474,7 +477,7 @@ impl Page {
             Self::DialogNumberInput => {
                 dialog(&[(Tag::Label, Some(DialogLabel::Number as u32)), (Tag::Input, None)])
             }
-            Self::DialogSubmit => dialog(&[(Tag::Button, None)]),
+            Self::DialogSubmit => Submit::<0>::to_dom(),
             Self::Create => dialog(&[(Tag::Label, Some(DialogLabel::Create as u32))]),
             Self::CreateInput => {
                 dialog(&[(Tag::Label, Some(DialogLabel::Create as u32)), (Tag::Input, None)])
