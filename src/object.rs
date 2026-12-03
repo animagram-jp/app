@@ -345,7 +345,7 @@ impl<const N: u32> Preservation<N> {
 /// assert_eq!(Dialog::to_dom(), Id::new(&[(Tag::Dialog, None)]));
 /// assert_eq!(Dialog::from_dom(&Dialog::to_dom()), Some(Dialog));
 /// assert_eq!(Dialog::show(), Command::ShowModal { id: Dialog::to_dom() });
-/// assert_eq!(Dialog::close(), Command::Close { id: Dialog::to_dom() });
+/// assert_eq!(Dialog::hide(), Command::Close { id: Dialog::to_dom() });
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dialog;
@@ -363,7 +363,7 @@ impl Dialog {
         Command::ShowModal { id: Self::to_dom() }
     }
 
-    pub fn close() -> Command {
+    pub fn hide() -> Command {
         Command::Close { id: Self::to_dom() }
     }
 }

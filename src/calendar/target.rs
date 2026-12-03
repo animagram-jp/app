@@ -279,7 +279,7 @@ impl Target {
         };
         let join = |mut path: Vec<(Tag, Option<u32>)>, tail: &[(Tag, Option<u32>)]| {
             path.extend_from_slice(tail);
-            path
+            Id::new(&path)
         };
         let axis_tail = |axis: Axis, tag: Tag| {
             let n = AXES.iter().position(|a| *a == axis).map_or(0, |i| i as u32 + 1);
@@ -290,10 +290,10 @@ impl Target {
             path.extend([(Tag::Dl, None), (Tag::Dd, Some(field.number())), (Tag::Select, None)]);
             path
         };
-        let path = match self {
-            Self::Html => Vec::from([(Tag::Html, None)]),
-            Self::Body => Vec::from([(Tag::Body, None)]),
-            Self::Title => Vec::from([(Tag::Header, None), (Tag::Span, None), (Tag::Strong, None)]),
+        match self {
+            Self::Html => Id::new(&[(Tag::Html, None)]),
+            Self::Body => Id::new(&[(Tag::Body, None)]),
+            Self::Title => Id::new(&[(Tag::Header, None), (Tag::Span, None), (Tag::Strong, None)]),
             Self::Axis(axis) => axis_tail(axis, Tag::Input),
             Self::AxisName(axis) => axis_tail(axis, Tag::Span),
             Self::Step(button) => join(
@@ -302,9 +302,7 @@ impl Target {
             ),
             Self::Zoom => join(header(), &[(Tag::Input, Some(HeaderInput::Zoom as u32))]),
             Self::Reload => join(header(), &[(Tag::Button, Some(HeaderButton::Reload as u32))]),
-            Self::Preservation => {
-                return Preservation::<{ HeaderInput::Preservation as u32 }>::to_dom();
-            }
+            Self::Preservation => Preservation::<{ HeaderInput::Preservation as u32 }>::to_dom(),
             Self::Import => join(header(), &[(Tag::Input, Some(HeaderInput::Import as u32))]),
             Self::LanguageOption(l) => join(
                 header(),
@@ -320,25 +318,25 @@ impl Target {
             ),
             Self::Unlock => join(header(), &[(Tag::Label, None), (Tag::Input, None)]),
             Self::UnlockName => join(header(), &[(Tag::Label, None), (Tag::Span, None)]),
-            Self::TimeAxis => Vec::from([(Tag::Main, None), (Tag::Ol, None)]),
-            Self::AxisLabel(side, row) => Vec::from([
+            Self::TimeAxis => Id::new(&[(Tag::Main, None), (Tag::Ol, None)]),
+            Self::AxisLabel(side, row) => Id::new(&[
                 (Tag::Main, None),
                 (Tag::Ol, None),
                 (Tag::Li, Some(row)),
                 (Tag::Span, Some(side)),
             ]),
-            Self::Surface => surface(),
+            Self::Surface => Id::new(&surface()),
             Self::DayList => join(surface(), &[(Tag::Ol, Some(SurfaceList::Day as u32))]),
             Self::BandList => join(surface(), &[(Tag::Ol, Some(SurfaceList::Band as u32))]),
-            Self::Day(n) => list(SurfaceList::Day, Some(n)),
+            Self::Day(n) => Id::new(&list(SurfaceList::Day, Some(n))),
             Self::DayTitle(n) => join(list(SurfaceList::Day, Some(n)), &[(Tag::H3, None)]),
-            Self::Location(n) => list(SurfaceList::Location, Some(n)),
+            Self::Location(n) => Id::new(&list(SurfaceList::Location, Some(n))),
             Self::LocationName(n) => {
                 join(list(SurfaceList::Location, Some(n)), &[(Tag::Strong, None)])
             }
-            Self::Band(n) => list(SurfaceList::Band, Some(n)),
+            Self::Band(n) => Id::new(&list(SurfaceList::Band, Some(n))),
             Self::BandLabel(n) => join(list(SurfaceList::Band, Some(n)), &[(Tag::Span, None)]),
-            Self::Card(n) => list(SurfaceList::Card, Some(n)),
+            Self::Card(n) => Id::new(&list(SurfaceList::Card, Some(n))),
             Self::CardPart(n, part) => join(
                 list(SurfaceList::Card, Some(n)),
                 match part {
@@ -349,8 +347,8 @@ impl Target {
                     CardPart::Note => &[(Tag::P, Some(3))],
                 },
             ),
-            Self::Preview => list(SurfaceList::Preview, None),
-            Self::Modal => return object::Dialog::to_dom(),
+            Self::Preview => Id::new(&list(SurfaceList::Preview, None)),
+            Self::Modal => object::Dialog::to_dom(),
             Self::Credential(field) => {
                 join(dialog(), &[(Tag::Label, Some(to_label(field) as u32))])
             }
@@ -358,7 +356,7 @@ impl Target {
                 join(dialog(), &[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
             }
             Self::CredentialInput(Field::Password) => {
-                return object::Password::<{ DialogLabel::Password as u32 }>::to_dom();
+                object::Password::<{ DialogLabel::Password as u32 }>::to_dom()
             }
             Self::CredentialInput(field) => join(
                 dialog(),
@@ -372,7 +370,7 @@ impl Target {
                 dialog(),
                 &[(Tag::Label, Some(DialogLabel::Create as u32)), (Tag::Input, None)],
             ),
-            Self::Form => Vec::from([(Tag::Form, None)]),
+            Self::Form => Id::new(&[(Tag::Form, None)]),
             Self::EditList => join(dialog(), &[(Tag::Dl, None)]),
             Self::EditHeading => join(dialog(), &[(Tag::Header, None), (Tag::H3, None)]),
             Self::EditField(field) => {
@@ -385,9 +383,10 @@ impl Target {
                     EditField::Date | EditField::Start | EditField::End => None,
                     _ => Some(Tag::Input),
                 };
-                let mut path = join(dialog(), &[(Tag::Dl, None), (Tag::Dd, Some(n))]);
+                let mut path = dialog();
+                path.extend([(Tag::Dl, None), (Tag::Dd, Some(n))]);
                 path.extend(tail.map(|tag| (tag, None)));
-                path
+                Id::new(&path)
             }
             Self::EditPart(field, part) => join(
                 dialog(),
@@ -403,11 +402,10 @@ impl Target {
                 join(option(EditField::SpatialCoverage), &[(Tag::Option, Some(n))])
             }
             Self::EditMessage => join(dialog(), &[(Tag::Output, None)]),
-            Self::Submit(_) => return object::Submit::<{ DialogButton::Submit as u32 }>::to_dom(),
+            Self::Submit(_) => object::Submit::<{ DialogButton::Submit as u32 }>::to_dom(),
             Self::Delete => join(dialog(), &[(Tag::Button, Some(DialogButton::Delete as u32))]),
-            Self::Toast(part) => return Toast::to_dom(part),
-        };
-        Id::new(&path)
+            Self::Toast(part) => Toast::to_dom(part),
+        }
     }
 
     pub fn from_dom(id: &Id) -> Option<Self> {
