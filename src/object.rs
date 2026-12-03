@@ -230,11 +230,7 @@ impl List {
         (1..=self.maximum)
             .map(|n| {
                 let id = self.to_dom(n);
-                if n <= count {
-                    Command::RemoveAttribute { id, attribute: Attribute::Hidden }
-                } else {
-                    Command::SetAttribute { id, attribute: Attribute::Hidden, value: String::new() }
-                }
+                Command::toggle(id, Attribute::Hidden, n > count)
             })
             .collect()
     }
@@ -329,12 +325,7 @@ impl<const N: u32> Preservation<N> {
     }
 
     pub fn draw(&self) -> Command {
-        let id = Self::to_dom();
-        if self.saved() {
-            Command::SetAttribute { id, attribute: Attribute::Checked, value: String::new() }
-        } else {
-            Command::RemoveAttribute { id, attribute: Attribute::Checked }
-        }
+        Command::toggle(Self::to_dom(), Attribute::Checked, self.saved())
     }
 }
 
@@ -491,8 +482,8 @@ impl Authentication {
             .iter()
             .flat_map(|&field| {
                 [
-                    toggle(Self::to_dom(field), Attribute::Hidden, concealed),
-                    toggle(Self::to_input(field), Attribute::Disabled, concealed),
+                    Command::toggle(Self::to_dom(field), Attribute::Hidden, concealed),
+                    Command::toggle(Self::to_input(field), Attribute::Disabled, concealed),
                 ]
             })
             .collect()
@@ -501,7 +492,7 @@ impl Authentication {
     fn reset(&self) -> Vec<Command> {
         vec![
             Command::SetValue { id: Self::to_input(Field::Password), value: String::new() },
-            toggle(Self::to_input(Field::Create), Attribute::Checked, false),
+            Command::toggle(Self::to_input(Field::Create), Attribute::Checked, false),
         ]
     }
 }
@@ -525,27 +516,6 @@ impl<const N: u32> Submit<N> {
 
     pub fn from_dom(id: &Id) -> Option<Self> {
         (*id == Self::to_dom()).then_some(Self)
-    }
-}
-
-/// ```
-/// # use app::host::{Attribute, Command, dom::{Id, Tag}};
-/// # use app::object::toggle;
-/// let id = Id::new(&[(Tag::Dialog, None)]);
-/// assert_eq!(
-///     toggle(id.clone(), Attribute::Hidden, true),
-///     Command::SetAttribute { id: id.clone(), attribute: Attribute::Hidden, value: String::new() }
-/// );
-/// assert_eq!(
-///     toggle(id.clone(), Attribute::Hidden, false),
-///     Command::RemoveAttribute { id, attribute: Attribute::Hidden }
-/// );
-/// ```
-pub fn toggle(id: Id, attribute: Attribute, on: bool) -> Command {
-    if on {
-        Command::SetAttribute { id, attribute, value: String::new() }
-    } else {
-        Command::RemoveAttribute { id, attribute }
     }
 }
 

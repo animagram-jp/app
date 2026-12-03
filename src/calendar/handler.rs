@@ -31,9 +31,7 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{
-        self, Authentication, Field, Form, List, Preservation, Record, Toast, ToastPart, toggle,
-    },
+    object::{self, Authentication, Field, Form, List, Preservation, Record, Toast, ToastPart},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -582,7 +580,7 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         };
         vec![
-            toggle(Target::Preview.to_dom(), Attribute::Hidden, false),
+            Command::toggle(Target::Preview.to_dom(), Attribute::Hidden, false),
             style(
                 Target::Preview.to_dom(),
                 StyleProperty::Translate,
@@ -604,7 +602,7 @@ impl<S: FileStore> Handler<S> {
         let Some(create) = self.create.take() else {
             return vec![];
         };
-        let mut commands = vec![toggle(Target::Preview.to_dom(), Attribute::Hidden, true)];
+        let mut commands = vec![Command::toggle(Target::Preview.to_dom(), Attribute::Hidden, true)];
         if !create.moved || create.anchor == create.current {
             commands.extend(self.create_commands());
             return commands;
@@ -764,7 +762,7 @@ impl<S: FileStore> Handler<S> {
 
     fn release(&self, dialog: &Dialog) -> Option<Command> {
         (matches!(dialog, Dialog::Authentication(_)) && !self.keyring.is_unlocked())
-            .then(|| toggle(Target::Unlock.to_dom(), Attribute::Checked, false))
+            .then(|| Command::toggle(Target::Unlock.to_dom(), Attribute::Checked, false))
     }
 
     fn reject(message: &str) -> Vec<Command> {
@@ -845,7 +843,7 @@ impl<S: FileStore> Handler<S> {
         let Some(drag) = self.drag.take() else {
             self.create = None;
             self.pending_tap = None;
-            return vec![toggle(Target::Preview.to_dom(), Attribute::Hidden, true)];
+            return vec![Command::toggle(Target::Preview.to_dom(), Attribute::Hidden, true)];
         };
         let mut commands = self.release_commands(&drag);
         commands.extend(self.card_commands());
@@ -1107,7 +1105,7 @@ impl<S: FileStore> Handler<S> {
             );
         for (target, tag) in options {
             commands.push(Command::SetText { id: target.to_dom(), value: tag.label.clone() });
-            commands.push(toggle(target.to_dom(), Attribute::Hidden, false));
+            commands.push(Command::toggle(target.to_dom(), Attribute::Hidden, false));
         }
         commands
     }
@@ -1238,7 +1236,7 @@ impl<S: FileStore> Handler<S> {
                 continue;
             };
             placed.push(*band);
-            commands.push(toggle(Target::Band(n).to_dom(), Attribute::Hidden, false));
+            commands.push(Command::toggle(Target::Band(n).to_dom(), Attribute::Hidden, false));
             commands.push(style(
                 Target::Band(n).to_dom(),
                 StyleProperty::Translate,
@@ -1278,7 +1276,7 @@ impl<S: FileStore> Handler<S> {
         }
         let shown = self.bands.borrow().len() as u32;
         for n in placed.len() as u32 + 1..=shown {
-            commands.push(toggle(Target::Band(n).to_dom(), Attribute::Hidden, true));
+            commands.push(Command::toggle(Target::Band(n).to_dom(), Attribute::Hidden, true));
         }
         *self.bands.borrow_mut() = placed;
         commands
@@ -1381,7 +1379,7 @@ impl<S: FileStore> Handler<S> {
         }
         let shown = self.placed.borrow().len() as u32;
         for n in placed.len() as u32 + 1..=shown {
-            commands.push(toggle(Target::Card(n).to_dom(), Attribute::Hidden, true));
+            commands.push(Command::toggle(Target::Card(n).to_dom(), Attribute::Hidden, true));
         }
         *self.placed.borrow_mut() = placed;
         commands
@@ -1640,7 +1638,7 @@ impl<S: FileStore> Handler<S> {
             commands.push(self.location_text(&locations, n));
         }
         for axis in AXES {
-            commands.push(toggle(
+            commands.push(Command::toggle(
                 Target::Axis(axis).to_dom(),
                 Attribute::Checked,
                 axis == self.axis,
@@ -1724,7 +1722,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         if !failed {
             commands.extend(self.load_commands());
         }
-        commands.push(toggle(Target::Body.to_dom(), Attribute::Hidden, false));
+        commands.push(Command::toggle(Target::Body.to_dom(), Attribute::Hidden, false));
         (events, commands)
     }
 
@@ -1985,7 +1983,7 @@ fn style(id: Id, property: StyleProperty, value: StyleValue) -> Command {
 
 fn appearance_commands(color_scheme: ColorScheme) -> Vec<Command> {
     vec![
-        toggle(Target::AppearanceOption(color_scheme).to_dom(), Attribute::Checked, true),
+        Command::toggle(Target::AppearanceOption(color_scheme).to_dom(), Attribute::Checked, true),
         Command::SetAttribute {
             id:        Target::Html.to_dom(),
             attribute: Attribute::DataColorScheme,
