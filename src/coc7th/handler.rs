@@ -439,11 +439,11 @@ fn sheet_commands(investigator: &Record<Investigator>, language: Language) -> Ve
         }
     };
     commands.push(text(
-        Management::CreatedAt.dom()[1].clone(),
+        Management::Created.dom()[1].clone(),
         date(investigator.head.get::<Created>().0),
     ));
     commands.push(text(
-        Management::ModifiedAt.dom()[1].clone(),
+        Management::Modified.dom()[1].clone(),
         date(investigator.head.get::<Modified>().0),
     ));
 
@@ -619,12 +619,12 @@ mod handler_tests {
             })
         };
         let mut investigator = Record::new(Investigator::ZERO);
-        assert_eq!(shown(&investigator, Management::CreatedAt), Some(String::new()));
-        assert_eq!(shown(&investigator, Management::ModifiedAt), Some(String::new()));
+        assert_eq!(shown(&investigator, Management::Created), Some(String::new()));
+        assert_eq!(shown(&investigator, Management::Modified), Some(String::new()));
         investigator.head.stamp(946684800000);
         investigator.head.touch(946771200000);
-        assert_eq!(shown(&investigator, Management::CreatedAt), Some(String::from("2000-01-01")));
-        assert_eq!(shown(&investigator, Management::ModifiedAt), Some(String::from("2000-01-02")));
+        assert_eq!(shown(&investigator, Management::Created), Some(String::from("2000-01-01")));
+        assert_eq!(shown(&investigator, Management::Modified), Some(String::from("2000-01-02")));
     }
 
     fn click(handler: &mut Handler<MemoryStore>, id: dom::Id) -> Vec<Command> {
