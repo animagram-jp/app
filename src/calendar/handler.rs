@@ -1454,16 +1454,19 @@ impl<S: FileStore> Handler<S> {
             })
             .collect();
         commands.extend(
-            [Target::Step(StepButton::Today), Target::UnlockName]
-                .into_iter()
-                .chain(Field::list().iter().copied().map(Target::CredentialName))
-                .filter_map(|target| {
+            [Target::Step(StepButton::Today), Target::UnlockName].into_iter().filter_map(
+                |target| {
                     Some(Command::SetText {
                         id:    target.to_dom(),
                         value: target.display(self.language)?.into(),
                     })
-                }),
+                },
+            ),
         );
+        commands.extend(Field::list().iter().map(|&field| Command::SetText {
+            id:    Authentication::to_name(field),
+            value: field.display(self.language).into(),
+        }));
         commands
     }
 
@@ -3896,9 +3899,7 @@ mod tests {
     fn the_dialog_follows_its_opener_and_each_form_reads_only_its_own_fields() {
         let credentials: Vec<(Id, Id)> = Field::list()
             .iter()
-            .map(|&field| {
-                (Target::Credential(field).to_dom(), Target::CredentialInput(field).to_dom())
-            })
+            .map(|&field| (Authentication::to_dom(field), Authentication::to_input(field)))
             .collect();
         let edits: Vec<Id> = EditField::list()
             .iter()

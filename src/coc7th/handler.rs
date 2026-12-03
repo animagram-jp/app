@@ -1007,14 +1007,13 @@ mod handler_tests {
             ));
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
             for &field in Field::list() {
-                dom.push((Page::Credential(field).to_dom(), Attribute::Hidden, true));
-                dom.push((Page::CredentialInput(field).to_dom(), Attribute::Disabled, true));
+                dom.push((Authentication::to_dom(field), Attribute::Hidden, true));
+                dom.push((Authentication::to_input(field), Attribute::Disabled, true));
             }
             dom.push((Page::DialogOptions.to_dom(), Attribute::Hidden, true));
             dom.push((Page::DialogNumber.to_dom(), Attribute::Hidden, true));
             dom.push((Page::DialogNumberInput.to_dom(), Attribute::Disabled, true));
-            let lookup = |dom: &[(dom::Id, Attribute, bool)], page: Page, attribute: Attribute| {
-                let id = page.to_dom();
+            let lookup = |dom: &[(dom::Id, Attribute, bool)], id: dom::Id, attribute: Attribute| {
                 dom.iter().rev().find(|(i, a, _)| *i == id && *a == attribute).is_some_and(|e| e.2)
             };
             let (mut checked, mut open, mut unlocked, mut session) = (false, false, false, false);
@@ -1168,15 +1167,21 @@ mod handler_tests {
                     continue;
                 }
                 for &field in Field::list() {
-                    let label = Page::Credential(field);
-                    let input = Page::CredentialInput(field);
+                    let label = Authentication::to_dom(field);
+                    let input = Authentication::to_input(field);
                     assert!(!lookup(&dom, label, Attribute::Hidden), "{seed} {step}");
                     assert!(!lookup(&dom, input, Attribute::Disabled), "{seed} {step}");
                 }
-                assert!(lookup(&dom, Page::DialogOptions, Attribute::Hidden), "{seed} {step}");
-                assert!(lookup(&dom, Page::DialogNumber, Attribute::Hidden), "{seed} {step}");
                 assert!(
-                    lookup(&dom, Page::DialogNumberInput, Attribute::Disabled),
+                    lookup(&dom, Page::DialogOptions.to_dom(), Attribute::Hidden),
+                    "{seed} {step}"
+                );
+                assert!(
+                    lookup(&dom, Page::DialogNumber.to_dom(), Attribute::Hidden),
+                    "{seed} {step}"
+                );
+                assert!(
+                    lookup(&dom, Page::DialogNumberInput.to_dom(), Attribute::Disabled),
                     "{seed} {step}"
                 );
             }

@@ -18,7 +18,7 @@ use crate::{
         Attribute, Command,
         dom::{Id, Tag},
     },
-    object::{self, Authentication, Content, Field, Preservation, Toast, ToastPart, toggle},
+    object::{self, Authentication, Content, Preservation, Toast, ToastPart, toggle},
 };
 
 crate::enumerate! {
@@ -246,9 +246,6 @@ pub enum Target {
     CardPart(u32, CardPart),
     Preview,
     Modal,
-    Credential(Field),
-    CredentialName(Field),
-    CredentialInput(Field),
     Form,
     EditList,
     EditHeading,
@@ -269,7 +266,6 @@ impl Target {
             (Self::Step(StepButton::Today), Language::En(_)) => Some("Today"),
             (Self::Step(StepButton::Today), Language::Ja) => Some("本日"),
             (Self::UnlockName, _) => Some(Authentication.display(language)),
-            (Self::CredentialName(field), _) => Some(field.display(language)),
             _ => None,
         }
     }
@@ -355,9 +351,6 @@ impl Target {
             ),
             Self::Preview => Id::new(&list(SurfaceList::Preview, None)),
             Self::Modal => Dialog::to_dom(),
-            Self::Credential(field) => Authentication::to_dom(field),
-            Self::CredentialName(field) => Authentication::to_name(field),
-            Self::CredentialInput(field) => Authentication::to_input(field),
             Self::Form => Id::new(&[(Tag::Form, None)]),
             Self::EditList => join(dialog(), &[(Tag::Dl, None)]),
             Self::EditHeading => join(dialog(), &[(Tag::Header, None), (Tag::H3, None)]),
@@ -482,16 +475,6 @@ impl Target {
             [(Tag::Toast, None), ..] => Self::Toast(Toast::from_dom(id)?),
             [(Tag::Dialog, None), rest @ ..] => match rest {
                 [] => Self::Modal,
-                [(Tag::Label, Some(n)), ..] => {
-                    let field = *Field::list().iter().find(|field| field.number() == *n)?;
-                    [
-                        Self::Credential(field),
-                        Self::CredentialName(field),
-                        Self::CredentialInput(field),
-                    ]
-                    .into_iter()
-                    .find(|target| target.to_dom() == *id)?
-                }
                 [(Tag::Dl, None)] => Self::EditList,
                 [(Tag::Header, None), (Tag::H3, None)] => Self::EditHeading,
                 [(Tag::Output, None)] => Self::EditMessage,
@@ -580,13 +563,6 @@ mod tests {
         targets.extend(EditField::list().iter().flat_map(|&field| {
             field.parts().iter().map(move |&part| Target::EditPart(field, part))
         }));
-        targets.extend(Field::list().iter().flat_map(|&field| {
-            [
-                Target::Credential(field),
-                Target::CredentialName(field),
-                Target::CredentialInput(field),
-            ]
-        }));
         targets.extend((1..=4).flat_map(|n| {
             [Target::CategoryOption(n), Target::StatusOption(n), Target::SpatialCoverageOption(n)]
         }));
@@ -654,9 +630,6 @@ mod tests {
             (Target::Step(StepButton::NextPage), "aria-label=\"next page\""),
             (Target::Submit, "type=\"submit\""),
             (Target::Delete, "type=\"button\""),
-            (Target::CredentialInput(Field::Email), "name=\"email\""),
-            (Target::CredentialInput(Field::Password), "name=\"password\""),
-            (Target::CredentialInput(Field::Create), "name=\"create\""),
         ] {
             let tag = opening_tag(&html, &target.to_dom());
             assert!(tag.contains(attribute), "{target:?}: {tag}");

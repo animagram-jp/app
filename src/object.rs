@@ -736,6 +736,9 @@ mod preservation_tests {
 
 #[cfg(test)]
 mod dialog_tests {
+    use alloc::format;
+    use std::fs;
+
     use super::*;
     use crate::En;
 
@@ -829,6 +832,33 @@ mod dialog_tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn every_authentication_part_exists_in_each_html_with_its_form_name() {
+        let opening = |html: &str, id: &Id| {
+            let name =
+                id.0.iter()
+                    .map(|segment| {
+                        let tag = format!("{:?}", segment.tag).to_lowercase();
+                        segment.n.map_or(tag.clone(), |n| format!("{tag}-{n}"))
+                    })
+                    .collect::<Vec<String>>()
+                    .join("_");
+            let at = html.find(&format!("id=\"{name}\"")).expect(&name);
+            let start = html[..at].rfind('<').unwrap();
+            String::from(&html[start..at + html[at..].find('>').unwrap()])
+        };
+        for app in ["calendar", "coc7th"] {
+            let path = format!("{}/distribution/{app}/index.html", env!("CARGO_MANIFEST_DIR"));
+            let html = fs::read_to_string(path).unwrap();
+            for &field in Field::list() {
+                opening(&html, &Authentication::to_dom(field));
+                opening(&html, &Authentication::to_name(field));
+                let input = opening(&html, &Authentication::to_input(field));
+                assert!(input.contains(&format!("name=\"{}\"", field.name())), "{app}: {input}");
+            }
+        }
     }
 
     #[test]

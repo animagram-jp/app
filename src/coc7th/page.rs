@@ -385,7 +385,7 @@ pub fn every_label(language: Language) -> Vec<(Id, &'static str)> {
         .chain(
             Field::list()
                 .iter()
-                .map(|&field| (Page::CredentialName(field).to_dom(), field.display(language))),
+                .map(|&field| (Authentication::to_name(field), field.display(language))),
         )
         .collect()
 }
@@ -407,9 +407,6 @@ pub enum Page {
     ChatInput,
     ChatSend,
     Dialog,
-    Credential(Field),
-    CredentialName(Field),
-    CredentialInput(Field),
     DialogHeading,
     DialogOptions,
     DialogNumber,
@@ -468,9 +465,6 @@ impl Page {
                 main(&[(Tag::Section, Some(MainSection::ChatBox as u32)), (Tag::Button, None)])
             }
             Self::Dialog => Dialog::to_dom(),
-            Self::Credential(field) => Authentication::to_dom(field),
-            Self::CredentialName(field) => Authentication::to_name(field),
-            Self::CredentialInput(field) => Authentication::to_input(field),
             Self::DialogHeading => dialog(&[(Tag::H3, None)]),
             Self::DialogOptions => dialog(&[(Tag::Div, None)]),
             Self::DialogNumber => dialog(&[(Tag::Label, Some(DialogLabel::Number as u32))]),
@@ -543,20 +537,7 @@ impl Page {
                 match (DialogLabel::from(u8::try_from(*n).unwrap()), rest) {
                     (DialogLabel::Number, []) => Self::DialogNumber,
                     (DialogLabel::Number, [(Tag::Input, None)]) => Self::DialogNumberInput,
-                    _ => {
-                        let Some(&field) = Field::list().iter().find(|field| field.number() == *n)
-                        else {
-                            return Some(Self::Dialog);
-                        };
-                        [
-                            Self::Credential(field),
-                            Self::CredentialName(field),
-                            Self::CredentialInput(field),
-                        ]
-                        .into_iter()
-                        .find(|page| page.to_dom() == *id)
-                        .unwrap_or(Self::Dialog)
-                    }
+                    _ => Self::Dialog,
                 }
             }
             [(Tag::Dialog, None), ..] => Self::Dialog,
@@ -591,9 +572,6 @@ impl Page {
             Self::DialogSubmit,
             Self::Form,
         ]);
-        pages.extend(Field::list().iter().flat_map(|&field| {
-            [Self::Credential(field), Self::CredentialName(field), Self::CredentialInput(field)]
-        }));
         pages.extend((1..=INVESTIGATOR_OPTIONS).map(Self::InvestigatorOption));
         pages.extend(Toast::parts().map(Self::Toast));
         pages.extend(Language::list().iter().map(|&l| Self::LanguageOption(l)));
@@ -643,9 +621,6 @@ mod tests {
             (Page::Import, "type=\"file\""),
             (Page::Sheet, "aria-label=\"Character Sheet\""),
             (Page::ChatLog, "aria-label=\"Chat Log\""),
-            (Page::CredentialInput(Field::Email), "name=\"email\""),
-            (Page::CredentialInput(Field::Password), "name=\"password\""),
-            (Page::CredentialInput(Field::Create), "name=\"create\""),
             (Page::DialogNumberInput, "inputmode=\"numeric\""),
         ] {
             let tag = opening_tag(&html, &page.to_dom());
