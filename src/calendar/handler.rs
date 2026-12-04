@@ -1667,11 +1667,18 @@ impl<S: FileStore> Handler<S> {
             commands.push(self.location_text(&locations, n));
         }
         for axis in AXES {
-            commands.push(Command::toggle(
-                Target::Axis(axis).to_dom(),
-                Attribute::Checked,
-                axis == self.axis,
-            ));
+            commands.push(if axis == self.axis {
+                Command::SetAttribute {
+                    id:        Target::Axis(axis).to_dom(),
+                    attribute: Attribute::Checked,
+                    value:     String::new(),
+                }
+            } else {
+                Command::RemoveAttribute {
+                    id:        Target::Axis(axis).to_dom(),
+                    attribute: Attribute::Checked,
+                }
+            });
         }
         if !self.month() {
             commands.extend(self.axis_commands());

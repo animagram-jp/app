@@ -39,28 +39,6 @@ pub enum Command {
     SetTimeout { request: u32, delay_in_ms: u32 },
 }
 
-impl Command {
-    /// ```
-    /// # use app::host::{Attribute, Command, dom::{Id, Tag}};
-    /// let id = Id::new(&[(Tag::Dialog, None)]);
-    /// assert_eq!(
-    ///     Command::toggle(id.clone(), Attribute::Hidden, true),
-    ///     Command::SetAttribute { id: id.clone(), attribute: Attribute::Hidden, value: String::new() }
-    /// );
-    /// assert_eq!(
-    ///     Command::toggle(id.clone(), Attribute::Hidden, false),
-    ///     Command::RemoveAttribute { id, attribute: Attribute::Hidden }
-    /// );
-    /// ```
-    pub fn toggle(id: dom::Id, attribute: Attribute, on: bool) -> Self {
-        if on {
-            Self::SetAttribute { id, attribute, value: String::new() }
-        } else {
-            Self::RemoveAttribute { id, attribute }
-        }
-    }
-}
-
 /// init.js::COMMAND_IDENTIFIER
 ///
 /// ```

@@ -230,7 +230,11 @@ impl List {
         (1..=self.maximum)
             .map(|n| {
                 let id = self.to_dom(n);
-                Command::toggle(id, Attribute::Hidden, n > count)
+                if n > count {
+                    Command::SetAttribute { id, attribute: Attribute::Hidden, value: String::new() }
+                } else {
+                    Command::RemoveAttribute { id, attribute: Attribute::Hidden }
+                }
             })
             .collect()
     }
@@ -325,7 +329,15 @@ impl<const N: u32> Preservation<N> {
     }
 
     pub fn draw(&self) -> Command {
-        Command::toggle(Self::to_dom(), Attribute::Checked, self.saved())
+        if self.saved() {
+            Command::SetAttribute {
+                id:        Self::to_dom(),
+                attribute: Attribute::Checked,
+                value:     String::new(),
+            }
+        } else {
+            Command::RemoveAttribute { id: Self::to_dom(), attribute: Attribute::Checked }
+        }
     }
 }
 
@@ -482,8 +494,30 @@ impl Authentication {
             .iter()
             .flat_map(|&field| {
                 [
-                    Command::toggle(Self::to_dom(field), Attribute::Hidden, concealed),
-                    Command::toggle(Self::to_input(field), Attribute::Disabled, concealed),
+                    if concealed {
+                        Command::SetAttribute {
+                            id:        Self::to_dom(field),
+                            attribute: Attribute::Hidden,
+                            value:     String::new(),
+                        }
+                    } else {
+                        Command::RemoveAttribute {
+                            id:        Self::to_dom(field),
+                            attribute: Attribute::Hidden,
+                        }
+                    },
+                    if concealed {
+                        Command::SetAttribute {
+                            id:        Self::to_input(field),
+                            attribute: Attribute::Disabled,
+                            value:     String::new(),
+                        }
+                    } else {
+                        Command::RemoveAttribute {
+                            id:        Self::to_input(field),
+                            attribute: Attribute::Disabled,
+                        }
+                    },
                 ]
             })
             .collect()

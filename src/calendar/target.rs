@@ -182,11 +182,18 @@ impl Content for Entry {
                 attribute: Attribute::Disabled,
             },
         ));
-        commands.push(Command::toggle(
-            Target::Delete.to_dom(),
-            Attribute::Hidden,
-            matches!(self, Self::New(_)),
-        ));
+        commands.push(if matches!(self, Self::New(_)) {
+            Command::SetAttribute {
+                id:        Target::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            }
+        } else {
+            Command::RemoveAttribute {
+                id:        Target::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+            }
+        });
         commands.push(Command::RemoveAttribute {
             id:        Target::Delete.to_dom(),
             attribute: Attribute::Disabled,
