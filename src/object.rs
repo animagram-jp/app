@@ -493,32 +493,29 @@ impl Authentication {
         Field::list()
             .iter()
             .flat_map(|&field| {
-                [
-                    if concealed {
+                let (dom, input) = (Self::to_dom(field), Self::to_input(field));
+                if concealed {
+                    [
                         Command::SetAttribute {
-                            id:        Self::to_dom(field),
+                            id:        dom,
                             attribute: Attribute::Hidden,
                             value:     String::new(),
-                        }
-                    } else {
-                        Command::RemoveAttribute {
-                            id:        Self::to_dom(field),
-                            attribute: Attribute::Hidden,
-                        }
-                    },
-                    if concealed {
+                        },
                         Command::SetAttribute {
-                            id:        Self::to_input(field),
+                            id:        input,
                             attribute: Attribute::Disabled,
                             value:     String::new(),
-                        }
-                    } else {
+                        },
+                    ]
+                } else {
+                    [
+                        Command::RemoveAttribute { id: dom, attribute: Attribute::Hidden },
                         Command::RemoveAttribute {
-                            id:        Self::to_input(field),
+                            id:        input,
                             attribute: Attribute::Disabled,
-                        }
-                    },
-                ]
+                        },
+                    ]
+                }
             })
             .collect()
     }
