@@ -271,8 +271,8 @@ mod tests {
         )
     }
 
-    fn section(n: u32) -> dom::Id {
-        dom::Id::new(&[(dom::Tag::Main, None), (dom::Tag::Section, Some(n))])
+    fn section(n: u16) -> dom::Id {
+        dom::Id::new(&[(dom::Tag::Main, 0), (dom::Tag::Section, n)])
     }
 
     fn pointer_frame(event_type: u8, id: &dom::Id, x: f32, pointer_id: u32, time: f64) -> Vec<u8> {

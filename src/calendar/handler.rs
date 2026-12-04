@@ -31,7 +31,7 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{self, Authentication, Field, Form, List, Preservation, Record, Toast, ToastPart},
+    object::{self, Authentication, Form, List, Preservation, Record, Toast, ToastPart},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -39,7 +39,7 @@ use crate::{
     },
 };
 
-const AXIS_ELEMENT_MAX_COUNTS: [u32; 2] = [7, 4];
+const AXIS_ELEMENT_MAX_COUNTS: [u16; 2] = [7, 4];
 const DAY_LIST: List = List::new(|n| Target::Day(n).to_dom(), AXIS_ELEMENT_MAX_COUNTS[0]);
 const LOCATION_LIST: List = List::new(
     |n| Target::Location(n).to_dom(),
@@ -81,7 +81,7 @@ enum DragKind {
 }
 
 struct Drag {
-    n:       u32,
+    n:       u16,
     key:     u32,
     cell:    usize,
     offset:  [f64; 2],
@@ -96,8 +96,8 @@ struct Placed {
     cell:  usize,
     base:  [f64; 2],
     bx:    BBox<2>,
-    lane:  u32,
-    lanes: u32,
+    lane:  u16,
+    lanes: u16,
     outer: [bool; 2],
 }
 
@@ -122,15 +122,15 @@ struct Card {
     key:   u32,
     cell:  usize,
     bx:    BBox<2>,
-    lane:  u32,
-    lanes: u32,
+    lane:  u16,
+    lanes: u16,
     outer: [bool; 2],
 }
 
 pub struct Handler<S: FileStore> {
     axis:                 Axis,
     clock:                Clock,
-    locations:            u32,
+    locations:            u16,
     pub now_in_ms:        u64,
     today:                Stamp,
     base:                 Stamp,
@@ -142,7 +142,7 @@ pub struct Handler<S: FileStore> {
     create:               Option<CreateDrag>,
     row_in_rem:           f64,
     drag:                 Option<Drag>,
-    preservation:         Preservation<{ HeaderInput::Preservation as u32 }>,
+    preservation:         Preservation<{ HeaderInput::Preservation.number() }>,
     store:                Option<S>,
     attached:             bool,
     lost:                 Vec<(u32, Option<Vec<u8>>)>,
@@ -343,7 +343,7 @@ impl<S: FileStore> Handler<S> {
         let (start, end) = (entry.start, entry.end);
         let flats = entry.cells.iter().filter_map(|cell| {
             let location = column_of(&locations, cell.spatial_coverage)?;
-            Some(grid.flat(self.day_offset(cell.day), location as u32))
+            Some(grid.flat(self.day_offset(cell.day), location as u16))
         });
         let (first, last) = flats.fold(None, |range: Option<(i32, i32)>, flat| match range {
             Some((low, high)) => Some((low.min(flat), high.max(flat))),
@@ -396,7 +396,7 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn preview_commands(&self, n: u32, bx: &BBox<2>) -> Vec<Command> {
+    fn preview_commands(&self, n: u16, bx: &BBox<2>) -> Vec<Command> {
         let resolved = self.rectgrid.box_as_px(&[*bx]);
         let Some([Ok((x, width)), Ok((y, height))]) = resolved.first() else {
             return vec![];
@@ -695,7 +695,7 @@ impl<S: FileStore> Handler<S> {
         if column.get() < 0.0 || !grid.clock.contains(row.get()) {
             return vec![];
         }
-        let Some(cell) = grid.cell(libm::floor(column.get()) as u32) else {
+        let Some(cell) = grid.cell(libm::floor(column.get()) as u16) else {
             return vec![];
         };
         let Some(time) = grid.clock.time(libm::floor(row.get())) else {
@@ -743,7 +743,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn unlock_commands(&mut self) -> Vec<Command> {
-        let dialog = Dialog::Authentication(Authentication);
+        let dialog = Dialog::Authentication;
         let commands = dialog.show(self.language);
         self.dialog = Some(dialog);
         commands
@@ -768,7 +768,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn release(&self, dialog: &Dialog) -> Option<Command> {
-        (matches!(dialog, Dialog::Authentication(_)) && !self.keyring.is_unlocked()).then(|| {
+        (matches!(dialog, Dialog::Authentication) && !self.keyring.is_unlocked()).then(|| {
             Command::RemoveAttribute {
                 id:        Target::Unlock.to_dom(),
                 attribute: Attribute::Checked,
@@ -940,7 +940,7 @@ impl<S: FileStore> Handler<S> {
         let [_, Ok(top)] = self.rectgrid.point_to_unit(top) else {
             return None;
         };
-        let slot = (libm::floor(top.get() + 0.5).max(0.0) as u32).min(grid.clock.count() - 1);
+        let slot = (libm::floor(top.get() + 0.5).max(0.0) as u16).min(grid.clock.count() - 1);
         let (start, end) = (entry.start, entry.end);
         let units = grid.clock.unit(end) - grid.clock.unit(start);
         let logical = BBox::new(
@@ -988,7 +988,7 @@ impl<S: FileStore> Handler<S> {
         let mut entry = self.appointment(key)?;
         let flat = |cell: &Cell| {
             column_of(&locations, cell.spatial_coverage).map(|position| {
-                axis.flat(diff(base, cell.day, TimeUnit::Day) as i32, position as u32)
+                axis.flat(diff(base, cell.day, TimeUnit::Day) as i32, position as u16)
             })
         };
         let from = entry.cells.get(pressed).and_then(flat)?;
@@ -1017,7 +1017,7 @@ impl<S: FileStore> Handler<S> {
         Some(entry)
     }
 
-    pub fn cell_at(&mut self, root_origin: (f64, f64), x: f64, y: f64) -> Option<(u32, u32, u32)> {
+    pub fn cell_at(&mut self, root_origin: (f64, f64), x: f64, y: f64) -> Option<(u16, u16, u16)> {
         self.set_origin(root_origin);
         let grid = self.grid();
         let [Ok(column), Ok(slot)] = self.rectgrid.point_to_unit([Px::new(x), Px::new(y)]) else {
@@ -1027,8 +1027,8 @@ impl<S: FileStore> Handler<S> {
         if column < 0.0 || !grid.clock.contains(slot) {
             return None;
         }
-        let cell = grid.cell(column as u32)?;
-        Some((cell.day, cell.spatial_coverage, slot as u32))
+        let cell = grid.cell(column as u16)?;
+        Some((cell.day, cell.spatial_coverage, slot as u16))
     }
 
     pub fn base(&self) -> Stamp {
@@ -1076,7 +1076,7 @@ impl<S: FileStore> Handler<S> {
         }
     }
 
-    fn location_text(&self, locations: &[Record<Tag>], n: u32) -> Command {
+    fn location_text(&self, locations: &[Record<Tag>], n: u16) -> Command {
         let value = self
             .heading()
             .cell(n - 1)
@@ -1100,7 +1100,7 @@ impl<S: FileStore> Handler<S> {
         let (statuses, categories, locations) =
             (self.tags(Parent::Status), self.tags(Parent::Category), self.tags(Parent::Location));
         let mut commands = Vec::new();
-        let number = |index: usize| index as u32 + 1;
+        let number = |index: usize| index as u16 + 1;
         let options = statuses
             .iter()
             .enumerate()
@@ -1130,7 +1130,7 @@ impl<S: FileStore> Handler<S> {
 
     fn visible_cards(&self, keys: &[u32], locations: &[Record<Tag>]) -> Vec<Card> {
         let grid = self.grid();
-        let mut columns: BTreeMap<u32, Vec<(u32, usize, Length, Length)>> = BTreeMap::new();
+        let mut columns: BTreeMap<u16, Vec<(u32, usize, Length, Length)>> = BTreeMap::new();
         let mut extent: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
         for &key in keys {
             let Some(entry) = self.appointment(key) else {
@@ -1145,13 +1145,13 @@ impl<S: FileStore> Handler<S> {
                     continue;
                 };
                 let offset = self.day_offset(cell.day);
-                let flat = grid.flat(offset, location as u32);
+                let flat = grid.flat(offset, location as u16);
                 let range = extent.entry(key).or_insert((flat, flat));
                 *range = (range.0.min(flat), range.1.max(flat));
-                let Ok(day) = u32::try_from(offset) else {
+                let Ok(day) = u16::try_from(offset) else {
                     continue;
                 };
-                let Some(unit) = grid.unit(grid::Cell { day, spatial_coverage: location as u32 })
+                let Some(unit) = grid.unit(grid::Cell { day, spatial_coverage: location as u16 })
                 else {
                     continue;
                 };
@@ -1190,13 +1190,13 @@ impl<S: FileStore> Handler<S> {
         let Some(first) = self.first_day() else {
             return Vec::new();
         };
-        let mut days: BTreeMap<u32, Vec<(u32, usize)>> = BTreeMap::new();
+        let mut days: BTreeMap<u16, Vec<(u32, usize)>> = BTreeMap::new();
         for &key in keys {
             let Some(entry) = self.appointment(key) else {
                 continue;
             };
             for (cell_index, cell) in entry.cells.iter().enumerate() {
-                let Ok(day) = u32::try_from(diff(first, cell.day, TimeUnit::Day)) else {
+                let Ok(day) = u16::try_from(diff(first, cell.day, TimeUnit::Day)) else {
                     continue;
                 };
                 if day >= Month::days() {
@@ -1249,7 +1249,7 @@ impl<S: FileStore> Handler<S> {
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
         let mut placed = Vec::new();
-        for ((band, px), n) in bands.iter().zip(resolved).zip(1u32..) {
+        for ((band, px), n) in bands.iter().zip(resolved).zip(1u16..) {
             let [Ok((x, width)), Ok((y, height))] = px else {
                 continue;
             };
@@ -1295,8 +1295,8 @@ impl<S: FileStore> Handler<S> {
                 }
             });
         }
-        let shown = self.bands.borrow().len() as u32;
-        for n in placed.len() as u32 + 1..=shown {
+        let shown = self.bands.borrow().len() as u16;
+        for n in placed.len() as u16 + 1..=shown {
             commands.push(Command::SetAttribute {
                 id:        Target::Band(n).to_dom(),
                 attribute: Attribute::Hidden,
@@ -1329,7 +1329,7 @@ impl<S: FileStore> Handler<S> {
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
         let mut placed: Vec<Placed> = Vec::new();
-        for ((card, px), n) in cards.iter().zip(resolved).zip(1u32..) {
+        for ((card, px), n) in cards.iter().zip(resolved).zip(1u16..) {
             let [Ok((x, width)), Ok((y, height))] = px else {
                 continue;
             };
@@ -1402,8 +1402,8 @@ impl<S: FileStore> Handler<S> {
                 commands.push(Command::SetText { id, value });
             }
         }
-        let shown = self.placed.borrow().len() as u32;
-        for n in placed.len() as u32 + 1..=shown {
+        let shown = self.placed.borrow().len() as u16;
+        for n in placed.len() as u16 + 1..=shown {
             commands.push(Command::SetAttribute {
                 id:        Target::Card(n).to_dom(),
                 attribute: Attribute::Hidden,
@@ -1490,9 +1490,9 @@ impl<S: FileStore> Handler<S> {
                 },
             ),
         );
-        commands.extend(Field::list().iter().map(|&field| Command::SetText {
-            id:    Authentication::to_name(field),
-            value: field.display(self.language).into(),
+        commands.extend(Authentication::list().iter().map(|&authentication| Command::SetText {
+            id:    authentication.to_name(),
+            value: authentication.display(self.language).into(),
         }));
         commands
     }
@@ -1536,15 +1536,15 @@ impl<S: FileStore> Handler<S> {
         Grid::new(Day::Week.days(), self.locations, self.clock)
     }
 
-    fn count_locations(&self) -> u32 {
-        (self.tags(Parent::Location).len() as u32).min(AXIS_ELEMENT_MAX_COUNTS[1])
+    fn count_locations(&self) -> u16 {
+        (self.tags(Parent::Location).len() as u16).min(AXIS_ELEMENT_MAX_COUNTS[1])
     }
 
     fn day_offset(&self, day: Stamp) -> i32 {
         diff(self.base, day, TimeUnit::Day) as i32
     }
 
-    fn columns(&self) -> u32 {
+    fn columns(&self) -> u16 {
         if self.month() { Day::Week.days() } else { self.grid().columns() }
     }
 
@@ -1795,9 +1795,13 @@ impl<S: Mount> event::Handler for Handler<S> {
             }
             EventType::ContextMenu => (vec![], vec![]),
             EventType::Input if target == Some(Target::Zoom) => (vec![], self.zoom(&event.value)),
+            EventType::Change
+                if event.id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
+            {
+                self.save_commands()
+            }
             EventType::Change => match target {
                 Some(Target::Axis(axis)) => (vec![], self.change_axis(axis)),
-                Some(Target::Preservation) => self.save_commands(),
                 Some(Target::Import) => (
                     vec![],
                     vec![Command::ReadFile {
@@ -1815,7 +1819,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             EventType::PointerDown => (vec![], self.press(event, target)),
             EventType::Close if target == Some(Target::Modal) => (vec![], self.reset_dialog()),
             EventType::Submit if target == Some(Target::Form) => match self.dialog {
-                Some(Dialog::Authentication(_)) => (vec![], self.submit_unlock(&event.value)),
+                Some(Dialog::Authentication) => (vec![], self.submit_unlock(&event.value)),
                 _ => (vec![], self.submit(&event.value)),
             },
             EventType::Scroll => {
@@ -2007,7 +2011,7 @@ fn option_position<T>(items: &[T], value: &str) -> Option<usize> {
     (index < items.len()).then_some(index)
 }
 
-fn column_in_px(viewport_width_in_px: f64, columns: u32, rem_in_px: f64) -> f64 {
+fn column_in_px(viewport_width_in_px: f64, columns: u16, rem_in_px: f64) -> f64 {
     let visible = viewport_width_in_px - 2.0 * AXIS_IN_REM * rem_in_px;
     (visible / f64::from(columns.max(1))).max(COLUMN_MIN_IN_REM * rem_in_px)
 }
@@ -2063,7 +2067,7 @@ fn notice(error: &CalendarError) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
+    use alloc::{format, vec::Vec};
     use std::fs;
 
     use super::*;
@@ -2527,7 +2531,7 @@ mod tests {
         handler.attach(backend);
     }
 
-    fn card_box(commands: &[Command], n: u32) -> Option<(f32, f32, f32, f32)> {
+    fn card_box(commands: &[Command], n: u16) -> Option<(f32, f32, f32, f32)> {
         let length = |property: StyleProperty| {
             commands.iter().find_map(|command| match command {
                 Command::SetStyle { id, property: p, value }
@@ -2557,7 +2561,7 @@ mod tests {
             .iter()
             .filter(|command| {
                 matches!(command, Command::RemoveAttribute { id, attribute: Attribute::Hidden }
-                    if id.0.len() == 4 && id.0[2].n == Some(4))
+                    if id.0.len() == 4 && id.0[2].n == 4)
             })
             .count()
     }
@@ -2612,13 +2616,13 @@ mod tests {
         assert_eq!(shown_count(&handler.card_commands()), 3);
         let commands = choose(&mut handler, Axis::Day(Day::Day));
         assert_eq!(shown_count(&commands), 1);
-        let hidden_cards: Vec<u32> = commands
+        let hidden_cards: Vec<u16> = commands
             .iter()
             .filter_map(|command| match command {
                 Command::SetAttribute { id, attribute: Attribute::Hidden, .. }
-                    if id.0.len() == 4 && id.0[2].n == Some(4) =>
+                    if id.0.len() == 4 && id.0[2].n == 4 =>
                 {
-                    id.0[3].n
+                    Some(id.0[3].n)
                 }
                 _ => None,
             })
@@ -2755,7 +2759,7 @@ mod tests {
         (handler, base)
     }
 
-    fn grab<S: Mount>(handler: &mut Handler<S>, n: u32) -> (f64, f64) {
+    fn grab<S: Mount>(handler: &mut Handler<S>, n: u16) -> (f64, f64) {
         let (ox, oy) = grid_origin();
         let (x, y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
         handler.process_canvas(
@@ -2773,7 +2777,7 @@ mod tests {
         handler.process_gesture(&Gesture::DragEnd, &pointer(), None).1
     }
 
-    fn translate_of(commands: &[Command], n: u32) -> Option<(f32, f32)> {
+    fn translate_of(commands: &[Command], n: u16) -> Option<(f32, f32)> {
         commands.iter().find_map(|command| match command {
             Command::SetStyle { id, property: StyleProperty::Translate, value }
                 if *id == Target::Card(n).to_dom() =>
@@ -2935,7 +2939,7 @@ mod tests {
     #[test]
     fn dropping_on_every_unit_of_every_view_resolves_like_the_column_axis() {
         for (view, days) in
-            [(Axis::Day(Day::Day), 1u32), (Axis::Day(Day::ThreeDays), 3), (Axis::Day(Day::Week), 7)]
+            [(Axis::Day(Day::Day), 1u16), (Axis::Day(Day::ThreeDays), 3), (Axis::Day(Day::Week), 7)]
         {
             let base = today();
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
@@ -3003,7 +3007,7 @@ mod tests {
         (handler, base)
     }
 
-    fn drag_piece<S: Mount>(handler: &mut Handler<S>, n: u32, from_unit: u32, to_unit: u32) {
+    fn drag_piece<S: Mount>(handler: &mut Handler<S>, n: u16, from_unit: u16, to_unit: u16) {
         let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
         let (ox, oy) = grid_origin();
         let y = oy + 4.0 * ROW_PX + GRAB_Y;
@@ -3099,7 +3103,7 @@ mod tests {
         handler
     }
 
-    fn press_local<S: Mount>(handler: &mut Handler<S>, n: u32, x: f64, y: f64) -> Vec<Command> {
+    fn press_local<S: Mount>(handler: &mut Handler<S>, n: u16, x: f64, y: f64) -> Vec<Command> {
         let (ox, oy) = grid_origin();
         handler
             .process_canvas(
@@ -3415,17 +3419,39 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn the_preservation_checkbox_is_the_sync_facet_in_the_html() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/calendar/index.html"
+        ))
+        .unwrap();
+        let name = Preservation::<{ HeaderInput::Preservation.number() }>::to_dom()
+            .0
+            .iter()
+            .map(|segment| {
+                let tag = format!("{:?}", segment.tag).to_lowercase();
+                if segment.n == 0 { tag } else { format!("{tag}-{}", segment.n) }
+            })
+            .collect::<Vec<String>>()
+            .join("_");
+        let at = html.find(&format!("id=\"{name}\"")).expect(&name);
+        let start = html[..at].rfind('<').unwrap();
+        let tag = &html[start..at + html[at..].find('>').unwrap()];
+        assert!(tag.contains("data-facet=\"sync\""), "{tag}");
+    }
+
     fn sync_checks(commands: &[Command]) -> Vec<bool> {
         commands
             .iter()
             .filter_map(|command| match command {
                 Command::SetAttribute { id, attribute: Attribute::Checked, .. }
-                    if *id == Target::Preservation.to_dom() =>
+                    if *id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
                 {
                     Some(true)
                 }
                 Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                    if *id == Target::Preservation.to_dom() =>
+                    if *id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
                 {
                     Some(false)
                 }
@@ -3938,9 +3964,9 @@ mod tests {
 
     #[test]
     fn the_dialog_follows_its_opener_and_each_form_reads_only_its_own_fields() {
-        let credentials: Vec<(Id, Id)> = Field::list()
+        let credentials: Vec<(Id, Id)> = Authentication::list()
             .iter()
-            .map(|&field| (Authentication::to_dom(field), Authentication::to_input(field)))
+            .map(|&authentication| (authentication.to_dom(), authentication.to_input()))
             .collect();
         let edits: Vec<Id> = EditField::list()
             .iter()
@@ -4059,7 +4085,7 @@ mod tests {
                 let state = match handler.dialog {
                     None => 0,
                     Some(Dialog::Entry(_)) => 1,
-                    Some(Dialog::Authentication(_)) => 2,
+                    Some(Dialog::Authentication) => 2,
                 };
                 assert_eq!(state, model, "{seed} {step}");
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
@@ -4186,7 +4212,7 @@ mod tests {
     fn save_pressed<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
         let event = CanvasEvent {
             event_type: EventType::Change,
-            ..click(Target::Preservation.to_dom(), 10.0, 10.0)
+            ..click(Preservation::<{ HeaderInput::Preservation.number() }>::to_dom(), 10.0, 10.0)
         };
         handler.process_canvas(&event, &pointer())
     }
@@ -4262,7 +4288,7 @@ mod tests {
         pack(0, 0, 0, 0, 28, 9, 2026, 0, 0)
     }
 
-    fn month_point(day: u32, row: Option<u32>) -> (f64, f64) {
+    fn month_point(day: u16, row: Option<u16>) -> (f64, f64) {
         let bx = Month::bbox(day, row).unwrap();
         let (ox, oy) = grid_origin();
         (
@@ -4570,7 +4596,7 @@ mod tests {
                     2..5 => {
                         let count = handler.placed.borrow().len();
                         if count > 0 {
-                            let (x, y) = grab(&mut handler, 1 + rng.below(count) as u32);
+                            let (x, y) = grab(&mut handler, 1 + rng.below(count) as u16);
                             let dx = rng.below(801) as f64 - 400.0;
                             let dy = rng.below(801) as f64 - 400.0;
                             drag_to(&mut handler, x + dx, y + dy);
@@ -4636,7 +4662,7 @@ mod tests {
                         if count > 0 {
                             press_local(
                                 &mut handler,
-                                1 + rng.below(count) as u32,
+                                1 + rng.below(count) as u16,
                                 rng.below(160) as f64,
                                 rng.below(120) as f64,
                             );

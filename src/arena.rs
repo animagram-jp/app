@@ -34,9 +34,9 @@ pub const PADDING_MARK: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
 pub struct Ring {
-    pub start:     usize,
-    pub data_size: usize,
-    pub frame_max: usize,
+    start:     usize,
+    data_size: usize,
+    frame_max: usize,
 }
 
 impl Ring {
@@ -65,6 +65,8 @@ const _: () = {
     assert!(COUNTER_WRITE_OFFSET % 64 == 0);
     assert!(COUNTER_READ_OFFSET % 64 == 0);
     assert!(DATA_OFFSET % 64 == 0);
+    assert!(EVENT_RING.start % 64 == 0);
+    assert!(COMMAND_RING.start % 64 == 0);
     assert!(EVENT_RING.data_size.is_power_of_two());
     assert!(COMMAND_RING.data_size.is_power_of_two());
     assert!(EVENT_RING.record_size(EVENT_RING.frame_max) * 2 <= EVENT_RING.data_size);
@@ -186,7 +188,7 @@ impl Arena {
         true
     }
 
-    pub(crate) fn read_ring(&self, ring: Ring) -> Option<&[u8]> {
+    pub(crate) fn read_ring<R>(&self, ring: Ring, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
         let write_counter = self.counter_at(ring.start, COUNTER_WRITE_OFFSET);
         let read_counter = self.counter_at(ring.start, COUNTER_READ_OFFSET);
 
@@ -204,16 +206,11 @@ impl Arena {
                 continue;
             }
             let length = self.frame_length(ring, position);
-            return self.get(record + LENGTH_PREFIX, record + LENGTH_PREFIX + length);
+            let result = f(self.get(record + LENGTH_PREFIX, record + LENGTH_PREFIX + length)?);
+            read_counter
+                .store(read.wrapping_add(ring.record_size(length) as u32), Ordering::Release);
+            return Some(result);
         }
-    }
-
-    pub(crate) fn advance_ring(&self, ring: Ring) {
-        let read_counter = self.counter_at(ring.start, COUNTER_READ_OFFSET);
-        let read = read_counter.load(Ordering::Relaxed);
-        let position = read as usize & (ring.data_size - 1);
-        let size = ring.record_size(self.frame_length(ring, position));
-        read_counter.store(read.wrapping_add(size as u32), Ordering::Release);
     }
 
     pub fn get_write_count(&self, ring: Ring) -> u32 {
@@ -247,13 +244,13 @@ pub fn process_event() {
     let Some(app) = (unsafe { (*slot).as_mut() }) else {
         return;
     };
-    let Some(frame) = ARENA.read_ring(EVENT_RING) else {
-        return;
-    };
-    app.clear();
-    app.process(frame);
-    ARENA.advance_ring(EVENT_RING);
-    flush(app);
+    let processed = ARENA.read_ring(EVENT_RING, |frame| {
+        app.clear();
+        app.process(frame);
+    });
+    if processed.is_some() {
+        flush(app);
+    }
 }
 
 pub(crate) fn flush(app: &App) {
@@ -428,12 +425,6 @@ mod ring_tests {
         guard
     }
 
-    fn read_and_advance(ring: Ring) -> Option<Vec<u8>> {
-        let frame = TEST_ARENA.read_ring(ring)?.to_vec();
-        TEST_ARENA.advance_ring(ring);
-        Some(frame)
-    }
-
     fn frame_of(seed: u32, length: usize) -> Vec<u8> {
         (0..length).map(|index| (seed as usize * 31 + index) as u8).collect()
     }
@@ -478,16 +469,16 @@ mod ring_tests {
             let _guard = fresh();
             for _ in 0..step {
                 assert!(TEST_ARENA.write_ring(TEST_RING, &[]));
-                assert!(read_and_advance(TEST_RING).is_some());
+                assert!(TEST_ARENA.read_ring(TEST_RING, <[u8]>::to_vec).is_some());
             }
             let largest = frame_of(5, TEST_RING.frame_max);
             let mut attempts = 0;
             while !TEST_ARENA.write_ring(TEST_RING, &largest) {
                 attempts += 1;
                 assert!(attempts <= 2, "stuck at step {step}");
-                assert!(read_and_advance(TEST_RING).is_none());
+                assert!(TEST_ARENA.read_ring(TEST_RING, <[u8]>::to_vec).is_none());
             }
-            assert_eq!(read_and_advance(TEST_RING).unwrap(), largest);
+            assert_eq!(TEST_ARENA.read_ring(TEST_RING, <[u8]>::to_vec).unwrap(), largest);
         }
     }
 
@@ -511,16 +502,20 @@ mod ring_tests {
                     }
                 } else {
                     assert_eq!(
-                        read_and_advance(TEST_RING),
+                        TEST_ARENA.read_ring(TEST_RING, <[u8]>::to_vec),
                         model.pop_front(),
                         "seed {seed} step {step}"
                     );
                 }
             }
             while let Some(expected) = model.pop_front() {
-                assert_eq!(read_and_advance(TEST_RING), Some(expected), "seed {seed} drain");
+                assert_eq!(
+                    TEST_ARENA.read_ring(TEST_RING, <[u8]>::to_vec),
+                    Some(expected),
+                    "seed {seed} drain"
+                );
             }
-            assert!(read_and_advance(TEST_RING).is_none());
+            assert!(TEST_ARENA.read_ring(TEST_RING, <[u8]>::to_vec).is_none());
         }
     }
 

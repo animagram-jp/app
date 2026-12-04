@@ -11,7 +11,7 @@ use core::{
     iter::{Iterator, once},
     marker::Copy,
     option::Option::{self, None, Some},
-    primitive::{f64, i8, i16, i32, str, u8, u16, u32, usize},
+    primitive::{f64, i8, i16, i32, str, u8, u16, usize},
 };
 
 use arbitrary_int::{i10, traits::Integer, u9};
@@ -41,7 +41,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const fn number(&self) -> u32 {
+    pub const fn number(&self) -> u16 {
         match self {
             Self::Profile => 10,
             Self::Characteristic => 20,
@@ -96,8 +96,8 @@ pub enum Profile {
 }
 
 impl Profile {
-    pub fn numbers(&self) -> &'static [u32] {
-        const BASE: u32 = Section::Profile.number();
+    pub fn numbers(&self) -> &'static [u16] {
+        const BASE: u16 = Section::Profile.number();
         match self {
             Self::Name => &[BASE, BASE + 1],
             Self::Birthplace => &[BASE + 2],
@@ -340,11 +340,11 @@ impl Characteristic {
         }
     }
 
-    pub const fn number(&self) -> u32 {
-        Section::Characteristic.number() + *self as u32
+    pub const fn number(&self) -> u16 {
+        Section::Characteristic.number() + *self as u16
     }
 
-    pub fn from_number(number: u32) -> Option<Self> {
+    pub fn from_number(number: u16) -> Option<Self> {
         Self::list().iter().find(|characteristic| characteristic.number() == number).copied()
     }
 
@@ -437,8 +437,8 @@ pub enum SecondaryAttribute {
 }
 
 impl SecondaryAttribute {
-    pub const fn number(&self) -> u32 {
-        Section::SecondaryAttribute.number() + *self as u32
+    pub const fn number(&self) -> u16 {
+        Section::SecondaryAttribute.number() + *self as u16
     }
 
     pub fn display(&self, language: Language) -> &'static str {
@@ -711,8 +711,8 @@ impl Skill {
         ]
     }
 
-    pub const fn row(&self) -> u32 {
-        const BASE: u32 = Section::Skill.number();
+    pub const fn row(&self) -> u16 {
+        const BASE: u16 = Section::Skill.number();
         match self {
             Self::Accounting => BASE + 1, // 1 slot (minimum)
             Self::Anthropology => BASE + 2,
@@ -1069,7 +1069,7 @@ impl Specialty {
     }
 
     fn from_numbers(skill: u8, number: u8) -> Option<Self> {
-        let number = u32::from(number);
+        let number = u16::from(number);
         Some(match Skill::list().get(usize::from(skill))? {
             Skill::ArtAndCraft => Self::ArtAndCraft(
                 *once(&ArtAndCraft::Custom)
@@ -1277,8 +1277,8 @@ impl Input<'_> for Investigator {
         investigator.occupation_skill_points = match (c1, c2) {
             (0, 0) => None,
             (c1, c2) => Some((
-                Characteristic::from_number(u32::from(c1))?,
-                Characteristic::from_number(u32::from(c2))?,
+                Characteristic::from_number(u16::from(c1))?,
+                Characteristic::from_number(u16::from(c2))?,
             )),
         };
         for points in &mut investigator.skills {
@@ -1353,8 +1353,8 @@ pub enum ArtAndCraft {
 }
 
 impl ArtAndCraft {
-    pub const fn number(&self) -> u32 {
-        *self as u32
+    pub const fn number(&self) -> u16 {
+        *self as u16
     }
 
     pub fn display(&self, language: Language) -> &str {
@@ -1435,8 +1435,8 @@ impl Fighting {
         ]
     }
 
-    pub const fn number(&self) -> u32 {
-        *self as u32
+    pub const fn number(&self) -> u16 {
+        *self as u16
     }
 
     pub const fn base_percent(&self) -> u16 {
@@ -1503,8 +1503,8 @@ impl Firearms {
         ]
     }
 
-    pub const fn number(&self) -> u32 {
-        *self as u32
+    pub const fn number(&self) -> u16 {
+        *self as u16
     }
 
     pub const fn base_percent(&self) -> u16 {
@@ -1574,8 +1574,8 @@ impl Pilot {
         ]
     }
 
-    pub const fn number(&self) -> u32 {
-        *self as u32
+    pub const fn number(&self) -> u16 {
+        *self as u16
     }
 
     pub const fn base_percent(&self) -> u16 {
@@ -1622,8 +1622,8 @@ impl Survival {
         &[Self::Arctic, Self::Desert, Self::Sea]
     }
 
-    pub const fn number(&self) -> u32 {
-        *self as u32
+    pub const fn number(&self) -> u16 {
+        *self as u16
     }
 
     pub const fn base_percent(&self) -> u16 {
@@ -1683,8 +1683,8 @@ impl Science {
         ]
     }
 
-    pub const fn number(&self) -> u32 {
-        *self as u32
+    pub const fn number(&self) -> u16 {
+        *self as u16
     }
 
     pub const fn base_percent(&self) -> u16 {
@@ -1737,8 +1737,8 @@ pub enum Possession {
 }
 
 impl Possession {
-    pub fn number(&self) -> u32 {
-        Section::Possession.number() + *self as u32
+    pub fn number(&self) -> u16 {
+        Section::Possession.number() + *self as u16
     }
 
     pub fn display(&self, language: Language) -> &'static str {
@@ -2220,7 +2220,7 @@ pub enum Backstory {
 }
 
 impl Backstory {
-    pub fn number(&self) -> u32 {
+    pub fn number(&self) -> u16 {
         Section::Backstory.number()
             + match self {
                 Self::KeyConnection(_) => 0,
@@ -2268,32 +2268,32 @@ impl Backstory {
     }
 }
 
-const MANAGEMENT_SECTION: u32 = 1;
-pub const WEAPON_ROWS: u32 = 4;
-pub const WEAPON_COLUMNS: u32 = 8;
-pub const ARMOR_ROWS: u32 = 2;
-pub const ARMOR_COLUMNS: u32 = 4;
-pub const EQUIPMENT_ROWS: u32 = 12;
-pub const EQUIPMENT_DETAILS: u32 = 3;
-const EQUIPMENT_LIST: u32 = 1;
-const WEALTH_LIST: u32 = 2;
+const MANAGEMENT_SECTION: u16 = 1;
+pub const WEAPON_ROWS: u16 = 4;
+pub const WEAPON_COLUMNS: u16 = 8;
+pub const ARMOR_ROWS: u16 = 2;
+pub const ARMOR_COLUMNS: u16 = 4;
+pub const EQUIPMENT_ROWS: u16 = 12;
+pub const EQUIPMENT_DETAILS: u16 = 3;
+const EQUIPMENT_LIST: u16 = 1;
+const WEALTH_LIST: u16 = 2;
 
-pub fn sheet(part: u32) -> Vec<(Tag, Option<u32>)> {
+pub fn sheet(part: u16) -> Vec<(Tag, u16)> {
     Vec::from([
-        (Tag::Main, None),
-        (Tag::Section, Some(MainSection::Sheet as u32)),
-        (Tag::Section, Some(part)),
+        (Tag::Main, 0),
+        (Tag::Section, MainSection::Sheet.number().into()),
+        (Tag::Section, part),
     ])
 }
 
-pub fn join(mut path: Vec<(Tag, Option<u32>)>, tail: &[(Tag, Option<u32>)]) -> Id {
+pub fn join(mut path: Vec<(Tag, u16)>, tail: &[(Tag, u16)]) -> Id {
     path.extend_from_slice(tail);
     Id::new(&path)
 }
 
-fn entry(part: u32, tag: Tag, id: u32, tail: &[(Tag, Option<u32>)]) -> Id {
+fn entry(part: u16, tag: Tag, id: u16, tail: &[(Tag, u16)]) -> Id {
     let mut path = sheet(part);
-    path.extend([(Tag::Dl, None), (tag, Some(id))]);
+    path.extend([(Tag::Dl, 0), (tag, id)]);
     join(path, tail)
 }
 
@@ -2304,14 +2304,14 @@ pub enum Management {
 }
 
 impl Management {
-    pub const fn number(&self) -> u32 {
+    pub const fn number(&self) -> u16 {
         match self {
             Self::Created => 1,
             Self::Modified => 2,
         }
     }
 
-    pub fn from_number(number: u32) -> Option<Self> {
+    pub fn from_number(number: u16) -> Option<Self> {
         Self::list().iter().find(|m| m.number() == number).copied()
     }
 
@@ -2341,36 +2341,36 @@ impl Management {
 }
 
 impl Section {
-    pub fn from_number(number: u32) -> Option<Self> {
+    pub fn from_number(number: u16) -> Option<Self> {
         Self::list().iter().find(|part| part.number() == number).copied()
     }
 
     pub fn dom(&self) -> [Id; 2] {
-        [join(sheet(self.number()), &[(Tag::H3, None)]), Id::new(&sheet(self.number()))]
+        [join(sheet(self.number()), &[(Tag::H3, 0)]), Id::new(&sheet(self.number()))]
     }
 }
 
 impl Profile {
-    pub fn number(&self) -> u32 {
+    pub fn number(&self) -> u16 {
         self.numbers()[0]
     }
 
-    pub fn from_number(number: u32) -> Option<Self> {
+    pub fn from_number(number: u16) -> Option<Self> {
         Self::list().iter().find(|field| field.numbers().contains(&number)).copied()
     }
 
     pub fn dom(&self) -> Vec<Id> {
-        const PART: u32 = Section::Profile.number();
-        let input = |id| entry(PART, Tag::Dd, id, &[(Tag::Input, None)]);
+        const PART: u16 = Section::Profile.number();
+        let input = |id| entry(PART, Tag::Dd, id, &[(Tag::Input, 0)]);
         let ids = self.numbers();
         let mut dom = Vec::from([entry(PART, Tag::Dt, ids[0], &[])]);
         match self {
             Self::Name => dom.extend([input(ids[0]), input(ids[1])]),
             Self::Occupation => dom.extend([input(ids[0]), input(ids[2])]),
             Self::Age => dom.extend([
-                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, None), (Tag::Input, None)]),
-                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, None), (Tag::Button, Some(1))]),
-                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, None), (Tag::Button, Some(2))]),
+                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Input, 0)]),
+                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Button, 1)]),
+                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Button, 2)]),
             ]),
             _ => dom.push(input(ids[0])),
         }
@@ -2381,16 +2381,16 @@ impl Profile {
 impl Characteristic {
     pub fn dom(&self) -> [Id; 5] {
         let mut path = sheet(Section::Characteristic.number());
-        path.extend([(Tag::Table, None), (Tag::Tbody, None), (Tag::Tr, Some(self.number()))]);
+        path.extend([(Tag::Table, 0), (Tag::Tbody, 0), (Tag::Tr, self.number())]);
         let cell = |column, input: bool| {
-            let mut tail = Vec::from([(Tag::Td, Some(column))]);
+            let mut tail = Vec::from([(Tag::Td, column)]);
             if input {
-                tail.push((Tag::Input, None));
+                tail.push((Tag::Input, 0));
             }
             join(path.clone(), &tail)
         };
         [
-            join(path.clone(), &[(Tag::Th, None)]),
+            join(path.clone(), &[(Tag::Th, 0)]),
             cell(1, true),
             cell(2, true),
             cell(3, true),
@@ -2400,7 +2400,7 @@ impl Characteristic {
 }
 
 impl SecondaryAttribute {
-    pub fn from_number(number: u32) -> Option<Self> {
+    pub fn from_number(number: u16) -> Option<Self> {
         Self::list().iter().find(|attribute| attribute.number() == number).copied()
     }
 
@@ -2423,8 +2423,8 @@ impl SecondaryAttribute {
     }
 
     pub fn dom(&self) -> [Id; 2] {
-        const PART: u32 = Section::SecondaryAttribute.number();
-        let tail: &[(Tag, Option<u32>)] = if self.editable() { &[(Tag::Input, None)] } else { &[] };
+        const PART: u16 = Section::SecondaryAttribute.number();
+        let tail: &[(Tag, u16)] = if self.editable() { &[(Tag::Input, 0)] } else { &[] };
         [entry(PART, Tag::Dt, self.number(), &[]), entry(PART, Tag::Dd, self.number(), tail)]
     }
 }
@@ -2441,7 +2441,7 @@ pub struct SkillCells {
 }
 
 impl Skill {
-    pub fn free_row(&self) -> Option<u32> {
+    pub fn free_row(&self) -> Option<u16> {
         match self {
             Self::ArtAndCraft => Some(self.row() + ArtAndCraft::Custom.number()),
             Self::Fighting => Some(self.row() + Fighting::Custom.number()),
@@ -2454,13 +2454,13 @@ impl Skill {
         }
     }
 
-    pub fn rows(&self) -> Vec<u32> {
+    pub fn rows(&self) -> Vec<u16> {
         let mut rows = Vec::from([self.row()]);
         rows.extend(self.free_row());
         rows
     }
 
-    pub fn from_row(row: u32) -> Option<(Self, bool)> {
+    pub fn from_row(row: u16) -> Option<(Self, bool)> {
         Self::list().iter().find_map(|skill| {
             if skill.row() == row {
                 Some((skill.clone(), false))
@@ -2472,30 +2472,30 @@ impl Skill {
         })
     }
 
-    fn row_path(row: u32) -> Vec<(Tag, Option<u32>)> {
+    fn row_path(row: u16) -> Vec<(Tag, u16)> {
         let mut path = sheet(Section::Skill.number());
-        path.extend([(Tag::Table, None), (Tag::Tbody, None), (Tag::Tr, Some(row))]);
+        path.extend([(Tag::Table, 0), (Tag::Tbody, 0), (Tag::Tr, row)]);
         path
     }
 
-    pub fn cells(row: u32) -> SkillCells {
+    pub fn cells(row: u16) -> SkillCells {
         let path = Self::row_path(row);
         let listbox =
             matches!(Self::from_row(row), Some((skill, false)) if skill.free_row().is_some());
         let cell = |column, input: bool| {
-            let mut tail = Vec::from([(Tag::Td, Some(column))]);
+            let mut tail = Vec::from([(Tag::Td, column)]);
             if input {
-                tail.push((Tag::Input, None));
+                tail.push((Tag::Input, 0));
             }
             join(path.clone(), &tail)
         };
         let specialization = if listbox {
-            join(path.clone(), &[(Tag::Td, Some(1)), (Tag::Label, None), (Tag::Input, None)])
+            join(path.clone(), &[(Tag::Td, 1), (Tag::Label, 0), (Tag::Input, 0)])
         } else {
             cell(1, true)
         };
         SkillCells {
-            name: join(path.clone(), &[(Tag::Th, None)]),
+            name: join(path.clone(), &[(Tag::Th, 0)]),
             specialization,
             base: cell(2, false),
             occupation: cell(3, true),
@@ -2506,13 +2506,13 @@ impl Skill {
         }
     }
 
-    pub fn option(row: u32, n: u32) -> Id {
-        join(Self::row_path(row), &[(Tag::Td, Some(1)), (Tag::Div, None), (Tag::Button, Some(n))])
+    pub fn option(row: u16, n: u16) -> Id {
+        join(Self::row_path(row), &[(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)])
     }
 
     pub fn options(&self, language: Language) -> Vec<(Id, String)> {
         let row = self.row();
-        let named = |n: u32, name: &str| (Self::option(row, n), String::from(name));
+        let named = |n: u16, name: &str| (Self::option(row, n), String::from(name));
         match self {
             Self::ArtAndCraft => ArtAndCraft::list()
                 .iter()
@@ -2550,7 +2550,7 @@ impl Skill {
 }
 
 impl Possession {
-    pub fn from_number(number: u32) -> Option<Self> {
+    pub fn from_number(number: u16) -> Option<Self> {
         Self::list().iter().find(|possession| possession.number() == number).copied()
     }
 
@@ -2559,14 +2559,14 @@ impl Possession {
     }
 
     pub fn dom(&self) -> [Id; 2] {
-        const PART: u32 = Section::Possession.number();
-        let tail: &[(Tag, Option<u32>)] = match self {
-            Self::Weapon => &[(Tag::Table, Some(1))],
-            Self::Armor => &[(Tag::Table, Some(2))],
-            Self::Equipment => &[(Tag::Dl, Some(EQUIPMENT_LIST))],
-            Self::Wealth => &[(Tag::Dl, Some(WEALTH_LIST))],
+        const PART: u16 = Section::Possession.number();
+        let tail: &[(Tag, u16)] = match self {
+            Self::Weapon => &[(Tag::Table, 1)],
+            Self::Armor => &[(Tag::Table, 2)],
+            Self::Equipment => &[(Tag::Dl, EQUIPMENT_LIST)],
+            Self::Wealth => &[(Tag::Dl, WEALTH_LIST)],
         };
-        [join(sheet(PART), &[(Tag::P, Some(self.number()))]), join(sheet(PART), tail)]
+        [join(sheet(PART), &[(Tag::P, self.number())]), join(sheet(PART), tail)]
     }
 
     pub fn cells(&self) -> Vec<Id> {
@@ -2579,12 +2579,12 @@ impl Possession {
                     .flat_map(|row| {
                         let list = list.clone();
                         let mut path: Vec<_> = list.0.iter().map(|s| (s.tag, s.n)).collect();
-                        path.push((Tag::Dt, Some(row)));
-                        let name = join(path, &[(Tag::Input, None)]);
+                        path.push((Tag::Dt, row));
+                        let name = join(path, &[(Tag::Input, 0)]);
                         core::iter::once(name).chain((1..=EQUIPMENT_DETAILS).map(move |detail| {
                             let mut path: Vec<_> = list.0.iter().map(|s| (s.tag, s.n)).collect();
-                            path.push((Tag::Dd, Some((row - 1) * EQUIPMENT_DETAILS + detail)));
-                            join(path, &[(Tag::Input, None)])
+                            path.push((Tag::Dd, (row - 1) * EQUIPMENT_DETAILS + detail));
+                            join(path, &[(Tag::Input, 0)])
                         }))
                     })
                     .collect();
@@ -2600,10 +2600,10 @@ impl Possession {
                 (1..=columns).map(move |column| {
                     let mut path: Vec<_> = table.0.iter().map(|s| (s.tag, s.n)).collect();
                     path.extend([
-                        (Tag::Tbody, None),
-                        (Tag::Tr, Some(row)),
-                        (Tag::Td, Some(column)),
-                        (Tag::Input, None),
+                        (Tag::Tbody, 0),
+                        (Tag::Tr, row),
+                        (Tag::Td, column),
+                        (Tag::Input, 0),
                     ]);
                     Id::new(&path)
                 })
@@ -2621,7 +2621,7 @@ impl Possession {
         (1..=columns)
             .map(|column| {
                 let mut path: Vec<_> = table.0.iter().map(|s| (s.tag, s.n)).collect();
-                path.extend([(Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(column))]);
+                path.extend([(Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, column)]);
                 Id::new(&path)
             })
             .collect()
@@ -2629,7 +2629,7 @@ impl Possession {
 }
 
 impl WealthField {
-    pub const fn number(&self) -> u32 {
+    pub const fn number(&self) -> u16 {
         match self {
             Self::SpendingLevel => 1,
             Self::Cash => 2,
@@ -2637,7 +2637,7 @@ impl WealthField {
         }
     }
 
-    pub fn from_number(number: u32) -> Option<Self> {
+    pub fn from_number(number: u16) -> Option<Self> {
         Self::list().iter().find(|field| field.number() == number).copied()
     }
 
@@ -2647,16 +2647,16 @@ impl WealthField {
 
     pub fn dom(&self) -> [Id; 2] {
         let mut path = sheet(Section::Possession.number());
-        path.push((Tag::Dl, Some(WEALTH_LIST)));
+        path.push((Tag::Dl, WEALTH_LIST));
         [
-            join(path.clone(), &[(Tag::Dt, Some(self.number()))]),
-            join(path, &[(Tag::Dd, Some(self.number())), (Tag::Input, None)]),
+            join(path.clone(), &[(Tag::Dt, self.number())]),
+            join(path, &[(Tag::Dd, self.number()), (Tag::Input, 0)]),
         ]
     }
 }
 
 impl Backstory {
-    pub fn from_number(number: u32) -> Option<Self> {
+    pub fn from_number(number: u16) -> Option<Self> {
         Self::list().into_iter().find(|entry| entry.number() == number)
     }
 
@@ -2676,14 +2676,14 @@ impl Backstory {
     }
 
     pub fn dom(&self) -> Vec<Id> {
-        const PART: u32 = Section::Backstory.number();
+        const PART: u16 = Section::Backstory.number();
         match self {
             Self::KeyConnection(target) => {
-                Vec::from([entry(PART, Tag::Dt, target.number(), &[(Tag::Input, None)])])
+                Vec::from([entry(PART, Tag::Dt, target.number(), &[(Tag::Input, 0)])])
             }
             entry_ => Vec::from([
-                entry(PART, Tag::Dt, entry_.number(), &[(Tag::Label, None)]),
-                entry(PART, Tag::Dd, entry_.number(), &[(Tag::Textarea, None)]),
+                entry(PART, Tag::Dt, entry_.number(), &[(Tag::Label, 0)]),
+                entry(PART, Tag::Dd, entry_.number(), &[(Tag::Textarea, 0)]),
             ]),
         }
     }
@@ -2691,11 +2691,11 @@ impl Backstory {
 
 impl Memo {
     pub fn dom(slot: usize) -> [Id; 2] {
-        const PART: u32 = Section::Memo.number();
-        let number = PART + slot as u32;
+        const PART: u16 = Section::Memo.number();
+        let number = PART + slot as u16;
         [
-            entry(PART, Tag::Dt, number, &[(Tag::Input, None)]),
-            entry(PART, Tag::Dd, number, &[(Tag::Textarea, None)]),
+            entry(PART, Tag::Dt, number, &[(Tag::Input, 0)]),
+            entry(PART, Tag::Dd, number, &[(Tag::Textarea, 0)]),
         ]
     }
 }
@@ -2760,8 +2760,8 @@ mod dom_tests {
         for segment in &id.0 {
             let name = format!("{:?}", segment.tag).to_lowercase();
             parts.push(match segment.n {
-                Some(n) => format!("{name}-{n}"),
-                None => name,
+                0 => name,
+                n => format!("{name}-{n}"),
             });
         }
         parts.join("_")
@@ -2815,7 +2815,7 @@ mod dom_tests {
 
     #[test]
     fn skill_rows_do_not_collide() {
-        let rows: Vec<u32> = Skill::list().iter().flat_map(Skill::rows).collect();
+        let rows: Vec<u16> = Skill::list().iter().flat_map(Skill::rows).collect();
         for (i, a) in rows.iter().enumerate() {
             assert!(!rows[i + 1..].contains(a), "{a}");
         }

@@ -23,9 +23,7 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
-    object::{
-        self, Authentication, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart,
-    },
+    object::{self, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart},
     time::{Format, Stamp, Unit, display},
 };
 
@@ -45,7 +43,7 @@ pub struct Handler<S: FileStore> {
     investigator:  Record<Investigator>,
     pub now_in_ms: u64,
     investigators: Option<S>,
-    preservation:  Preservation<{ HeaderInput::Preservation as u32 }>,
+    preservation:  Preservation<{ HeaderInput::Preservation.number() }>,
     lost:          Vec<(u32, Option<Vec<u8>>)>,
     startup:       Vec<Error>,
     logs:          Vec<Log>,
@@ -86,11 +84,11 @@ impl<S: FileStore> Handler<S> {
                 )
             })
             .collect();
-        commands.extend(INVESTIGATOR_LIST.show(saved.len() as u32));
+        commands.extend(INVESTIGATOR_LIST.show(saved.len() as u16));
         commands
     }
 
-    fn choose(&mut self, n: u32) -> Vec<Command> {
+    fn choose(&mut self, n: u16) -> Vec<Command> {
         let Some(record) = self.saved_investigators().into_iter().nth(n as usize - 1) else {
             return vec![];
         };
@@ -127,7 +125,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn unlock_commands(&mut self) -> Vec<Command> {
-        let dialog = Dialog::Authentication(Authentication);
+        let dialog = Dialog::Authentication;
         let commands = dialog.show(self.language);
         self.dialog = Some(dialog);
         commands
@@ -152,7 +150,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn release(&self, dialog: &Dialog) -> Option<Command> {
-        (matches!(dialog, Dialog::Authentication(_)) && !self.keyring.is_unlocked()).then(|| {
+        (matches!(dialog, Dialog::Authentication) && !self.keyring.is_unlocked()).then(|| {
             Command::RemoveAttribute {
                 id:        Page::Unlock.to_dom(),
                 attribute: Attribute::Checked,
@@ -167,7 +165,7 @@ impl<S: Mount> Handler<S> {
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
-        if !matches!(self.dialog, Some(Dialog::Authentication(_))) {
+        if !matches!(self.dialog, Some(Dialog::Authentication)) {
             return vec![];
         }
         let form = Form::from(value);
@@ -268,6 +266,11 @@ impl<S: Mount> event::Handler for Handler<S> {
     ) -> (Vec<Event>, Vec<Command>) {
         let page = Page::from_dom(&event.id);
         match (event.event_type, page) {
+            (EventType::Change, _)
+                if event.id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
+            {
+                self.save()
+            }
             (EventType::Click, Some(Page::LanguageOption(l))) => {
                 self.language = l;
                 let mut commands = Vec::from(language_commands(l));
@@ -276,7 +279,6 @@ impl<S: Mount> event::Handler for Handler<S> {
                 (vec![], commands)
             }
             (EventType::Click, Some(Page::InvestigatorOption(n))) => (vec![], self.choose(n)),
-            (EventType::Change, Some(Page::Preservation)) => self.save(),
             (EventType::Change, Some(Page::Import)) => (
                 vec![],
                 vec![Command::ReadFile { id: Page::Import.to_dom(), request: IMPORT_REQUEST }],
@@ -570,9 +572,7 @@ mod tests {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
         App::init(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new()).await;
-        while ARENA.read_ring(COMMAND_RING).is_some() {
-            ARENA.advance_ring(COMMAND_RING);
-        }
+        while ARENA.read_ring(COMMAND_RING, |_| ()).is_some() {}
 
         let mut frame = Vec::new();
         frame.push(init_js::event("CANVAS"));
@@ -592,9 +592,8 @@ mod tests {
         process_event();
 
         let mut command_identifiers = Vec::new();
-        while let Some(command) = ARENA.read_ring(COMMAND_RING) {
-            command_identifiers.push(command[0]);
-            ARENA.advance_ring(COMMAND_RING);
+        while let Some(command_identifier) = ARENA.read_ring(COMMAND_RING, |command| command[0]) {
+            command_identifiers.push(command_identifier);
         }
         assert_eq!(command_identifiers, [init_js::command("JS_FN")]);
     }
@@ -602,7 +601,8 @@ mod tests {
 
 #[cfg(test)]
 mod handler_tests {
-    use alloc::{string::String, vec::Vec};
+    use alloc::{format, string::String, vec::Vec};
+    use std::fs;
 
     use super::*;
     use crate::{
@@ -612,7 +612,7 @@ mod handler_tests {
         event::{LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST},
         file_store::{FileStoreError, MemoryStore, Mount},
         host::{Flags, FnName, KeyName, Method, dom},
-        object::Field,
+        object::Authentication,
         vault,
     };
 
@@ -711,7 +711,11 @@ mod handler_tests {
             .chain((1..=INVESTIGATOR_OPTIONS).map(|n| {
                 (Page::InvestigatorOption(n).to_dom(), Some(Attribute::Hidden), String::new())
             }))
-            .chain([(Page::Preservation.to_dom(), Some(Attribute::Checked), String::new())])
+            .chain([(
+                Preservation::<{ HeaderInput::Preservation.number() }>::to_dom(),
+                Some(Attribute::Checked),
+                String::new(),
+            )])
             .collect();
         assert_eq!(store.iter().map(written).collect::<Vec<_>>(), empty);
         assert_eq!(
@@ -781,20 +785,42 @@ mod handler_tests {
         ))
     }
 
-    fn change(handler: &mut Handler<MemoryStore>, page: Page) -> (Vec<Event>, Vec<Command>) {
-        let event = CanvasEvent { event_type: EventType::Change, ..canvas(page.to_dom()) };
+    fn change(handler: &mut Handler<MemoryStore>, id: dom::Id) -> (Vec<Event>, Vec<Command>) {
+        let event = CanvasEvent { event_type: EventType::Change, ..canvas(id) };
         handler.process_canvas(&event, &Pointer::NONE)
+    }
+
+    #[test]
+    fn the_preservation_checkbox_is_the_sync_facet_in_the_html() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        let name = Preservation::<{ HeaderInput::Preservation.number() }>::to_dom()
+            .0
+            .iter()
+            .map(|segment| {
+                let tag = format!("{:?}", segment.tag).to_lowercase();
+                if segment.n == 0 { tag } else { format!("{tag}-{}", segment.n) }
+            })
+            .collect::<Vec<String>>()
+            .join("_");
+        let at = html.find(&format!("id=\"{name}\"")).expect(&name);
+        let start = html[..at].rfind('<').unwrap();
+        let tag = &html[start..at + html[at..].find('>').unwrap()];
+        assert!(tag.contains("data-facet=\"sync\""), "{tag}");
     }
 
     fn checked(commands: &[Command]) -> Option<bool> {
         commands.iter().rev().find_map(|command| match command {
             Command::SetAttribute { id, attribute: Attribute::Checked, .. }
-                if *id == Page::Preservation.to_dom() =>
+                if *id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
             {
                 Some(true)
             }
             Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                if *id == Page::Preservation.to_dom() =>
+                if *id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
             {
                 Some(false)
             }
@@ -802,7 +828,7 @@ mod handler_tests {
         })
     }
 
-    fn options(commands: &[Command]) -> Vec<(u32, String)> {
+    fn options(commands: &[Command]) -> Vec<(u16, String)> {
         commands
             .iter()
             .filter_map(|command| match command {
@@ -821,7 +847,7 @@ mod handler_tests {
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         assert_eq!(checked(&commands), Some(true));
         assert!(matches!(
-            change(&mut handler, Page::Import).1.as_slice(),
+            change(&mut handler, Page::Import.to_dom()).1.as_slice(),
             [Command::ReadFile { id, request: IMPORT_REQUEST }] if *id == Page::Import.to_dom()
         ));
     }
@@ -859,7 +885,8 @@ mod handler_tests {
         let name_input = Profile::Name.dom()[1].clone();
         assert!(written.contains(&(name_input, String::from("鏖"))));
 
-        let (events, commands) = change(&mut handler, Page::Preservation);
+        let (events, commands) =
+            change(&mut handler, Preservation::<{ HeaderInput::Preservation.number() }>::to_dom());
         assert!(events.is_empty());
         assert_eq!(checked(&commands), Some(true));
         assert_eq!(
@@ -878,7 +905,7 @@ mod handler_tests {
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
         let mut handler = ready();
         handler.process_response(&response(STATUS_OK));
-        change(&mut handler, Page::Preservation);
+        change(&mut handler, Preservation::<{ HeaderInput::Preservation.number() }>::to_dom());
         handler.investigator = Record::new(Investigator::ZERO);
         let (_, commands) = handler.initial_draw();
         assert_eq!(options(&commands)[0], (1, String::from("鏖")));
@@ -1013,9 +1040,9 @@ mod handler_tests {
                 String::new(),
             ));
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
-            for &field in Field::list() {
-                dom.push((Authentication::to_dom(field), Attribute::Hidden, true));
-                dom.push((Authentication::to_input(field), Attribute::Disabled, true));
+            for &authentication in Authentication::list() {
+                dom.push((authentication.to_dom(), Attribute::Hidden, true));
+                dom.push((authentication.to_input(), Attribute::Disabled, true));
             }
             dom.push((Page::DialogOptions.to_dom(), Attribute::Hidden, true));
             dom.push((Page::DialogNumber.to_dom(), Attribute::Hidden, true));
@@ -1159,7 +1186,7 @@ mod handler_tests {
                     }
                 }
                 assert_eq!(
-                    matches!(handler.dialog, Some(Dialog::Authentication(_))),
+                    matches!(handler.dialog, Some(Dialog::Authentication)),
                     open,
                     "{seed} {step}"
                 );
@@ -1173,9 +1200,9 @@ mod handler_tests {
                 if !open {
                     continue;
                 }
-                for &field in Field::list() {
-                    let label = Authentication::to_dom(field);
-                    let input = Authentication::to_input(field);
+                for &authentication in Authentication::list() {
+                    let label = authentication.to_dom();
+                    let input = authentication.to_input();
                     assert!(!lookup(&dom, label, Attribute::Hidden), "{seed} {step}");
                     assert!(!lookup(&dom, input, Attribute::Disabled), "{seed} {step}");
                 }

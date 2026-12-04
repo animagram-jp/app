@@ -201,8 +201,8 @@ pub fn exists(store: &impl FileStore) -> bool {
 /// ```
 /// # use app::host::{Attribute, Command, dom::{Id, Tag}};
 /// # use app::object::List;
-/// let list = List::new(|n| Id::new(&[(Tag::Ul, None), (Tag::Li, Some(n))]), 3);
-/// assert_eq!(list.to_dom(2), Id::new(&[(Tag::Ul, None), (Tag::Li, Some(2))]));
+/// let list = List::new(|n| Id::new(&[(Tag::Ul, 0), (Tag::Li, n)]), 3);
+/// assert_eq!(list.to_dom(2), Id::new(&[(Tag::Ul, 0), (Tag::Li, 2)]));
 /// assert_eq!(
 ///     list.show(1),
 ///     [
@@ -213,20 +213,20 @@ pub fn exists(store: &impl FileStore) -> bool {
 /// );
 /// ```
 pub struct List {
-    to_dom:  fn(u32) -> Id,
-    maximum: u32,
+    to_dom:  fn(u16) -> Id,
+    maximum: u16,
 }
 
 impl List {
-    pub const fn new(to_dom: fn(u32) -> Id, maximum: u32) -> Self {
+    pub const fn new(to_dom: fn(u16) -> Id, maximum: u16) -> Self {
         Self { to_dom, maximum }
     }
 
-    pub fn to_dom(&self, n: u32) -> Id {
+    pub fn to_dom(&self, n: u16) -> Id {
         (self.to_dom)(n)
     }
 
-    pub fn show(&self, count: u32) -> Vec<Command> {
+    pub fn show(&self, count: u16) -> Vec<Command> {
         (1..=self.maximum)
             .map(|n| {
                 let id = self.to_dom(n);
@@ -244,8 +244,8 @@ impl List {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToastPart {
-    Slot(u32),
-    Text(u32),
+    Slot(u16),
+    Text(u16),
 }
 
 pub struct Toast {
@@ -257,22 +257,20 @@ impl Zero for Toast {
 }
 
 impl Toast {
-    pub const SLOTS: u32 = 2;
+    pub const SLOTS: u16 = 2;
 
     pub fn to_dom(part: ToastPart) -> Id {
         match part {
-            ToastPart::Slot(n) => Id::new(&[(Tag::Toast, None), (Tag::Button, Some(n))]),
-            ToastPart::Text(n) => {
-                Id::new(&[(Tag::Toast, None), (Tag::Button, Some(n)), (Tag::P, None)])
-            }
+            ToastPart::Slot(n) => Id::new(&[(Tag::Toast, 0), (Tag::Button, n)]),
+            ToastPart::Text(n) => Id::new(&[(Tag::Toast, 0), (Tag::Button, n), (Tag::P, 0)]),
         }
     }
 
     pub fn from_dom(id: &Id) -> Option<ToastPart> {
-        let path: Vec<(Tag, Option<u32>)> = id.0.iter().map(|s| (s.tag, s.n)).collect();
+        let path: Vec<(Tag, u16)> = id.0.iter().map(|s| (s.tag, s.n)).collect();
         let part = match path.as_slice() {
-            [(Tag::Toast, None), (Tag::Button, Some(n))] => ToastPart::Slot(*n),
-            [(Tag::Toast, None), (Tag::Button, Some(n)), (Tag::P, None)] => ToastPart::Text(*n),
+            [(Tag::Toast, 0), (Tag::Button, n @ 1..)] => ToastPart::Slot(*n),
+            [(Tag::Toast, 0), (Tag::Button, n @ 1..), (Tag::P, 0)] => ToastPart::Text(*n),
             _ => return None,
         };
         let (ToastPart::Slot(n) | ToastPart::Text(n)) = part;
@@ -280,7 +278,7 @@ impl Toast {
     }
 
     pub fn show(&mut self, message: impl Into<String>) -> Vec<Command> {
-        let slot = u32::from(self.last.value()) % Self::SLOTS + 1;
+        let slot = u16::from(self.last.value()) % Self::SLOTS + 1;
         self.last = u2::new(slot as u8);
         vec![
             Command::SetText { id: Self::to_dom(ToastPart::Text(slot)), value: message.into() },
@@ -288,7 +286,7 @@ impl Toast {
         ]
     }
 
-    pub fn hide(slot: u32) -> Command {
+    pub fn hide(slot: u16) -> Command {
         Command::JsFn { id: Self::to_dom(ToastPart::Slot(slot)), name: FnName::HideToast }
     }
 }
@@ -302,17 +300,17 @@ impl Toast {
 
 // --- preservation ---
 
-pub struct Preservation<const N: u32> {
+pub struct Preservation<const N: u8> {
     persistence: Persistence,
 }
 
-impl<const N: u32> Preservation<N> {
+impl<const N: u8> Preservation<N> {
     pub const fn new(persistence: Persistence) -> Self {
         Self { persistence }
     }
 
     pub fn to_dom() -> Id {
-        Id::new(&[(Tag::Header, None), (Tag::Input, Some(N))])
+        Id::new(&[(Tag::Header, 0), (Tag::Input, N.into())])
     }
 
     pub fn persistence(&self) -> Persistence {
@@ -351,20 +349,20 @@ pub trait Content {
 
 /// ```
 /// # use app::{Language, host::{Command, dom::{Id, Tag}}};
-/// # use app::object::{Authentication, Content, Dialog};
+/// # use app::object::{Content, Dialog};
 /// struct Entry;
 /// impl Content for Entry {
 ///     fn display(&self, _: Language) -> &'static str { "Save" }
 ///     fn reveal(&self) -> Vec<Command> { vec![] }
 ///     fn conceal() -> Vec<Command> { vec![] }
 /// }
-/// let dialog = Dialog::<Entry, 1>::Authentication(Authentication);
-/// assert_eq!(Dialog::<Entry, 1>::to_dom(), Id::new(&[(Tag::Dialog, None)]));
+/// let dialog = Dialog::<Entry, 1>::Authentication;
+/// assert_eq!(Dialog::<Entry, 1>::to_dom(), Id::new(&[(Tag::Dialog, 0)]));
 /// assert_eq!(dialog.display(Language::Ja), "ログイン");
 /// let shown = dialog.show(Language::Ja);
 /// assert_eq!(shown.last(), Some(&Command::ShowModal { id: Dialog::<Entry, 1>::to_dom() }));
 /// assert!(shown.contains(&Command::SetText {
-///     id:    Id::new(&[(Tag::Dialog, None), (Tag::Button, Some(1))]),
+///     id:    Id::new(&[(Tag::Dialog, 0), (Tag::Button, 1)]),
 ///     value: "ログイン".into(),
 /// }));
 /// let hidden = Dialog::<Entry, 1>::Entry(Entry).hide();
@@ -372,30 +370,31 @@ pub trait Content {
 /// assert_eq!(dialog.hide()[1..], dialog.reset());
 /// ```
 #[derive(Clone, Debug, PartialEq)]
-pub enum Dialog<E, const N: u32> {
-    Authentication(Authentication),
+pub enum Dialog<E, const N: u8> {
+    Authentication,
     Entry(E),
 }
 
-impl<E, const N: u32> Dialog<E, N> {
+impl<E, const N: u8> Dialog<E, N> {
     pub fn to_dom() -> Id {
-        Id::new(&[(Tag::Dialog, None)])
+        Id::new(&[(Tag::Dialog, 0)])
     }
 }
 
-impl<E: Content, const N: u32> Dialog<E, N> {
+impl<E: Content, const N: u8> Dialog<E, N> {
     pub fn display(&self, language: Language) -> &'static str {
-        match self {
-            Self::Authentication(authentication) => authentication.display(language),
-            Self::Entry(entry) => entry.display(language),
+        match (self, language) {
+            (Self::Authentication, Language::En(_)) => "Login",
+            (Self::Authentication, Language::Ja) => "ログイン",
+            (Self::Entry(entry), _) => entry.display(language),
         }
     }
 
     pub fn show(&self, language: Language) -> Vec<Command> {
         let mut commands = match self {
-            Self::Authentication(authentication) => {
+            Self::Authentication => {
                 let mut commands = E::conceal();
-                commands.extend(authentication.reveal());
+                commands.extend(Authentication::reveal());
                 commands
             }
             Self::Entry(entry) => {
@@ -420,7 +419,7 @@ impl<E: Content, const N: u32> Dialog<E, N> {
 
     pub fn reset(&self) -> Vec<Command> {
         match self {
-            Self::Authentication(authentication) => authentication.reset(),
+            Self::Authentication => Authentication::reset(),
             Self::Entry(_) => vec![],
         }
     }
@@ -428,60 +427,99 @@ impl<E: Content, const N: u32> Dialog<E, N> {
 
 // --- authentication ---
 
+crate::enumerate! {
+    pub Authentication(u8) {
+        Other,
+        Email,
+        Password,
+        Create,
+    }
+}
+
 /// ```
 /// # use app::{Language, host::dom::{Id, Tag}};
-/// # use app::object::{Authentication, Field};
+/// # use app::object::Authentication;
 /// assert_eq!(
-///     Authentication::to_dom(Field::Email),
-///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(1))])
+///     Authentication::Email.to_dom(),
+///     Id::new(&[(Tag::Dialog, 0), (Tag::Label, 1)])
 /// );
 /// assert_eq!(
-///     Authentication::to_name(Field::Create),
-///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(3)), (Tag::Span, None)])
+///     Authentication::Create.to_name(),
+///     Id::new(&[(Tag::Dialog, 0), (Tag::Label, 3), (Tag::Span, 0)])
 /// );
 /// assert_eq!(
-///     Authentication::to_input(Field::Password),
-///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(2)), (Tag::Input, Some(1))])
+///     Authentication::Password.to_input(),
+///     Id::new(&[(Tag::Dialog, 0), (Tag::Label, 2), (Tag::Input, 1)])
 /// );
 /// assert_eq!(
-///     Authentication::to_input(Field::Email),
-///     Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(1)), (Tag::Input, None)])
+///     Authentication::Email.to_input(),
+///     Id::new(&[(Tag::Dialog, 0), (Tag::Label, 1), (Tag::Input, 0)])
 /// );
-/// assert_eq!(Authentication.display(Language::Ja), "ログイン");
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Authentication;
-
 impl Authentication {
-    const ENTRY: u32 = 1;
+    const ENTRY: u16 = 1;
 
-    pub fn to_dom(field: Field) -> Id {
-        Id::new(&[(Tag::Dialog, None), (Tag::Label, Some(field.number()))])
+    pub fn list() -> &'static [Self] {
+        &Self::LIST[1..]
     }
 
-    pub fn to_name(field: Field) -> Id {
-        let mut id = Self::to_dom(field);
-        id.0.push(Segment { tag: Tag::Span, n: None });
+    /// ```
+    /// # use app::object::Authentication;
+    /// assert_eq!(Authentication::Email.number(), 1);
+    /// assert_eq!(Authentication::Password.number(), 2);
+    /// assert_eq!(Authentication::Create.number(), 3);
+    /// ```
+    pub fn number(self) -> u16 {
+        u16::from(u8::from(self))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Other => "",
+            Self::Email => "email",
+            Self::Password => "password",
+            Self::Create => "create",
+        }
+    }
+
+    /// ```
+    /// # use app::{Language, object::Authentication};
+    /// assert_eq!(Authentication::Email.display(Language::Ja), "メールアドレス");
+    /// assert_eq!(Authentication::Password.display(Language::Ja), "パスワード");
+    /// assert_eq!(Authentication::Create.display(Language::Ja), "作成");
+    /// ```
+    pub fn display(self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Other, _) => "",
+            (Self::Email, Language::En(_)) => "Email",
+            (Self::Email, Language::Ja) => "メールアドレス",
+            (Self::Password, Language::En(_)) => "Password",
+            (Self::Password, Language::Ja) => "パスワード",
+            (Self::Create, Language::En(_)) => "Create",
+            (Self::Create, Language::Ja) => "作成",
+        }
+    }
+
+    pub fn to_dom(self) -> Id {
+        Id::new(&[(Tag::Dialog, 0), (Tag::Label, self.number())])
+    }
+
+    pub fn to_name(self) -> Id {
+        let mut id = self.to_dom();
+        id.0.push(Segment { tag: Tag::Span, n: 0 });
         id
     }
 
-    pub fn to_input(field: Field) -> Id {
-        let mut id = Self::to_dom(field);
+    pub fn to_input(self) -> Id {
+        let mut id = self.to_dom();
         id.0.push(Segment {
             tag: Tag::Input,
-            n:   (field == Field::Password).then_some(Self::ENTRY),
+            n:   if self == Self::Password { Self::ENTRY } else { 0 },
         });
         id
     }
 
-    pub fn display(&self, language: Language) -> &'static str {
-        match language {
-            Language::En(_) => "Login",
-            Language::Ja => "ログイン",
-        }
-    }
-
-    fn reveal(&self) -> Vec<Command> {
+    fn reveal() -> Vec<Command> {
         Self::draw(false)
     }
 
@@ -490,10 +528,10 @@ impl Authentication {
     }
 
     fn draw(concealed: bool) -> Vec<Command> {
-        Field::list()
+        Self::list()
             .iter()
-            .flat_map(|&field| {
-                let (dom, input) = (Self::to_dom(field), Self::to_input(field));
+            .flat_map(|&authentication| {
+                let (dom, input) = (authentication.to_dom(), authentication.to_input());
                 if concealed {
                     [
                         Command::SetAttribute {
@@ -520,11 +558,11 @@ impl Authentication {
             .collect()
     }
 
-    fn reset(&self) -> Vec<Command> {
+    fn reset() -> Vec<Command> {
         vec![
-            Command::SetValue { id: Self::to_input(Field::Password), value: String::new() },
+            Command::SetValue { id: Self::Password.to_input(), value: String::new() },
             Command::RemoveAttribute {
-                id:        Self::to_input(Field::Create),
+                id:        Self::Create.to_input(),
                 attribute: Attribute::Checked,
             },
         ]
@@ -536,16 +574,16 @@ impl Authentication {
 /// ```
 /// # use app::host::dom::{Id, Tag};
 /// # use app::object::Submit;
-/// assert_eq!(Submit::<1>::to_dom(), Id::new(&[(Tag::Dialog, None), (Tag::Button, Some(1))]));
-/// assert_eq!(Submit::<0>::to_dom(), Id::new(&[(Tag::Dialog, None), (Tag::Button, None)]));
+/// assert_eq!(Submit::<1>::to_dom(), Id::new(&[(Tag::Dialog, 0), (Tag::Button, 1)]));
+/// assert_eq!(Submit::<0>::to_dom(), Id::new(&[(Tag::Dialog, 0), (Tag::Button, 0)]));
 /// assert_eq!(Submit::<1>::from_dom(&Submit::<1>::to_dom()), Some(Submit));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Submit<const N: u32>;
+pub struct Submit<const N: u8>;
 
-impl<const N: u32> Submit<N> {
+impl<const N: u8> Submit<N> {
     pub fn to_dom() -> Id {
-        Id::new(&[(Tag::Dialog, None), (Tag::Button, (N > 0).then_some(N))])
+        Id::new(&[(Tag::Dialog, 0), (Tag::Button, N.into())])
     }
 
     pub fn from_dom(id: &Id) -> Option<Self> {
@@ -554,58 +592,6 @@ impl<const N: u32> Submit<N> {
 }
 
 // --- form ---
-
-crate::enumerate! {
-    pub Field(u8) {
-        Other,
-        Email,
-        Password,
-        Create,
-    }
-}
-
-impl Field {
-    pub fn list() -> &'static [Self] {
-        &Self::LIST[1..]
-    }
-
-    /// ```
-    /// # use app::object::Field;
-    /// assert_eq!(Field::Email.number(), 1);
-    /// assert_eq!(Field::Password.number(), 2);
-    /// assert_eq!(Field::Create.number(), 3);
-    /// ```
-    pub fn number(self) -> u32 {
-        u32::from(u8::from(self))
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Other => "",
-            Self::Email => "email",
-            Self::Password => "password",
-            Self::Create => "create",
-        }
-    }
-
-    /// ```
-    /// # use app::{Language, object::Field};
-    /// assert_eq!(Field::Email.display(Language::Ja), "メールアドレス");
-    /// assert_eq!(Field::Password.display(Language::Ja), "パスワード");
-    /// assert_eq!(Field::Create.display(Language::Ja), "作成");
-    /// ```
-    pub fn display(self, language: Language) -> &'static str {
-        match (self, language) {
-            (Self::Other, _) => "",
-            (Self::Email, Language::En(_)) => "Email",
-            (Self::Email, Language::Ja) => "メールアドレス",
-            (Self::Password, Language::En(_)) => "Password",
-            (Self::Password, Language::Ja) => "パスワード",
-            (Self::Create, Language::En(_)) => "Create",
-            (Self::Create, Language::Ja) => "作成",
-        }
-    }
-}
 
 /// ```
 /// # use app::object::Form;
@@ -625,13 +611,16 @@ pub struct Form {
 impl From<&str> for Form {
     fn from(value: &str) -> Self {
         let pairs = parse_url_search_params(value);
-        let first = |field: Field| {
-            pairs.iter().find(|(key, _)| key == field.name()).map(|(_, value)| value.clone())
+        let first = |authentication: Authentication| {
+            pairs
+                .iter()
+                .find(|(key, _)| key == authentication.name())
+                .map(|(_, value)| value.clone())
         };
         Self {
-            email:    first(Field::Email).unwrap_or_default(),
-            password: first(Field::Password).unwrap_or_default(),
-            create:   first(Field::Create).is_some(),
+            email:    first(Authentication::Email).unwrap_or_default(),
+            password: first(Authentication::Password).unwrap_or_default(),
+            create:   first(Authentication::Create).is_some(),
         }
     }
 }
@@ -657,14 +646,14 @@ mod toast_tests {
 
     #[test]
     fn ids_outside_the_slots_belong_to_no_toast() {
-        for n in [0, Toast::SLOTS + 1, u32::MAX - 1] {
+        for n in [0, Toast::SLOTS + 1, u16::MAX - 1] {
             assert_eq!(Toast::from_dom(&Toast::to_dom(ToastPart::Slot(n))), None, "{n}");
             assert_eq!(Toast::from_dom(&Toast::to_dom(ToastPart::Text(n))), None, "{n}");
         }
         let mut deeper = Toast::to_dom(ToastPart::Text(1));
-        deeper.0.push(Segment { tag: Tag::Span, n: None });
+        deeper.0.push(Segment { tag: Tag::Span, n: 0 });
         assert_eq!(Toast::from_dom(&deeper), None);
-        assert_eq!(Toast::from_dom(&Id::new(&[(Tag::Toast, None)])), None);
+        assert_eq!(Toast::from_dom(&Id::new(&[(Tag::Toast, 0)])), None);
     }
 
     #[test]
@@ -704,14 +693,8 @@ mod preservation_tests {
 
     #[test]
     fn the_checkbox_sits_at_the_header_input_given_by_its_type() {
-        assert_eq!(
-            Preservation::<1>::to_dom(),
-            Id::new(&[(Tag::Header, None), (Tag::Input, Some(1))])
-        );
-        assert_eq!(
-            Preservation::<2>::to_dom(),
-            Id::new(&[(Tag::Header, None), (Tag::Input, Some(2))])
-        );
+        assert_eq!(Preservation::<1>::to_dom(), Id::new(&[(Tag::Header, 0), (Tag::Input, 1)]));
+        assert_eq!(Preservation::<2>::to_dom(), Id::new(&[(Tag::Header, 0), (Tag::Input, 2)]));
     }
 
     #[test]
@@ -755,14 +738,14 @@ mod dialog_tests {
 
         fn reveal(&self) -> Vec<Command> {
             vec![Command::SetText {
-                id:    Id::new(&[(Tag::Dialog, None), (Tag::H3, None)]),
+                id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
                 value: String::from("revealed"),
             }]
         }
 
         fn conceal() -> Vec<Command> {
             vec![Command::SetText {
-                id:    Id::new(&[(Tag::Dialog, None), (Tag::H3, None)]),
+                id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
                 value: String::new(),
             }]
         }
@@ -786,12 +769,12 @@ mod dialog_tests {
     fn showing_one_content_conceals_the_other() {
         for language in [Language::Ja, Language::En(En::Gb)] {
             for (dialog, authenticating) in
-                [(Subject::Authentication(Authentication), true), (Subject::Entry(Entry), false)]
+                [(Subject::Authentication, true), (Subject::Entry(Entry), false)]
             {
                 let commands = dialog.show(language);
-                for &field in Field::list() {
-                    let label = Authentication::to_dom(field);
-                    let input = Authentication::to_input(field);
+                for &authentication in Authentication::list() {
+                    let label = authentication.to_dom();
+                    let input = authentication.to_input();
                     assert_eq!(state(&commands, &label, Attribute::Hidden), Some(!authenticating));
                     assert_eq!(
                         state(&commands, &input, Attribute::Disabled),
@@ -800,7 +783,7 @@ mod dialog_tests {
                 }
                 let heading = if authenticating { "" } else { "revealed" };
                 assert!(commands.contains(&Command::SetText {
-                    id:    Id::new(&[(Tag::Dialog, None), (Tag::H3, None)]),
+                    id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
                     value: String::from(heading),
                 }));
                 assert!(commands.contains(&Command::SetText {
@@ -815,23 +798,15 @@ mod dialog_tests {
     #[test]
     fn hiding_authentication_closes_first_and_forgets_the_password_and_the_creation() {
         assert_eq!(
-            Subject::Authentication(Authentication).hide(),
+            Subject::Authentication.hide(),
             [
                 Command::Close { id: Subject::to_dom() },
                 Command::SetValue {
-                    id:    Id::new(&[
-                        (Tag::Dialog, None),
-                        (Tag::Label, Some(2)),
-                        (Tag::Input, Some(1))
-                    ]),
+                    id:    Id::new(&[(Tag::Dialog, 0), (Tag::Label, 2), (Tag::Input, 1)]),
                     value: String::new(),
                 },
                 Command::RemoveAttribute {
-                    id:        Id::new(&[
-                        (Tag::Dialog, None),
-                        (Tag::Label, Some(3)),
-                        (Tag::Input, None)
-                    ]),
+                    id:        Id::new(&[(Tag::Dialog, 0), (Tag::Label, 3), (Tag::Input, 0)]),
                     attribute: Attribute::Checked,
                 },
             ]
@@ -845,7 +820,7 @@ mod dialog_tests {
                 id.0.iter()
                     .map(|segment| {
                         let tag = format!("{:?}", segment.tag).to_lowercase();
-                        segment.n.map_or(tag.clone(), |n| format!("{tag}-{n}"))
+                        if segment.n == 0 { tag } else { format!("{tag}-{}", segment.n) }
                     })
                     .collect::<Vec<String>>()
                     .join("_");
@@ -856,11 +831,14 @@ mod dialog_tests {
         for app in ["calendar", "coc7th"] {
             let path = format!("{}/distribution/{app}/index.html", env!("CARGO_MANIFEST_DIR"));
             let html = fs::read_to_string(path).unwrap();
-            for &field in Field::list() {
-                opening(&html, &Authentication::to_dom(field));
-                opening(&html, &Authentication::to_name(field));
-                let input = opening(&html, &Authentication::to_input(field));
-                assert!(input.contains(&format!("name=\"{}\"", field.name())), "{app}: {input}");
+            for &authentication in Authentication::list() {
+                opening(&html, &authentication.to_dom());
+                opening(&html, &authentication.to_name());
+                let input = opening(&html, &authentication.to_input());
+                assert!(
+                    input.contains(&format!("name=\"{}\"", authentication.name())),
+                    "{app}: {input}"
+                );
             }
         }
     }
