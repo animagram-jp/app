@@ -8,7 +8,7 @@ translations: none
 TAIに代表されるデジタル時刻システムにおいて、最小単位は秒(second)であり、用途ごとに十進小数から選ぶことで、座標間の互換性を保っている。
 カレンダーアプリケーションでは、更にその上に、年・月・週・日・時・分・秒・タイムゾーンからなる暦・時法を設ける。これにより、月・週・日(・曜日)・時・分・秒は、人間に理解しやすい有界離散な値域の座標(N次元グリッド)を構築する。
 
-## 時系の概念
+# 時系の概念
 
 - time line: 未来と過去の二項対立に依拠した正負方向を持つ連続した直線形状の概念。
 - time length: time lineの正負方向に従って量を表す概念。
@@ -19,7 +19,7 @@ TAIに代表されるデジタル時刻システムにおいて、最小単位�
 
 - `time::stamp: [u8; 8]`: 4桁のyear以下、0.01 secondまでを保持したデータレイアウト。year, month, dayの値が0..0である時、値はtimestampのパターンを意味する。hour以下、最小単位から連続して0..0の値を持つ時、それはnoneまたはワイルドカードとして解釈できる。
 
-## カレンダーとその周辺概念
+# カレンダーとその周辺概念
 
 - event: 現実で起きた出来事。入力されるentryとは区別される。
 - entry: システムがUI表示時に扱う、UIと1対1に対応したランタイムデータ
@@ -27,7 +27,7 @@ TAIに代表されるデジタル時刻システムにおいて、最小単位�
     - recurrence: 複数のentryを作成するためのリソース
     - record: 1つのentryを作成するためのリソース。recurrenceとの抵触時は、patchとして機能する
 
-## Specification
+# Specification
 
 - 人間の生理特性に合わせ、時間量の入力は、5分の倍数とする。
 
@@ -38,12 +38,10 @@ TAIに代表されるデジタル時刻システムにおいて、最小単位�
     - ユーザー間共有機能における認可の判断材料は常に入力データの外に置く。
 - iCalデータ(RFC5545)のインポート/エクスポート機能を持つ。
 
-### Grid feature
+## Grid feature
 
 - いわゆるreservationやappointmentと言われるグリッド管理機能は、calendarに最小単位を置いて作るtimeslotや、youbiをspatial coverageやassigneeと共に管理するもので、より上位層として時系データ管理とは分離される。
 - 暦は人間のための系であるから、timeslotもその生理特性に対して妥当な粒度を持つべきである。従って、15分間を最小粒度とする。
-
----
 
 ```yaml
 handler:
@@ -87,9 +85,7 @@ tag:
     color: [u8; 3]
 ```
 
----
-
-## Memorandum
+# Memorandum
 
 メモアプリ。共同編集モデル(WhiteBoard)と通常のMemorandumモデルは、切り替え可能な排反モデルとする。
 組版システムやtextarea、inline editorスタイリングなどが関係。
@@ -104,8 +100,6 @@ tag:
 
 - [sngazm: sate](https://github.com/sngazm/sate)
 - [橋本麦: 構造化しないUI](https://baku89.com/ja/%E6%A7%8B%E9%80%A0%E5%8C%96%E3%81%97%E3%81%AA%E3%81%84UI)
-
----
 
 # RFC 5545
 
@@ -247,7 +241,7 @@ DESCRIPTION:これは長い説明文です。非常に長いテキストは75文
  折り返されます。セミコロン\;やカンマ\,はエスケープします。
 ```
 
-## reference
+# References
 
 - RFC 5545: https://tools.ietf.org/html/rfc5545
 - iCalendar.org: https://icalendar.org/

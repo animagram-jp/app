@@ -5,7 +5,7 @@ translations: none
 
 ブラウザクライアントを含めたP2P接続機能。
 
-## シグナリング
+# シグナリング
 
 接続情報の交換
 
@@ -14,9 +14,7 @@ translations: none
 3. クライアントはPOST /pollに定期リクエストを実行する。希望申請があれば1つを選び、STUNサーバーへリクエストして自身のICE candidate(Public IP:port)を取得する。取得できたtrickle ICEから順次POST /signalのパスへ送信する。自身のメディア形式(SDP offer/answer)、選んだ申請者情報も同様に送信する。
 4. 3の後、次の申請者端末のサーバーアクセス時に、レスポンスで相手端末のSDP answerとICE candidateが得られるので、以降は各端末のwebRTC APIとTURNサーバーへのフォールバックアクセスに任せる。
 
----
-
-## 用語
+# 用語
 
 | 用語 | 説明 |
 |-|-|
@@ -26,9 +24,7 @@ translations: none
 | ICE candidate | STUN/TURN 経由で取得した通信可能なアドレス候補 (IP:port + protocol) |
 | Trickle ICE | candidate が揃う前から順次サーバーへ送信して接続を早める手法 |
 
----
-
-## ワイヤ
+# ワイヤ
 
 サーバー側の経路と検査は [Server.md](./Server.md) の API 表と Meet 節に従う。
 
@@ -48,9 +44,7 @@ translations: none
 
 app 側では、この順序と表現への整合を `Command::Fetch` の組み立て直前(`Outgoing::encode`)と `Event::Response` のデコード直後(`Signal::decode`)でのみ取る。`Meet` の状態遷移は型付きの `Signal` / `Payload` だけを扱い、バイト列を見ない。
 
----
-
-## Client
+# Client
 
 `RTCPeerConnection` は Window にしか公開されておらず Worker からは生成できない。app の `Fetch` と同じく、wasm は `Command` を出すだけにして、`init.js` が WebRTC API を実行し、結果を `Event` で wasm へ返す。
 
@@ -76,14 +70,14 @@ worker.js
        └── on_candidate(peer, ..)    Command::Fetch(POST /meet/signal, Candidate)
 ```
 
-### ICE 収集の流れ
+## ICE 収集の流れ
 
 1. `init.js` が `RTCPeerConnection` 生成前に `GET /v1/meet/ice` で `iceServers` を取得する
 2. `onicecandidate` で candidate を得るたびに `Event::Candidate` を wasm へ渡す (trickle ICE)
 3. wasm は受け取るたびに `Kind::Candidate` で `POST /v1/meet/signal` を出す
 4. 収集完了を待たない。相手の candidate は `poll` の都度 `AddCandidate` で追加する
 
-### host.rs への追加
+## host.rs への追加
 
 ```rust
 pub enum Command {
@@ -138,7 +132,7 @@ impl Kind {
 }
 ```
 
-### meet.rs
+## meet.rs
 
 ```rust
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
@@ -344,7 +338,7 @@ impl Meet {
 
 `app.rs` は `Event::Response(response)` を受けたとき、`meet.is_polled(response.request)` かつ `status == 200` なら `decode_polled(&response.body)` の各 `Signal` を `meet.on_signal` に渡す。
 
-### init.js
+## init.js
 
 ```js
 const KIND_OFFER = 1;
@@ -383,7 +377,7 @@ async function add_candidate(peer, media_line, media_id, candidate) {
 }
 ```
 
-### 未決
+## 未決
 
 - `setRemoteDescription` 前に届いた candidate の扱い。`init.js` で保留するか、wasm 側で `Phase::Described` まで溜めるか
 - 同一 `peer` から 2 本目の offer が来たときの扱い
@@ -391,9 +385,7 @@ async function add_candidate(peer, media_line, media_id, candidate) {
 - ホスト側の失敗からの復帰。`fetch` の status 0、`signal` の 409、`ConnectionState::Failed` のそれぞれで、再試行するか `peers` から外すか
 - `Phase` / `Role` をワイヤに出す必要が生じたときの `bit::field!` 化
 
----
-
-## Cargo features
+# Cargo features
 
 WebRTC API は `init.js` が呼ぶので、app 側の `web-sys` に `Rtc*` の feature は追加しない。
 

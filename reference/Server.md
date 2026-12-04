@@ -79,8 +79,6 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 | 上限 | ヘッダ部`SERVER_HTTP_HEADER_SIZE_MAX`、ヘッダ数`SERVER_HTTP_HEADER_COUNT_MAX`、本文`event::BODY_SIZE_MAX`(最大の push の大きさ)。超過は 431 / 413 |
 | パス | `/` 始まり、印字可能 ASCII、`.` と `..` セグメント無し。クエリは `?` で分離 |
 
----
-
 # 認証とE2EE
 
 Mozilla Sync(onepw)と Proton Mail を参考に、パスワードから「認証に使う鍵」と「データを守る鍵」を分離する。
@@ -141,8 +139,6 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 
 `{store}` は英数字と `_` `-` の 32 文字以内。メソッドとパスの組が上表に無いもの、本文が上表の形式に合わないものは、いずれも `Request` の decode 失敗として 400 を返す。認証の要るリクエストで Cookie が無いものは、0...0 の token として扱い 401 を返す。
 
----
-
 # Meet
 
 [Meet.md](./Meet.md) のシグナリングを、ログイン済み端末の `peer` id で行う。
@@ -154,8 +150,6 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 - TURN 資格情報は前段が提供元から取得する。server は `GET /v1/session` で `auth_request` に答えるだけで、HTTPS クライアントを持たない。
 - ポーリング間隔が負担になった時は、接続ごとに 1 スレッドを使う長時間ポーリングか WebSocket を `host.rs` に足す。core の `meet.rs` は変えない。
 
----
-
 # Sync
 
 - レコードは `identifier: [u8; 16]`(端末が生成する乱数。複数端末で衝突しない)、`version: u64`(サーバーが store ごとに単調に振る)、`flags`(bit 0 が削除)、`ciphertext: bytes`(端末が `store_key` で暗号化)。
@@ -165,8 +159,6 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 - `push` は各レコードの `base`(端末が最後に見た `version`、未知なら 0)を持ち、サーバーの現在値と一致すれば `head + 1` を振る。不一致はサーバーの現在値を競合として返し、マージは暗号文を復号できる端末側で行う。1 回の push は`sync::PUSH_COUNT_MAX`件、`ciphertext`は`sync::CIPHERTEXT_SIZE_MAX`まで(平文は`vault::PLAINTEXT_SIZE_MAX`まで)。
 - 削除は `flags` の bit 0 を立てた tombstone で、`ciphertext` は空にして保持する。compact 方針は運用で決める。
 - `sync.rs` の `two_devices_converge` が、2 端末がランダムに push / pull を繰り返しても最後の pull で全員がサーバーと一致することを、seed 固定の乱数で確かめている。
-
----
 
 # FileStore
 
@@ -190,8 +182,6 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 - 単一 writer なので、バックアップは `compact` 直後の snapshot を別ホストへ複製する。
 - OPFS の `SyncAccessHandle` が持つ排他ロックに相当するものは置いていない。単一プロセスで、`Handler` が同じ store を 1 度しか mount しないことで単一 writer を守る。
 - `file_store.rs` のテストは同じ `cases`(故障注入の sweep、モデル walk、torn tail)を `MemoryStore` / `OpfsStore` / `FsStore` で回す。
-
----
 
 ## 並行モデル
 
