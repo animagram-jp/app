@@ -1,9 +1,7 @@
-# Security Assessment
-
 The most likely and the most impactful security problems of this software, and how each is handled.
 Review this document before each release, together with the [quality checklist](https://github.com/animagram-jp/.github/blob/main/quality_checklist/README.md).
 
-## Scope
+# Scope
 
 | Item | Content |
 |-|-|
@@ -11,7 +9,7 @@ Review this document before each release, together with the [quality checklist](
 | Server | The `server` binary (feature `server`): account, session, sync and meet. See [Server.md](./Server.md). |
 | Pipeline | `.github/workflows/` and the deploy destinations (Cloudflare Workers, GitHub Pages). |
 
-## Actor
+# Actor
 
 | Actor | Trust | Action |
 |-|-|-|
@@ -22,7 +20,7 @@ Review this document before each release, together with the [quality checklist](
 | Server operator | Trusted for availability, not for confidentiality. | Holds the ciphertext, the verifier and the pepper. |
 | Deploy pipeline | Trusted. | Builds and serves the client code. |
 
-## Asset
+# Asset
 
 | Asset | Location |
 |-|-|
@@ -32,7 +30,7 @@ Review this document before each release, together with the [quality checklist](
 | Pepper | Credential of the process manager, outside the data directory. |
 | Deploy secret | GitHub Actions secret, read by `deploy.yml` only. |
 
-## Problem
+# Problem
 
 | Problem | Likelihood | Impact | Handling |
 |-|-|-|-|
