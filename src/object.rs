@@ -492,7 +492,10 @@ impl Authentication {
     fn reset(&self) -> Vec<Command> {
         vec![
             Command::SetValue { id: Self::to_input(Field::Password), value: String::new() },
-            Command::toggle(Self::to_input(Field::Create), Attribute::Checked, false),
+            Command::RemoveAttribute {
+                id:        Self::to_input(Field::Create),
+                attribute: Attribute::Checked,
+            },
         ]
     }
 }

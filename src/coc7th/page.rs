@@ -37,9 +37,21 @@ impl Content for Entry {
     fn conceal() -> Vec<Command> {
         Vec::from([
             Command::SetText { id: Page::DialogHeading.to_dom(), value: String::new() },
-            Command::toggle(Page::DialogOptions.to_dom(), Attribute::Hidden, true),
-            Command::toggle(Page::DialogNumber.to_dom(), Attribute::Hidden, true),
-            Command::toggle(Page::DialogNumberInput.to_dom(), Attribute::Disabled, true),
+            Command::SetAttribute {
+                id:        Page::DialogOptions.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            },
+            Command::SetAttribute {
+                id:        Page::DialogNumber.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            },
+            Command::SetAttribute {
+                id:        Page::DialogNumberInput.to_dom(),
+                attribute: Attribute::Disabled,
+                value:     String::new(),
+            },
         ])
     }
 }
