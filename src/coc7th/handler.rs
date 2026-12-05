@@ -152,8 +152,12 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn release(&self, dialog: &Dialog) -> Option<Command> {
-        (matches!(dialog, Dialog::Authentication(_)) && !self.keyring.is_unlocked())
-            .then(|| Command::toggle(Page::Unlock.to_dom(), Attribute::Checked, false))
+        (matches!(dialog, Dialog::Authentication(_)) && !self.keyring.is_unlocked()).then(|| {
+            Command::RemoveAttribute {
+                id:        Page::Unlock.to_dom(),
+                attribute: Attribute::Checked,
+            }
+        })
     }
 }
 
@@ -319,7 +323,11 @@ fn value(id: Id, value: impl Into<String>) -> Command {
 
 fn appearance_commands(color_scheme: ColorScheme) -> Vec<Command> {
     vec![
-        Command::toggle(Page::AppearanceOption(color_scheme).to_dom(), Attribute::Checked, true),
+        Command::SetAttribute {
+            id:        Page::AppearanceOption(color_scheme).to_dom(),
+            attribute: Attribute::Checked,
+            value:     String::new(),
+        },
         Command::SetAttribute {
             id:        Page::Html.to_dom(),
             attribute: Attribute::DataColorScheme,

@@ -172,20 +172,32 @@ impl Content for Entry {
     }
 
     fn reveal(&self) -> Vec<Command> {
-        let mut commands =
-            Vec::from([Command::toggle(Target::EditList.to_dom(), Attribute::Hidden, false)]);
-        commands.extend(
-            EditField::list()
-                .iter()
-                .flat_map(|&field| field.controls())
-                .map(|target| Command::toggle(target.to_dom(), Attribute::Disabled, false)),
-        );
-        commands.push(Command::toggle(
-            Target::Delete.to_dom(),
-            Attribute::Hidden,
-            matches!(self, Self::New(_)),
+        let mut commands = Vec::from([Command::RemoveAttribute {
+            id:        Target::EditList.to_dom(),
+            attribute: Attribute::Hidden,
+        }]);
+        commands.extend(EditField::list().iter().flat_map(|&field| field.controls()).map(
+            |target| Command::RemoveAttribute {
+                id:        target.to_dom(),
+                attribute: Attribute::Disabled,
+            },
         ));
-        commands.push(Command::toggle(Target::Delete.to_dom(), Attribute::Disabled, false));
+        commands.push(if matches!(self, Self::New(_)) {
+            Command::SetAttribute {
+                id:        Target::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            }
+        } else {
+            Command::RemoveAttribute {
+                id:        Target::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+            }
+        });
+        commands.push(Command::RemoveAttribute {
+            id:        Target::Delete.to_dom(),
+            attribute: Attribute::Disabled,
+        });
         commands
     }
 
@@ -193,16 +205,29 @@ impl Content for Entry {
         let mut commands = Vec::from([
             Command::SetText { id: Target::EditHeading.to_dom(), value: String::new() },
             Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
-            Command::toggle(Target::EditList.to_dom(), Attribute::Hidden, true),
+            Command::SetAttribute {
+                id:        Target::EditList.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            },
         ]);
-        commands.extend(
-            EditField::list()
-                .iter()
-                .flat_map(|&field| field.controls())
-                .map(|target| Command::toggle(target.to_dom(), Attribute::Disabled, true)),
-        );
-        commands.push(Command::toggle(Target::Delete.to_dom(), Attribute::Hidden, true));
-        commands.push(Command::toggle(Target::Delete.to_dom(), Attribute::Disabled, true));
+        commands.extend(EditField::list().iter().flat_map(|&field| field.controls()).map(
+            |target| Command::SetAttribute {
+                id:        target.to_dom(),
+                attribute: Attribute::Disabled,
+                value:     String::new(),
+            },
+        ));
+        commands.push(Command::SetAttribute {
+            id:        Target::Delete.to_dom(),
+            attribute: Attribute::Hidden,
+            value:     String::new(),
+        });
+        commands.push(Command::SetAttribute {
+            id:        Target::Delete.to_dom(),
+            attribute: Attribute::Disabled,
+            value:     String::new(),
+        });
         commands
     }
 }
