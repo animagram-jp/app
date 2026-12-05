@@ -1,6 +1,5 @@
 use alloc::{format, string::String, vec, vec::Vec};
 use core::{
-    mem,
     option::Option::{None, Some},
     primitive::{f64, i32, u8, u32, u64},
 };
@@ -15,9 +14,8 @@ use crate::{
             Management, Memo, Occupation, OccupationSkillPoints, Possession, Profile,
             SecondaryAttribute, Section, Skill, WealthField,
         },
-        page::{self, HeaderInput, INVESTIGATOR_OPTIONS, Page},
+        page::{self, Dialog, HeaderInput, INVESTIGATOR_OPTIONS, Page},
     },
-    credential::{self, Field},
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
         gesture::Pointer,
@@ -25,17 +23,12 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
-    object::{self, Created, List, Modified, Preservation, Record, Toast, ToastPart},
+    object::{
+        self, Authentication, Created, Form, List, Modified, Preservation, Record, Toast,
+        ToastPart, toggle,
+    },
     time::{Format, Stamp, Unit, display},
 };
-
-pub enum Dialog {
-    None,
-    Drawer,
-    Select { step: u8, index: u32 },
-    Input { step: u8, value: u32 },
-    Unlock,
-}
 
 pub struct Log;
 const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2" };
@@ -46,7 +39,7 @@ const STATUS_OK: u16 = 200;
 
 pub struct Handler<S: FileStore> {
     color_scheme:  ColorScheme,
-    dialog:        Dialog,
+    dialog:        Option<Dialog>,
     keyring:       Keyring,
     language:      Language,
     toast:         Toast,
@@ -135,42 +128,33 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn unlock_commands(&mut self) -> Vec<Command> {
-        let mut commands = vec![
-            text(Page::DialogHeading.to_dom(), ""),
-            text(Page::DialogSubmit.to_dom(), page::Label::Login.display(self.language)),
-            toggle(Page::DialogOptions.to_dom(), Attribute::Hidden, true),
-            toggle(Page::DialogNumber.to_dom(), Attribute::Hidden, true),
-            toggle(Page::DialogNumberInput.to_dom(), Attribute::Disabled, true),
-        ];
-        for &field in Field::list() {
-            commands.push(toggle(Page::Credential(field).to_dom(), Attribute::Hidden, false));
-            commands.push(toggle(
-                Page::CredentialInput(field).to_dom(),
-                Attribute::Disabled,
-                false,
-            ));
-        }
-        commands.push(toggle(Page::Create.to_dom(), Attribute::Hidden, false));
-        commands.push(toggle(Page::CreateInput.to_dom(), Attribute::Disabled, false));
-        commands.push(Command::ShowModal { id: Page::Dialog.to_dom() });
-        self.dialog = Dialog::Unlock;
+        let dialog = Dialog::Authentication(Authentication);
+        let commands = dialog.show(self.language);
+        self.dialog = Some(dialog);
         commands
     }
 
     fn close_dialog(&mut self) -> Vec<Command> {
-        match mem::replace(&mut self.dialog, Dialog::None) {
-            Dialog::Unlock => {
-                let mut commands = vec![
-                    value(Page::CredentialInput(Field::Password).to_dom(), ""),
-                    toggle(Page::CreateInput.to_dom(), Attribute::Checked, false),
-                ];
-                if !self.keyring.is_unlocked() {
-                    commands.push(toggle(Page::Unlock.to_dom(), Attribute::Checked, false));
-                }
-                commands
-            }
-            _ => vec![],
-        }
+        let Some(dialog) = self.dialog.take() else {
+            return vec![];
+        };
+        let mut commands = dialog.hide();
+        commands.extend(self.release(&dialog));
+        commands
+    }
+
+    fn reset_dialog(&mut self) -> Vec<Command> {
+        let Some(dialog) = self.dialog.take() else {
+            return vec![];
+        };
+        let mut commands = dialog.reset();
+        commands.extend(self.release(&dialog));
+        commands
+    }
+
+    fn release(&self, dialog: &Dialog) -> Option<Command> {
+        (matches!(dialog, Dialog::Authentication(_)) && !self.keyring.is_unlocked())
+            .then(|| toggle(Page::Unlock.to_dom(), Attribute::Checked, false))
     }
 }
 
@@ -180,18 +164,14 @@ impl<S: Mount> Handler<S> {
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
-        if !matches!(self.dialog, Dialog::Unlock) {
+        if !matches!(self.dialog, Some(Dialog::Authentication(_))) {
             return vec![];
         }
-        let form = match credential::read_form(value) {
-            Ok(form) => form,
-            Err(error) => return vec![Command::Error { error: Error::Credential(error) }],
-        };
+        let form = Form::from(value);
         if let Err(error) = self.unlock(&form) {
             return vec![Command::Error { error }];
         }
-        let mut commands = vec![Command::Close { id: Page::Dialog.to_dom() }];
-        commands.extend(self.close_dialog());
+        let mut commands = self.close_dialog();
         commands.extend(if form.create { self.register() } else { self.login() });
         commands
     }
@@ -211,7 +191,7 @@ impl<S: Mount> event::Handler for Handler<S> {
     ) -> Self {
         let mut handler = Self {
             color_scheme,
-            dialog: Dialog::None,
+            dialog: None,
             keyring: Keyring::LOCKED,
             language: Language::Ja,
             toast: Toast::ZERO,
@@ -306,7 +286,7 @@ impl<S: Mount> event::Handler for Handler<S> {
                 self.color_scheme = c;
                 (vec![], appearance_commands(c))
             }
-            (EventType::Close, Some(Page::Dialog)) => (vec![], self.close_dialog()),
+            (EventType::Close, Some(Page::Dialog)) => (vec![], self.reset_dialog()),
             (EventType::Submit, Some(Page::Form)) => (vec![], self.submit(&event.value)),
             _ => (vec![], vec![]),
         }
@@ -347,14 +327,6 @@ fn appearance_commands(color_scheme: ColorScheme) -> Vec<Command> {
             value:     String::from(color_scheme.name()),
         },
     ]
-}
-
-fn toggle(id: Id, attribute: Attribute, on: bool) -> Command {
-    if on {
-        Command::SetAttribute { id, attribute, value: String::new() }
-    } else {
-        Command::RemoveAttribute { id, attribute }
-    }
 }
 
 fn skill_sum(base: u16, (occupation, interest, change, modifier): (u16, u16, i16, i16)) -> i32 {
@@ -633,6 +605,7 @@ mod handler_tests {
         event::{LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST},
         file_store::{FileStoreError, MemoryStore, Mount},
         host::{Flags, FnName, KeyName, Method, dom},
+        object::Field,
         vault,
     };
 
@@ -1034,16 +1007,13 @@ mod handler_tests {
             ));
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
             for &field in Field::list() {
-                dom.push((Page::Credential(field).to_dom(), Attribute::Hidden, true));
-                dom.push((Page::CredentialInput(field).to_dom(), Attribute::Disabled, true));
+                dom.push((Authentication::to_dom(field), Attribute::Hidden, true));
+                dom.push((Authentication::to_input(field), Attribute::Disabled, true));
             }
-            dom.push((Page::Create.to_dom(), Attribute::Hidden, true));
-            dom.push((Page::CreateInput.to_dom(), Attribute::Disabled, true));
             dom.push((Page::DialogOptions.to_dom(), Attribute::Hidden, true));
             dom.push((Page::DialogNumber.to_dom(), Attribute::Hidden, true));
             dom.push((Page::DialogNumberInput.to_dom(), Attribute::Disabled, true));
-            let lookup = |dom: &[(dom::Id, Attribute, bool)], page: Page, attribute: Attribute| {
-                let id = page.to_dom();
+            let lookup = |dom: &[(dom::Id, Attribute, bool)], id: dom::Id, attribute: Attribute| {
                 dom.iter().rev().find(|(i, a, _)| *i == id && *a == attribute).is_some_and(|e| e.2)
             };
             let (mut checked, mut open, mut unlocked, mut session) = (false, false, false, false);
@@ -1181,7 +1151,11 @@ mod handler_tests {
                         _ => {}
                     }
                 }
-                assert_eq!(matches!(handler.dialog, Dialog::Unlock), open, "{seed} {step}");
+                assert_eq!(
+                    matches!(handler.dialog, Some(Dialog::Authentication(_))),
+                    open,
+                    "{seed} {step}"
+                );
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
                 assert_eq!(
                     handler.keyring.session().map(|s| (s.user, s.device, s.peer, *s.root())),
@@ -1193,17 +1167,21 @@ mod handler_tests {
                     continue;
                 }
                 for &field in Field::list() {
-                    let label = Page::Credential(field);
-                    let input = Page::CredentialInput(field);
+                    let label = Authentication::to_dom(field);
+                    let input = Authentication::to_input(field);
                     assert!(!lookup(&dom, label, Attribute::Hidden), "{seed} {step}");
                     assert!(!lookup(&dom, input, Attribute::Disabled), "{seed} {step}");
                 }
-                assert!(!lookup(&dom, Page::Create, Attribute::Hidden), "{seed} {step}");
-                assert!(!lookup(&dom, Page::CreateInput, Attribute::Disabled), "{seed} {step}");
-                assert!(lookup(&dom, Page::DialogOptions, Attribute::Hidden), "{seed} {step}");
-                assert!(lookup(&dom, Page::DialogNumber, Attribute::Hidden), "{seed} {step}");
                 assert!(
-                    lookup(&dom, Page::DialogNumberInput, Attribute::Disabled),
+                    lookup(&dom, Page::DialogOptions.to_dom(), Attribute::Hidden),
+                    "{seed} {step}"
+                );
+                assert!(
+                    lookup(&dom, Page::DialogNumber.to_dom(), Attribute::Hidden),
+                    "{seed} {step}"
+                );
+                assert!(
+                    lookup(&dom, Page::DialogNumberInput.to_dom(), Attribute::Disabled),
                     "{seed} {step}"
                 );
             }

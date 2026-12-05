@@ -8,12 +8,17 @@ use core::{
     primitive::u32,
 };
 
-use super::grid::{AXES, Axis};
+use super::{
+    Entry,
+    grid::{AXES, Axis},
+};
 use crate::{
     ColorScheme, Language,
-    credential::Field,
-    host::dom::{Id, Tag},
-    object::{Preservation, Toast, ToastPart},
+    host::{
+        Attribute, Command,
+        dom::{Id, Tag},
+    },
+    object::{self, Authentication, Content, Preservation, Toast, ToastPart, toggle},
 };
 
 crate::enumerate! {
@@ -64,27 +69,10 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    pub DialogLabel(u8) {
-        Other,
-        Email,
-        Password,
-        Create,
-    }
-}
-
-crate::enumerate! {
     pub DialogButton(u8) {
         Other,
         Submit,
         Delete,
-    }
-}
-
-crate::enumerate! {
-    pub PasswordInput(u8) {
-        Other,
-        Entry,
-        Reveal,
     }
 }
 
@@ -173,24 +161,48 @@ impl EditPart {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Dialog {
-    Edit = 1,
-    Unlock,
-    None = 0,
-}
+pub type Dialog = object::Dialog<Entry, { DialogButton::Submit as u32 }>;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Submit;
-
-impl Submit {
-    pub fn display(self, dialog: Dialog, language: Language) -> &'static str {
-        match (dialog, language) {
-            (Dialog::Unlock, Language::En(_)) => "Login",
-            (Dialog::Unlock, Language::Ja) => "ログイン",
-            (_, Language::En(_)) => "Save",
-            (_, Language::Ja) => "保存",
+impl Content for Entry {
+    fn display(&self, language: Language) -> &'static str {
+        match language {
+            Language::En(_) => "Save",
+            Language::Ja => "保存",
         }
+    }
+
+    fn reveal(&self) -> Vec<Command> {
+        let mut commands = Vec::from([toggle(Target::EditList.to_dom(), Attribute::Hidden, false)]);
+        commands.extend(
+            EditField::list()
+                .iter()
+                .flat_map(|&field| field.controls())
+                .map(|target| toggle(target.to_dom(), Attribute::Disabled, false)),
+        );
+        commands.push(toggle(
+            Target::Delete.to_dom(),
+            Attribute::Hidden,
+            matches!(self, Self::New(_)),
+        ));
+        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, false));
+        commands
+    }
+
+    fn conceal() -> Vec<Command> {
+        let mut commands = Vec::from([
+            Command::SetText { id: Target::EditHeading.to_dom(), value: String::new() },
+            Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
+            toggle(Target::EditList.to_dom(), Attribute::Hidden, true),
+        ]);
+        commands.extend(
+            EditField::list()
+                .iter()
+                .flat_map(|&field| field.controls())
+                .map(|target| toggle(target.to_dom(), Attribute::Disabled, true)),
+        );
+        commands.push(toggle(Target::Delete.to_dom(), Attribute::Hidden, true));
+        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, true));
+        commands
     }
 }
 
@@ -234,12 +246,6 @@ pub enum Target {
     CardPart(u32, CardPart),
     Preview,
     Modal,
-    Credential(Field),
-    CredentialName(Field),
-    CredentialInput(Field),
-    Create,
-    CreateName,
-    CreateInput,
     Form,
     EditList,
     EditHeading,
@@ -249,7 +255,7 @@ pub enum Target {
     StatusOption(u32),
     SpatialCoverageOption(u32),
     EditMessage,
-    Submit(Submit),
+    Submit,
     Delete,
     Toast(ToastPart),
 }
@@ -259,11 +265,7 @@ impl Target {
         match (self, language) {
             (Self::Step(StepButton::Today), Language::En(_)) => Some("Today"),
             (Self::Step(StepButton::Today), Language::Ja) => Some("本日"),
-            (Self::UnlockName, Language::En(_)) => Some("Login"),
-            (Self::UnlockName, Language::Ja) => Some("ログイン"),
-            (Self::CreateName, Language::En(_)) => Some("Create"),
-            (Self::CreateName, Language::Ja) => Some("作成"),
-            (Self::CredentialName(field), _) => Some(field.display(language)),
+            (Self::UnlockName, _) => Some(Authentication.display(language)),
             _ => None,
         }
     }
@@ -279,7 +281,7 @@ impl Target {
         };
         let join = |mut path: Vec<(Tag, Option<u32>)>, tail: &[(Tag, Option<u32>)]| {
             path.extend_from_slice(tail);
-            path
+            Id::new(&path)
         };
         let axis_tail = |axis: Axis, tag: Tag| {
             let n = AXES.iter().position(|a| *a == axis).map_or(0, |i| i as u32 + 1);
@@ -290,10 +292,10 @@ impl Target {
             path.extend([(Tag::Dl, None), (Tag::Dd, Some(field.number())), (Tag::Select, None)]);
             path
         };
-        let path = match self {
-            Self::Html => Vec::from([(Tag::Html, None)]),
-            Self::Body => Vec::from([(Tag::Body, None)]),
-            Self::Title => Vec::from([(Tag::Header, None), (Tag::Span, None), (Tag::Strong, None)]),
+        match self {
+            Self::Html => Id::new(&[(Tag::Html, None)]),
+            Self::Body => Id::new(&[(Tag::Body, None)]),
+            Self::Title => Id::new(&[(Tag::Header, None), (Tag::Span, None), (Tag::Strong, None)]),
             Self::Axis(axis) => axis_tail(axis, Tag::Input),
             Self::AxisName(axis) => axis_tail(axis, Tag::Span),
             Self::Step(button) => join(
@@ -302,9 +304,7 @@ impl Target {
             ),
             Self::Zoom => join(header(), &[(Tag::Input, Some(HeaderInput::Zoom as u32))]),
             Self::Reload => join(header(), &[(Tag::Button, Some(HeaderButton::Reload as u32))]),
-            Self::Preservation => {
-                return Preservation::<{ HeaderInput::Preservation as u32 }>::to_dom();
-            }
+            Self::Preservation => Preservation::<{ HeaderInput::Preservation as u32 }>::to_dom(),
             Self::Import => join(header(), &[(Tag::Input, Some(HeaderInput::Import as u32))]),
             Self::LanguageOption(l) => join(
                 header(),
@@ -320,25 +320,25 @@ impl Target {
             ),
             Self::Unlock => join(header(), &[(Tag::Label, None), (Tag::Input, None)]),
             Self::UnlockName => join(header(), &[(Tag::Label, None), (Tag::Span, None)]),
-            Self::TimeAxis => Vec::from([(Tag::Main, None), (Tag::Ol, None)]),
-            Self::AxisLabel(side, row) => Vec::from([
+            Self::TimeAxis => Id::new(&[(Tag::Main, None), (Tag::Ol, None)]),
+            Self::AxisLabel(side, row) => Id::new(&[
                 (Tag::Main, None),
                 (Tag::Ol, None),
                 (Tag::Li, Some(row)),
                 (Tag::Span, Some(side)),
             ]),
-            Self::Surface => surface(),
+            Self::Surface => Id::new(&surface()),
             Self::DayList => join(surface(), &[(Tag::Ol, Some(SurfaceList::Day as u32))]),
             Self::BandList => join(surface(), &[(Tag::Ol, Some(SurfaceList::Band as u32))]),
-            Self::Day(n) => list(SurfaceList::Day, Some(n)),
+            Self::Day(n) => Id::new(&list(SurfaceList::Day, Some(n))),
             Self::DayTitle(n) => join(list(SurfaceList::Day, Some(n)), &[(Tag::H3, None)]),
-            Self::Location(n) => list(SurfaceList::Location, Some(n)),
+            Self::Location(n) => Id::new(&list(SurfaceList::Location, Some(n))),
             Self::LocationName(n) => {
                 join(list(SurfaceList::Location, Some(n)), &[(Tag::Strong, None)])
             }
-            Self::Band(n) => list(SurfaceList::Band, Some(n)),
+            Self::Band(n) => Id::new(&list(SurfaceList::Band, Some(n))),
             Self::BandLabel(n) => join(list(SurfaceList::Band, Some(n)), &[(Tag::Span, None)]),
-            Self::Card(n) => list(SurfaceList::Card, Some(n)),
+            Self::Card(n) => Id::new(&list(SurfaceList::Card, Some(n))),
             Self::CardPart(n, part) => join(
                 list(SurfaceList::Card, Some(n)),
                 match part {
@@ -349,27 +349,9 @@ impl Target {
                     CardPart::Note => &[(Tag::P, Some(3))],
                 },
             ),
-            Self::Preview => list(SurfaceList::Preview, None),
-            Self::Modal => Vec::from([(Tag::Dialog, None)]),
-            Self::Credential(field) => {
-                join(dialog(), &[(Tag::Label, Some(to_label(field) as u32))])
-            }
-            Self::CredentialName(field) => {
-                join(dialog(), &[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
-            }
-            Self::CredentialInput(field) => join(
-                dialog(),
-                &[(Tag::Label, Some(to_label(field) as u32)), (Tag::Input, to_input_number(field))],
-            ),
-            Self::Create => join(dialog(), &[(Tag::Label, Some(DialogLabel::Create as u32))]),
-            Self::CreateName => {
-                join(dialog(), &[(Tag::Label, Some(DialogLabel::Create as u32)), (Tag::Span, None)])
-            }
-            Self::CreateInput => join(
-                dialog(),
-                &[(Tag::Label, Some(DialogLabel::Create as u32)), (Tag::Input, None)],
-            ),
-            Self::Form => Vec::from([(Tag::Form, None)]),
+            Self::Preview => Id::new(&list(SurfaceList::Preview, None)),
+            Self::Modal => Dialog::to_dom(),
+            Self::Form => Id::new(&[(Tag::Form, None)]),
             Self::EditList => join(dialog(), &[(Tag::Dl, None)]),
             Self::EditHeading => join(dialog(), &[(Tag::Header, None), (Tag::H3, None)]),
             Self::EditField(field) => {
@@ -382,9 +364,10 @@ impl Target {
                     EditField::Date | EditField::Start | EditField::End => None,
                     _ => Some(Tag::Input),
                 };
-                let mut path = join(dialog(), &[(Tag::Dl, None), (Tag::Dd, Some(n))]);
+                let mut path = dialog();
+                path.extend([(Tag::Dl, None), (Tag::Dd, Some(n))]);
                 path.extend(tail.map(|tag| (tag, None)));
-                path
+                Id::new(&path)
             }
             Self::EditPart(field, part) => join(
                 dialog(),
@@ -400,11 +383,10 @@ impl Target {
                 join(option(EditField::SpatialCoverage), &[(Tag::Option, Some(n))])
             }
             Self::EditMessage => join(dialog(), &[(Tag::Output, None)]),
-            Self::Submit(_) => join(dialog(), &[(Tag::Button, Some(DialogButton::Submit as u32))]),
+            Self::Submit => object::Submit::<{ DialogButton::Submit as u32 }>::to_dom(),
             Self::Delete => join(dialog(), &[(Tag::Button, Some(DialogButton::Delete as u32))]),
-            Self::Toast(part) => return Toast::to_dom(part),
-        };
-        Id::new(&path)
+            Self::Toast(part) => Toast::to_dom(part),
+        }
     }
 
     pub fn from_dom(id: &Id) -> Option<Self> {
@@ -493,29 +475,11 @@ impl Target {
             [(Tag::Toast, None), ..] => Self::Toast(Toast::from_dom(id)?),
             [(Tag::Dialog, None), rest @ ..] => match rest {
                 [] => Self::Modal,
-                [(Tag::Label, Some(n)), tail @ ..] => {
-                    match (DialogLabel::from(u8::try_from(*n).unwrap()), tail) {
-                        (DialogLabel::Create, []) => Self::Create,
-                        (DialogLabel::Create, [(Tag::Span, None)]) => Self::CreateName,
-                        (DialogLabel::Create, [(Tag::Input, None)]) => Self::CreateInput,
-                        (label, tail) => {
-                            let field = to_field(label)?;
-                            match tail {
-                                [] => Self::Credential(field),
-                                [(Tag::Span, None)] => Self::CredentialName(field),
-                                [(Tag::Input, input)] if *input == to_input_number(field) => {
-                                    Self::CredentialInput(field)
-                                }
-                                _ => return None,
-                            }
-                        }
-                    }
-                }
                 [(Tag::Dl, None)] => Self::EditList,
                 [(Tag::Header, None), (Tag::H3, None)] => Self::EditHeading,
                 [(Tag::Output, None)] => Self::EditMessage,
                 [(Tag::Button, Some(n))] => match DialogButton::from(u8::try_from(*n).unwrap()) {
-                    DialogButton::Submit => Self::Submit(Submit),
+                    DialogButton::Submit => Self::Submit,
                     DialogButton::Delete => Self::Delete,
                     DialogButton::Other => return None,
                 },
@@ -559,26 +523,6 @@ impl Target {
     }
 }
 
-fn to_input_number(field: Field) -> Option<u32> {
-    (field == Field::Password).then_some(PasswordInput::Entry as u32)
-}
-
-fn to_label(field: Field) -> DialogLabel {
-    match field {
-        Field::Email => DialogLabel::Email,
-        Field::Password => DialogLabel::Password,
-        Field::Other => DialogLabel::Other,
-    }
-}
-
-fn to_field(label: DialogLabel) -> Option<Field> {
-    match label {
-        DialogLabel::Email => Some(Field::Email),
-        DialogLabel::Password => Some(Field::Password),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::{format, string::String, vec::Vec};
@@ -607,12 +551,9 @@ mod tests {
             Target::Modal,
             Target::Form,
             Target::EditList,
-            Target::Create,
-            Target::CreateName,
-            Target::CreateInput,
             Target::EditHeading,
             Target::EditMessage,
-            Target::Submit(Submit),
+            Target::Submit,
             Target::Delete,
         ]);
         targets.extend(ColorScheme::list().iter().map(|&c| Target::AppearanceOption(c)));
@@ -621,13 +562,6 @@ mod tests {
         targets.extend(EditField::list().iter().copied().map(Target::EditField));
         targets.extend(EditField::list().iter().flat_map(|&field| {
             field.parts().iter().map(move |&part| Target::EditPart(field, part))
-        }));
-        targets.extend(Field::list().iter().flat_map(|&field| {
-            [
-                Target::Credential(field),
-                Target::CredentialName(field),
-                Target::CredentialInput(field),
-            ]
         }));
         targets.extend((1..=4).flat_map(|n| {
             [Target::CategoryOption(n), Target::StatusOption(n), Target::SpatialCoverageOption(n)]
@@ -694,11 +628,8 @@ mod tests {
             (Target::Step(StepButton::Previous), "aria-label=\"previous\""),
             (Target::Step(StepButton::Next), "aria-label=\"next\""),
             (Target::Step(StepButton::NextPage), "aria-label=\"next page\""),
-            (Target::Submit(Submit), "type=\"submit\""),
+            (Target::Submit, "type=\"submit\""),
             (Target::Delete, "type=\"button\""),
-            (Target::CredentialInput(Field::Email), "name=\"email\""),
-            (Target::CredentialInput(Field::Password), "name=\"password\""),
-            (Target::CreateInput, "name=\"create\""),
         ] {
             let tag = opening_tag(&html, &target.to_dom());
             assert!(tag.contains(attribute), "{target:?}: {tag}");

@@ -7,6 +7,13 @@ pub mod roll;
 /// (count, sides, modifier)
 pub type Dice = (i8, u8, i8);
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    Drawer,
+    Select { step: u8, index: u32 },
+    Input { step: u8, value: u32 },
+}
+
 pub mod dice {
     use alloc::{
         format,

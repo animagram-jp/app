@@ -1,4 +1,4 @@
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
     cmp::PartialEq,
@@ -10,13 +10,41 @@ use core::{
 
 use crate::{
     ColorScheme, Language,
-    coc7th::investigator::{Possession, Profile, Section, join, sheet},
-    credential::Field,
-    host::dom::{Id, Tag},
-    object::{Preservation, Toast, ToastPart},
+    coc7th::{
+        Entry,
+        investigator::{Possession, Profile, Section, join, sheet},
+    },
+    host::{
+        Attribute, Command,
+        dom::{Id, Tag},
+    },
+    object::{
+        self, Authentication, Content, Field, Preservation, Submit, Toast, ToastPart, toggle,
+    },
 };
 
 pub const INVESTIGATOR_OPTIONS: u32 = 4;
+
+pub type Dialog = object::Dialog<Entry, 0>;
+
+impl Content for Entry {
+    fn display(&self, _: Language) -> &'static str {
+        ""
+    }
+
+    fn reveal(&self) -> Vec<Command> {
+        Vec::new()
+    }
+
+    fn conceal() -> Vec<Command> {
+        Vec::from([
+            Command::SetText { id: Page::DialogHeading.to_dom(), value: String::new() },
+            toggle(Page::DialogOptions.to_dom(), Attribute::Hidden, true),
+            toggle(Page::DialogNumber.to_dom(), Attribute::Hidden, true),
+            toggle(Page::DialogNumberInput.to_dom(), Attribute::Disabled, true),
+        ])
+    }
+}
 
 crate::enumerate! {
     pub HeaderButton(u8) {
@@ -62,14 +90,6 @@ crate::enumerate! {
     }
 }
 
-crate::enumerate! {
-    pub PasswordInput(u8) {
-        Other,
-        Entry,
-        Reveal,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Label {
     InvestigatorSheet,
@@ -95,7 +115,6 @@ pub enum Label {
     ArmorPoints,
     Notes,
     Login,
-    Create,
 }
 
 impl Label {
@@ -145,10 +164,7 @@ impl Label {
             (Self::ArmorPoints, Language::Ja) => "装甲値",
             (Self::Notes, Language::En(_)) => "Notes",
             (Self::Notes, Language::Ja) => "備考",
-            (Self::Login, Language::En(_)) => "Login",
-            (Self::Login, Language::Ja) => "ログイン",
-            (Self::Create, Language::En(_)) => "Create",
-            (Self::Create, Language::Ja) => "作成",
+            (Self::Login, _) => Authentication.display(language),
         }
     }
 
@@ -285,11 +301,6 @@ impl Label {
             Self::Login => {
                 vec![Id::new(&[(Tag::Header, None), (Tag::Label, None), (Tag::Span, None)])]
             }
-            Self::Create => vec![Id::new(&[
-                (Tag::Dialog, None),
-                (Tag::Label, Some(DialogLabel::Create as u32)),
-                (Tag::Span, None),
-            ])],
         }
     }
 
@@ -318,7 +329,6 @@ impl Label {
             Self::ArmorPoints,
             Self::Notes,
             Self::Login,
-            Self::Create,
         ]
     }
 }
@@ -375,7 +385,7 @@ pub fn every_label(language: Language) -> Vec<(Id, &'static str)> {
         .chain(
             Field::list()
                 .iter()
-                .map(|&field| (Page::CredentialName(field).to_dom(), field.display(language))),
+                .map(|&field| (Authentication::to_name(field), field.display(language))),
         )
         .collect()
 }
@@ -397,16 +407,11 @@ pub enum Page {
     ChatInput,
     ChatSend,
     Dialog,
-    Credential(Field),
-    CredentialName(Field),
-    CredentialInput(Field),
     DialogHeading,
     DialogOptions,
     DialogNumber,
     DialogNumberInput,
     DialogSubmit,
-    Create,
-    CreateInput,
     Form,
     Toast(ToastPart),
 }
@@ -459,26 +464,14 @@ impl Page {
             Self::ChatSend => {
                 main(&[(Tag::Section, Some(MainSection::ChatBox as u32)), (Tag::Button, None)])
             }
-            Self::Dialog => dialog(&[]),
-            Self::Credential(field) => dialog(&[(Tag::Label, Some(to_label(field) as u32))]),
-            Self::CredentialName(field) => {
-                dialog(&[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
-            }
-            Self::CredentialInput(field) => dialog(&[
-                (Tag::Label, Some(to_label(field) as u32)),
-                (Tag::Input, to_input_number(field)),
-            ]),
+            Self::Dialog => Dialog::to_dom(),
             Self::DialogHeading => dialog(&[(Tag::H3, None)]),
             Self::DialogOptions => dialog(&[(Tag::Div, None)]),
             Self::DialogNumber => dialog(&[(Tag::Label, Some(DialogLabel::Number as u32))]),
             Self::DialogNumberInput => {
                 dialog(&[(Tag::Label, Some(DialogLabel::Number as u32)), (Tag::Input, None)])
             }
-            Self::DialogSubmit => dialog(&[(Tag::Button, None)]),
-            Self::Create => dialog(&[(Tag::Label, Some(DialogLabel::Create as u32))]),
-            Self::CreateInput => {
-                dialog(&[(Tag::Label, Some(DialogLabel::Create as u32)), (Tag::Input, None)])
-            }
+            Self::DialogSubmit => Submit::<0>::to_dom(),
             Self::Form => Id::new(&[(Tag::Form, None)]),
             Self::Toast(part) => Toast::to_dom(part),
         }
@@ -542,23 +535,9 @@ impl Page {
             [(Tag::Dialog, None), (Tag::Button, None)] => Self::DialogSubmit,
             [(Tag::Dialog, None), (Tag::Label, Some(n)), rest @ ..] => {
                 match (DialogLabel::from(u8::try_from(*n).unwrap()), rest) {
-                    (DialogLabel::Create, []) => Self::Create,
-                    (DialogLabel::Create, [(Tag::Input, None)]) => Self::CreateInput,
                     (DialogLabel::Number, []) => Self::DialogNumber,
                     (DialogLabel::Number, [(Tag::Input, None)]) => Self::DialogNumberInput,
-                    (label, rest) => {
-                        let Some(field) = to_field(label) else {
-                            return Some(Self::Dialog);
-                        };
-                        match rest {
-                            [] => Self::Credential(field),
-                            [(Tag::Span, None)] => Self::CredentialName(field),
-                            [(Tag::Input, input)] if *input == to_input_number(field) => {
-                                Self::CredentialInput(field)
-                            }
-                            _ => Self::Dialog,
-                        }
-                    }
+                    _ => Self::Dialog,
                 }
             }
             [(Tag::Dialog, None), ..] => Self::Dialog,
@@ -591,38 +570,13 @@ impl Page {
             Self::DialogNumber,
             Self::DialogNumberInput,
             Self::DialogSubmit,
-            Self::Create,
-            Self::CreateInput,
             Self::Form,
         ]);
-        pages.extend(Field::list().iter().flat_map(|&field| {
-            [Self::Credential(field), Self::CredentialName(field), Self::CredentialInput(field)]
-        }));
         pages.extend((1..=INVESTIGATOR_OPTIONS).map(Self::InvestigatorOption));
         pages.extend(Toast::parts().map(Self::Toast));
         pages.extend(Language::list().iter().map(|&l| Self::LanguageOption(l)));
         pages.extend(ColorScheme::list().iter().map(|&c| Self::AppearanceOption(c)));
         pages
-    }
-}
-
-fn to_input_number(field: Field) -> Option<u32> {
-    (field == Field::Password).then_some(PasswordInput::Entry as u32)
-}
-
-fn to_label(field: Field) -> DialogLabel {
-    match field {
-        Field::Email => DialogLabel::Email,
-        Field::Password => DialogLabel::Password,
-        Field::Other => DialogLabel::Other,
-    }
-}
-
-fn to_field(label: DialogLabel) -> Option<Field> {
-    match label {
-        DialogLabel::Email => Some(Field::Email),
-        DialogLabel::Password => Some(Field::Password),
-        _ => None,
     }
 }
 
@@ -667,9 +621,6 @@ mod tests {
             (Page::Import, "type=\"file\""),
             (Page::Sheet, "aria-label=\"Character Sheet\""),
             (Page::ChatLog, "aria-label=\"Chat Log\""),
-            (Page::CredentialInput(Field::Email), "name=\"email\""),
-            (Page::CredentialInput(Field::Password), "name=\"password\""),
-            (Page::CreateInput, "name=\"create\""),
             (Page::DialogNumberInput, "inputmode=\"numeric\""),
         ] {
             let tag = opening_tag(&html, &page.to_dom());
