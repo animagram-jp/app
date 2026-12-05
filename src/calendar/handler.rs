@@ -82,7 +82,7 @@ enum DragKind {
 
 struct Drag {
     n:       u16,
-    key:     u32,
+    id:      u32,
     cell:    usize,
     offset:  [f64; 2],
     pointer: [f64; 2],
@@ -92,7 +92,7 @@ struct Drag {
 
 #[derive(Clone, Copy)]
 struct Placed {
-    key:   u32,
+    id:    u32,
     cell:  usize,
     base:  [f64; 2],
     bx:    BBox<2>,
@@ -119,7 +119,7 @@ struct CreateDrag {
 }
 
 struct Card {
-    key:   u32,
+    id:    u32,
     cell:  usize,
     bx:    BBox<2>,
     lane:  u16,
@@ -172,15 +172,15 @@ impl<S: FileStore> Handler<S> {
         if self.loaded() { self.loaded_commands() } else { vec![] }
     }
 
-    pub(crate) fn appointment_keys(&self) -> Vec<u32> {
+    pub(crate) fn appointment_ids(&self) -> Vec<u32> {
         self.store
             .as_ref()
-            .map(|store| object::keys::<Appointment>(store).collect())
+            .map(|store| object::ids::<Appointment>(store).collect())
             .unwrap_or_default()
     }
 
-    fn appointment(&self, key: u32) -> Option<Record<Appointment>> {
-        self.store.as_ref()?.decode(key)
+    fn appointment(&self, id: u32) -> Option<Record<Appointment>> {
+        self.store.as_ref()?.decode(id)
     }
 
     fn tags(&self, parent: Parent) -> Vec<Record<Tag>> {
@@ -286,7 +286,7 @@ impl<S: FileStore> Handler<S> {
         }
         self.drag = Some(Drag {
             n,
-            key: placed.key,
+            id: placed.id,
             cell: placed.cell,
             offset: [offset[0].get(), offset[1].get()],
             pointer: [event.client_x, event.client_y],
@@ -321,7 +321,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn resize_kind(&self, placed: &Placed, pointer: [Px; 2], corner: Corner) -> Option<DragKind> {
-        let bx = self.appointment_box(placed.key)?;
+        let bx = self.appointment_box(placed.id)?;
         let resolved = self.rectgrid.box_as_px(&[bx]);
         let [Ok((base_x, size_x)), Ok((base_y, size_y))] = resolved.first()? else {
             return None;
@@ -336,8 +336,8 @@ impl<S: FileStore> Handler<S> {
         Some(DragKind::Resize { corner, bx, edge_offset })
     }
 
-    fn appointment_box(&self, key: u32) -> Option<BBox<2>> {
-        let entry = self.appointment(key)?;
+    fn appointment_box(&self, id: u32) -> Option<BBox<2>> {
+        let entry = self.appointment(id)?;
         let locations = self.tags(Parent::Location);
         let grid = self.grid();
         let (start, end) = (entry.start, entry.end);
@@ -444,13 +444,13 @@ impl<S: FileStore> Handler<S> {
             DragKind::Move if self.month() => self.move_in_month(&drag),
             DragKind::Move => self
                 .drop_target(&drag)
-                .and_then(|(cell, start)| self.move_appointment(drag.key, drag.cell, cell, start)),
+                .and_then(|(cell, start)| self.move_appointment(drag.id, drag.cell, cell, start)),
             DragKind::Resize { corner, .. } => self
                 .resized_box(&drag)
-                .and_then(|resized| self.resize_appointment(drag.key, *corner, &resized)),
+                .and_then(|resized| self.resize_appointment(drag.id, *corner, &resized)),
         };
         if let Some(appointment) = changed {
-            self.persist(drag.key, appointment);
+            self.persist(drag.id, appointment);
             commands.extend(self.mark_dirty());
         }
         commands.extend(self.card_commands());
@@ -465,7 +465,7 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         }
         let mut commands = self.release_commands(&drag);
-        commands.extend(self.edit_commands(drag.key, drag.cell));
+        commands.extend(self.edit_commands(drag.id, drag.cell));
         commands
     }
 
@@ -713,28 +713,28 @@ impl<S: FileStore> Handler<S> {
         self.new_form(vec![cell], start, end)
     }
 
-    fn edit_commands(&mut self, key: u32, cell: usize) -> Vec<Command> {
-        let Some(entry) = self.appointment(key) else {
+    fn edit_commands(&mut self, id: u32, cell: usize) -> Vec<Command> {
+        let Some(entry) = self.appointment(id) else {
             return vec![];
         };
         let Some(cell) = entry.cells.get(cell).or_else(|| entry.cells.first()) else {
             return vec![];
         };
         let cell = *cell;
-        self.form_commands(Entry::Existing(key), String::new(), &entry, cell)
+        self.form_commands(Entry::Existing(id), String::new(), &entry, cell)
     }
 
     fn delete_commands(&mut self) -> Vec<Command> {
-        let Some(Dialog::Entry(Entry::Existing(key))) = self.dialog else {
+        let Some(Dialog::Entry(Entry::Existing(id))) = self.dialog else {
             return vec![];
         };
-        if self.appointment(key).is_none() {
+        if self.appointment(id).is_none() {
             return vec![];
         }
         let Some(store) = self.store.as_mut() else {
             return vec![];
         };
-        store.delete(key);
+        store.delete(id);
         let mut commands = Vec::new();
         commands.extend(self.mark_dirty());
         commands.extend(self.close_dialog());
@@ -798,8 +798,8 @@ impl<S: FileStore> Handler<S> {
             Err(message) => return Self::reject(message),
         };
         match self.apply_form(entry, draft) {
-            Ok((key, appointment)) => {
-                self.persist(key, appointment);
+            Ok((id, appointment)) => {
+                self.persist(id, appointment);
                 let mut commands = Vec::new();
                 commands.extend(self.mark_dirty());
                 commands.extend(self.close_dialog());
@@ -823,7 +823,7 @@ impl<S: FileStore> Handler<S> {
             Entry::New(pending) => {
                 let cells = shift_cells(&locations, &pending, cell.day, location)?;
                 let store = self.store.as_mut().ok_or("データがありません")?;
-                let key = store.issue_id();
+                let id = store.issue_id();
                 let mut entry = Record::new(Appointment::new(
                     &cells,
                     range.0,
@@ -834,10 +834,10 @@ impl<S: FileStore> Handler<S> {
                     &draft.note,
                 ));
                 entry.head.stamp(self.now_in_ms);
-                Ok((key, entry))
+                Ok((id, entry))
             }
-            Entry::Existing(key) => {
-                let mut entry = self.appointment(key).ok_or("予約がありません")?;
+            Entry::Existing(id) => {
+                let mut entry = self.appointment(id).ok_or("予約がありません")?;
                 let cells = shift_cells(&locations, &entry.cells, cell.day, location)?;
                 entry.cells = cells;
                 (entry.start, entry.end) = range;
@@ -845,7 +845,7 @@ impl<S: FileStore> Handler<S> {
                 entry.category = draft.category;
                 entry.status = draft.status;
                 entry.note = draft.note;
-                Ok((key, entry))
+                Ok((id, entry))
             }
         }
     }
@@ -881,7 +881,7 @@ impl<S: FileStore> Handler<S> {
 
     fn resize_appointment(
         &self,
-        key: u32,
+        id: u32,
         corner: Corner,
         bx: &BBox<2>,
     ) -> Option<Record<Appointment>> {
@@ -908,7 +908,7 @@ impl<S: FileStore> Handler<S> {
                 grid.clock.time(f64::from(last.max(0)))?,
             ))
         });
-        let mut entry = self.appointment(key)?;
+        let mut entry = self.appointment(id)?;
         let new_cells = match cells {
             Some(Some(cells)) => cells,
             _ => entry.cells.clone(),
@@ -927,7 +927,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn drop_target(&self, drag: &Drag) -> Option<(grid::Cell, Length)> {
-        let entry = self.appointment(drag.key)?;
+        let entry = self.appointment(drag.id)?;
         let grid = self.grid();
         let pointer = [Px::new(drag.pointer[0]), Px::new(drag.pointer[1])];
         let [Ok(column), Ok(row)] = self.rectgrid.point_to_unit(pointer) else {
@@ -955,7 +955,7 @@ impl<S: FileStore> Handler<S> {
     fn move_in_month(&self, drag: &Drag) -> Option<Record<Appointment>> {
         let first = self.first_day()?;
         let (target, _) = self.unit_at(drag.pointer).and_then(Month::locate)?;
-        let mut entry = self.appointment(drag.key)?;
+        let mut entry = self.appointment(drag.id)?;
         let pressed = entry.cells.get(drag.cell)?;
         let delta = i64::from(target) - diff(first, pressed.day, TimeUnit::Day);
         if delta == 0 {
@@ -977,7 +977,7 @@ impl<S: FileStore> Handler<S> {
 
     fn move_appointment(
         &self,
-        key: u32,
+        id: u32,
         pressed: usize,
         target: grid::Cell,
         start: Length,
@@ -985,7 +985,7 @@ impl<S: FileStore> Handler<S> {
         let base = self.base;
         let axis = self.grid();
         let locations = self.tags(Parent::Location);
-        let mut entry = self.appointment(key)?;
+        let mut entry = self.appointment(id)?;
         let flat = |cell: &Cell| {
             column_of(&locations, cell.spatial_coverage).map(|position| {
                 axis.flat(diff(base, cell.day, TimeUnit::Day) as i32, position as u16)
@@ -1128,12 +1128,12 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn visible_cards(&self, keys: &[u32], locations: &[Record<Tag>]) -> Vec<Card> {
+    fn visible_cards(&self, ids: &[u32], locations: &[Record<Tag>]) -> Vec<Card> {
         let grid = self.grid();
         let mut columns: BTreeMap<u16, Vec<(u32, usize, Length, Length)>> = BTreeMap::new();
         let mut extent: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
-        for &key in keys {
-            let Some(entry) = self.appointment(key) else {
+        for &id in ids {
+            let Some(entry) = self.appointment(id) else {
                 continue;
             };
             let (start, end) = (entry.start, entry.end);
@@ -1146,7 +1146,7 @@ impl<S: FileStore> Handler<S> {
                 };
                 let offset = self.day_offset(cell.day);
                 let flat = grid.flat(offset, location as u16);
-                let range = extent.entry(key).or_insert((flat, flat));
+                let range = extent.entry(id).or_insert((flat, flat));
                 *range = (range.0.min(flat), range.1.max(flat));
                 let Ok(day) = u16::try_from(offset) else {
                     continue;
@@ -1155,7 +1155,7 @@ impl<S: FileStore> Handler<S> {
                 else {
                     continue;
                 };
-                columns.entry(unit).or_default().push((key, cell_index, start, end));
+                columns.entry(unit).or_default().push((id, cell_index, start, end));
             }
         }
         let mut cards = Vec::new();
@@ -1165,15 +1165,15 @@ impl<S: FileStore> Handler<S> {
             };
             let spans: Vec<(Length, Length)> =
                 items.iter().map(|(_, _, start, end)| (*start, *end)).collect();
-            for ((key, cell_index, start, end), (lane, lanes)) in
+            for ((id, cell_index, start, end), (lane, lanes)) in
                 items.into_iter().zip(lanes(&spans))
             {
                 let Some(logical) = grid.bbox(cell, start, end) else {
                     continue;
                 };
-                let (first, last) = extent[&key];
+                let (first, last) = extent[&id];
                 cards.push(Card {
-                    key,
+                    id,
                     cell: cell_index,
                     bx: lane_box(&logical, lane, lanes),
                     lane,
@@ -1186,13 +1186,13 @@ impl<S: FileStore> Handler<S> {
         cards
     }
 
-    fn month_cards(&self, keys: &[u32]) -> Vec<Card> {
+    fn month_cards(&self, ids: &[u32]) -> Vec<Card> {
         let Some(first) = self.first_day() else {
             return Vec::new();
         };
         let mut days: BTreeMap<u16, Vec<(u32, usize)>> = BTreeMap::new();
-        for &key in keys {
-            let Some(entry) = self.appointment(key) else {
+        for &id in ids {
+            let Some(entry) = self.appointment(id) else {
                 continue;
             };
             for (cell_index, cell) in entry.cells.iter().enumerate() {
@@ -1203,19 +1203,19 @@ impl<S: FileStore> Handler<S> {
                     continue;
                 }
                 let items = days.entry(day).or_default();
-                if !items.iter().any(|(other, _)| *other == key) {
-                    items.push((key, cell_index));
+                if !items.iter().any(|(other, _)| *other == id) {
+                    items.push((id, cell_index));
                 }
             }
         }
         let mut cards = Vec::new();
         for (day, mut items) in days {
-            items.sort_unstable_by_key(|(key, _)| *key);
-            for (row, (key, cell)) in (0..Month::ROWS).zip(items) {
+            items.sort_unstable_by_key(|(id, _)| *id);
+            for (row, (id, cell)) in (0..Month::ROWS).zip(items) {
                 let Some(bx) = Month::bbox(day, Some(row)) else {
                     continue;
                 };
-                cards.push(Card { key, cell, bx, lane: 0, lanes: 1, outer: [false; 2] });
+                cards.push(Card { id, cell, bx, lane: 0, lanes: 1, outer: [false; 2] });
             }
         }
         cards.truncate(CARD_POOL);
@@ -1318,12 +1318,12 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return vec![];
         }
-        let keys = self.appointment_keys();
+        let ids = self.appointment_ids();
         let (statuses, categories) = (self.tags(Parent::Status), self.tags(Parent::Category));
         let cards = if self.month() {
-            self.month_cards(&keys)
+            self.month_cards(&ids)
         } else {
-            self.visible_cards(&keys, &self.tags(Parent::Location))
+            self.visible_cards(&ids, &self.tags(Parent::Location))
         };
         let boxes: Vec<BBox<2>> = cards.iter().map(|card| card.bx).collect();
         let resolved = self.rectgrid.box_as_px(&boxes);
@@ -1334,7 +1334,7 @@ impl<S: FileStore> Handler<S> {
                 continue;
             };
             placed.push(Placed {
-                key:   card.key,
+                id:    card.id,
                 cell:  card.cell,
                 base:  [x.get(), y.get()],
                 bx:    card.bx,
@@ -1342,7 +1342,7 @@ impl<S: FileStore> Handler<S> {
                 lanes: card.lanes,
                 outer: card.outer,
             });
-            let Some(entry) = self.appointment(card.key) else {
+            let Some(entry) = self.appointment(card.id) else {
                 continue;
             };
             let (start, end) = (entry.start, entry.end);
@@ -1430,10 +1430,10 @@ impl<S: FileStore> Handler<S> {
         Ok(vec![self.preservation.mark(Persistence::Unsaved)])
     }
 
-    fn persist(&mut self, key: u32, mut entry: Record<Appointment>) {
+    fn persist(&mut self, id: u32, mut entry: Record<Appointment>) {
         if let Some(store) = self.store.as_mut() {
             entry.head.touch(self.now_in_ms);
-            store.encode(key, &entry);
+            store.encode(id, &entry);
         }
     }
 
@@ -2524,8 +2524,8 @@ mod tests {
         }
         store.encode(STATUS_KEY, &Record::new(Tag::new(Parent::Status, STATUS_CODE, "D")));
         store.encode(CATEGORY_KEY, &Record::new(Tag::new(Parent::Category, CATEGORY_CODE, "C")));
-        for (key, entry) in &appointments {
-            store.encode(*key, entry);
+        for (id, entry) in &appointments {
+            store.encode(*id, entry);
         }
         store.save().unwrap();
         handler.attach(backend);
@@ -2994,14 +2994,14 @@ mod tests {
     fn multi_fixture(view: Axis) -> (Handler<MemoryStore>, Stamp) {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
-        let (key, mut spanning) = entry(1, base, 102, 600, 660);
+        let (id, mut spanning) = entry(1, base, 102, 600, 660);
         let mut cells = spanning.cells.clone();
         cells.push(Cell {
             day:              base,
             spatial_coverage: SpatialCoverage(identifier(103)),
         });
         spanning.cells = cells;
-        load(&mut handler, vec![(key, spanning)]);
+        load(&mut handler, vec![(id, spanning)]);
         choose(&mut handler, view);
         handler.card_commands();
         (handler, base)
@@ -3072,14 +3072,14 @@ mod tests {
     fn a_cell_outside_the_view_still_moves_with_the_others() {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
-        let (key, mut crossing) = entry(1, base, 104, 600, 660);
+        let (id, mut crossing) = entry(1, base, 104, 600, 660);
         let mut cells = crossing.cells.clone();
         cells.push(Cell {
             day:              after(base, 1),
             spatial_coverage: SpatialCoverage(identifier(101)),
         });
         crossing.cells = cells;
-        load(&mut handler, vec![(key, crossing)]);
+        load(&mut handler, vec![(id, crossing)]);
         choose(&mut handler, Axis::Day(Day::Day));
         let commands = handler.card_commands();
         assert_eq!(shown_count(&commands), 1);
@@ -3328,14 +3328,14 @@ mod tests {
         let base = today();
         let make = || {
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
-            let (key, mut crossing) = entry(1, base, 104, 600, 660);
+            let (id, mut crossing) = entry(1, base, 104, 600, 660);
             let mut cells = crossing.cells.clone();
             cells.push(Cell {
                 day:              after(base, 1),
                 spatial_coverage: SpatialCoverage(identifier(101)),
             });
             crossing.cells = cells;
-            load(&mut handler, vec![(key, crossing)]);
+            load(&mut handler, vec![(id, crossing)]);
             choose(&mut handler, Axis::Day(Day::Day));
             handler.card_commands();
             handler
@@ -3520,11 +3520,11 @@ mod tests {
 
     fn drag_first_card_by<S: Mount>(handler: &mut Handler<S>, dy: f64) -> (u32, Length) {
         handler.card_commands();
-        let (index, base) = {
+        let (id, base) = {
             let placed = handler.placed.borrow();
-            (placed[0].key, placed[0].base)
+            (placed[0].id, placed[0].base)
         };
-        let before = appointment_of(handler, index).start;
+        let before = appointment_of(handler, id).start;
         let (ox, oy) = grid_origin();
         handler.process_canvas(
             &pointer_down(
@@ -3536,19 +3536,19 @@ mod tests {
         );
         drag_by(handler, 0.0, dy);
         end(handler);
-        (index, before)
+        (id, before)
     }
 
     fn committed_appointments(disk: &MemoryHandles) -> Vec<Record<Appointment>> {
         object::list::<Appointment>(&MemoryStore::new(disk.clone()).unwrap()).unwrap()
     }
 
-    fn committed(disk: &MemoryHandles, key: u32) -> Record<Appointment> {
-        MemoryStore::new(disk.clone()).unwrap().decode(key).unwrap()
+    fn committed(disk: &MemoryHandles, id: u32) -> Record<Appointment> {
+        MemoryStore::new(disk.clone()).unwrap().decode(id).unwrap()
     }
 
-    fn appointment_of<S: Mount>(handler: &Handler<S>, key: u32) -> Record<Appointment> {
-        handler.appointment(key).unwrap()
+    fn appointment_of<S: Mount>(handler: &Handler<S>, id: u32) -> Record<Appointment> {
+        handler.appointment(id).unwrap()
     }
 
     #[test]
@@ -3581,40 +3581,40 @@ mod tests {
     fn an_edit_is_pending_until_save_and_survives_a_reload_only_after_it() {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
-        let (index, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
-        let after = appointment_of(&handler, index).start;
+        let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let after = appointment_of(&handler, id).start;
         assert_eq!(minutes(after), minutes(before) + 30);
         assert!(handler.dirty());
         assert_eq!(pending(&handler), 1);
-        assert_eq!(committed(&disk, index).start, before);
+        assert_eq!(committed(&disk, id).start, before);
 
         save_pressed(&mut handler);
         assert!(!handler.dirty());
         assert_eq!(pending(&handler), 0);
-        assert_eq!(committed(&disk, index).start, after);
+        assert_eq!(committed(&disk, id).start, after);
 
         let mut reloaded = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         reloaded.attach(MemoryStore::new(disk).unwrap());
-        assert_eq!(appointment_of(&reloaded, index).start, after);
+        assert_eq!(appointment_of(&reloaded, id).start, after);
     }
 
     #[test]
     fn an_unsaved_edit_is_gone_after_a_reload() {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
-        let (index, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
         let mut reloaded = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         reloaded.attach(MemoryStore::new(disk).unwrap());
-        assert_eq!(appointment_of(&reloaded, index).start, before);
+        assert_eq!(appointment_of(&reloaded, id).start, before);
     }
 
     #[test]
     fn discard_restores_the_saved_state_and_redraws() {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
-        let (index, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
         let commands = handler.discard_commands().1;
-        assert_eq!(appointment_of(&handler, index).start, before);
+        assert_eq!(appointment_of(&handler, id).start, before);
         assert!(!handler.dirty());
         assert_eq!(pending(&handler), 0);
         assert_eq!(sync_checks(&commands), [true]);
@@ -3881,7 +3881,7 @@ mod tests {
         let all = appointments(&handler);
         assert_eq!(all.len(), before + 1);
         let added = all.last().unwrap();
-        let key = *handler.appointment_keys().last().unwrap();
+        let id = *handler.appointment_ids().last().unwrap();
         assert_eq!((added.title.as_str(), added.start, added.end), ("Neo", open, close));
         assert_eq!(
             (added.category.clone(), added.status.clone()),
@@ -3900,7 +3900,7 @@ mod tests {
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert!(pending(&handler) == 1);
         assert!(handler.dialog.is_none());
-        let saved: Record<Appointment> = handler.store.as_ref().unwrap().decode(key).unwrap();
+        let saved: Record<Appointment> = handler.store.as_ref().unwrap().decode(id).unwrap();
         assert_eq!(
             saved.head.get::<object::Modified>().0,
             from_unix_timestamp_in_ms(handler.now_in_ms as i64, Zone::ZERO)
@@ -4117,9 +4117,9 @@ mod tests {
     fn reload_button_discards_pending_edits() {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
-        let (index, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
         let commands = press(&mut handler, Target::Reload.to_dom());
-        assert_eq!(appointment_of(&handler, index).start, before);
+        assert_eq!(appointment_of(&handler, id).start, before);
         assert_eq!(pending(&handler), 0);
         assert_eq!(sync_checks(&commands), [true]);
     }
@@ -4221,8 +4221,8 @@ mod tests {
     fn a_lost_store_is_replaced_and_the_pending_edit_survives() {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
-        let (index, _) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
-        let after = appointment_of(&handler, index).start;
+        let (id, _) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let after = appointment_of(&handler, id).start;
 
         handler.close();
         let (events, _) = save_pressed(&mut handler);
@@ -4235,7 +4235,7 @@ mod tests {
         assert!(handler.dirty());
         save_pressed(&mut handler);
         assert!(!handler.dirty());
-        assert_eq!(committed(&disk, index).start, after);
+        assert_eq!(committed(&disk, id).start, after);
     }
 
     #[test]
@@ -4257,7 +4257,7 @@ mod tests {
         let (mut seeding, disk) = with_store();
         import_saved(&mut seeding);
         let mut corrupting = MemoryStore::new(disk.clone()).unwrap();
-        corrupting.set(seeding.appointment_keys()[0], b"{".to_vec());
+        corrupting.set(seeding.appointment_ids()[0], b"{".to_vec());
         corrupting.save().unwrap();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         handler.attach(MemoryStore::new(disk).unwrap());
@@ -4304,7 +4304,7 @@ mod tests {
             .iter()
             .map(|placed| {
                 let base = [placed.bx.base()[0].get(), placed.bx.base()[1].get()];
-                (placed.key, base)
+                (placed.id, base)
             })
             .collect()
     }
@@ -4709,9 +4709,9 @@ mod tests {
 
     fn open_first_card<S: Mount>(handler: &mut Handler<S>) -> (u32, Vec<Command>) {
         handler.card_commands();
-        let (key, base) = {
+        let (id, base) = {
             let placed = handler.placed.borrow();
-            (placed[0].key, placed[0].base)
+            (placed[0].id, placed[0].base)
         };
         let (ox, oy) = grid_origin();
         handler.process_canvas(
@@ -4723,7 +4723,7 @@ mod tests {
             &pointer(),
         );
         let commands = handler.process_gesture(&Gesture::Tap, &pointer(), None).1;
-        (key, commands)
+        (id, commands)
     }
 
     #[test]
@@ -4754,24 +4754,24 @@ mod tests {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
         let before = appointments(&handler).len();
-        let (key, _) = open_first_card(&mut handler);
+        let (id, _) = open_first_card(&mut handler);
         let commands = press(&mut handler, Target::Delete.to_dom());
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert_eq!(sync_checks(&commands), [false]);
         assert!(handler.dialog.is_none());
         assert!(handler.dirty());
         assert_eq!(appointments(&handler).len(), before - 1);
-        assert!(handler.appointment(key).is_none());
+        assert!(handler.appointment(id).is_none());
         assert_eq!(pending(&handler), 1);
         assert!(
-            MemoryStore::new(disk.clone()).unwrap().decode::<Record<Appointment>>(key).is_some()
+            MemoryStore::new(disk.clone()).unwrap().decode::<Record<Appointment>>(id).is_some()
         );
 
         save_pressed(&mut handler);
         assert!(!handler.dirty());
         assert_eq!(pending(&handler), 0);
         assert!(
-            MemoryStore::new(disk.clone()).unwrap().decode::<Record<Appointment>>(key).is_none()
+            MemoryStore::new(disk.clone()).unwrap().decode::<Record<Appointment>>(id).is_none()
         );
         let mut reloaded = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         reloaded.attach(MemoryStore::new(disk).unwrap());
@@ -4783,14 +4783,14 @@ mod tests {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
         let before = appointments(&handler).len();
-        let (key, _) = open_first_card(&mut handler);
+        let (id, _) = open_first_card(&mut handler);
         press(&mut handler, Target::Delete.to_dom());
         let commands = press(&mut handler, Target::Reload.to_dom());
-        assert!(handler.appointment(key).is_some());
+        assert!(handler.appointment(id).is_some());
         assert_eq!(appointments(&handler).len(), before);
         assert!(!handler.dirty());
         assert_eq!(sync_checks(&commands), [true]);
-        assert!(MemoryStore::new(disk).unwrap().decode::<Record<Appointment>>(key).is_some());
+        assert!(MemoryStore::new(disk).unwrap().decode::<Record<Appointment>>(id).is_some());
     }
 
     #[test]
@@ -4812,8 +4812,8 @@ mod tests {
     #[test]
     fn deleting_a_location_leaves_its_appointments_as_they_were_and_they_read_as_unassigned() {
         let (mut handler, _) = drag_fixture();
-        let stored = |handler: &Handler<MemoryStore>, key| {
-            handler.store.as_ref().unwrap().get(key).map(<[u8]>::to_vec)
+        let stored = |handler: &Handler<MemoryStore>, id| {
+            handler.store.as_ref().unwrap().get(id).map(<[u8]>::to_vec)
         };
         let appointment_1 = stored(&handler, 1);
         handler.store.as_mut().unwrap().delete(101);

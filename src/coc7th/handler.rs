@@ -108,8 +108,8 @@ impl<S: FileStore> Handler<S> {
         };
         self.investigator = imported.investigator;
         if let Some(store) = self.investigators.as_mut() {
-            let key = store.issue_id();
-            store.encode(key, &self.investigator);
+            let id = store.issue_id();
+            store.encode(id, &self.investigator);
         }
         let mut commands = sheet_commands(&self.investigator, self.language);
         commands.push(self.preservation.mark(Persistence::Unsaved));

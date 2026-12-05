@@ -180,7 +180,7 @@ pub fn new_identifier(now_in_ms: u64) -> Identifier {
 
 // --- store ---
 
-pub fn keys<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
+pub fn ids<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
     let kind: u8 = B::KIND.into();
     store
         .range(0, u32::MAX)
@@ -189,7 +189,7 @@ pub fn keys<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
 }
 
 pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
-    keys::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
+    ids::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
 }
 
 pub fn exists(store: &impl FileStore) -> bool {

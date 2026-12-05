@@ -450,7 +450,7 @@ mod tests {
     use super::*;
     use crate::{
         file_store::{MemoryHandles, MemoryStore},
-        object::{exists, keys, list},
+        object::{exists, ids, list},
         time::pack,
     };
 
@@ -559,7 +559,7 @@ mod tests {
         assert_eq!(tags(&store, Parent::Category).len(), 4);
         assert_eq!(list::<Tag>(&store).unwrap().len(), 12);
         assert_eq!(list::<Appointment>(&store).unwrap().len(), 1116);
-        let ids: Vec<u32> = keys::<Appointment>(&store).collect();
+        let ids: Vec<u32> = ids::<Appointment>(&store).collect();
         assert_eq!(ids.len(), 1116);
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
         let locations = tags(&store, Parent::Location);
@@ -567,7 +567,7 @@ mod tests {
             locations.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
             ["Studio 1", "Studio 2", "Studio 3", "Studio 4"]
         );
-        assert_eq!(keys::<Tag>(&store).next(), Some(1));
+        assert_eq!(object::ids::<Tag>(&store).next(), Some(1));
         assert!(
             tags(&store, Parent::Status)
                 .iter()
@@ -586,12 +586,12 @@ mod tests {
     fn export_reflects_edits() {
         let mut store = imported();
         let locations = tags(&store, Parent::Location);
-        let key = keys::<Appointment>(&store).next().unwrap();
-        let mut first: Record<Appointment> = store.decode(key).unwrap();
+        let id = ids::<Appointment>(&store).next().unwrap();
+        let mut first: Record<Appointment> = store.decode(id).unwrap();
         first.cells[0].spatial_coverage = SpatialCoverage(locations[3].head.get());
         first.start = at(11, 0);
         first.end = at(12, 15);
-        store.encode(key, &first);
+        store.encode(id, &first);
         let document = value(&export(&store).unwrap());
         let edited = &document["appointments"][0];
         assert_eq!(edited["start"], "11:00");

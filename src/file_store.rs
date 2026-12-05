@@ -409,7 +409,7 @@ pub trait FileStore: Sized {
     fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError>;
     fn close(&self);
 
-    /// `next_id` is restored from the highest *live* key, so ids of deleted
+    /// `next_id` is restored from the highest *live* id, so ids of deleted
     /// entries can be issued again after a restart. Accepted by design:
     /// store ids should be never held as independent external references
     fn new(handle: Self::Handle) -> Result<Self, FileStoreError> {
@@ -555,7 +555,7 @@ pub trait FileStore: Sized {
 
         let mut batch = Vec::new();
         for &id in &set_ids {
-            // set()/delete() keep unsaved ⊆ memory keys; the guard is defensive.
+            // set()/delete() keep unsaved ⊆ memory ids; the guard is defensive.
             if let Some(bytes) = index.memory.get(&id) {
                 batch.extend_from_slice(&LogRecord::set(id, bytes.clone()).to_bytes());
             }
