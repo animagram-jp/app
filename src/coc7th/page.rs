@@ -86,14 +86,16 @@ crate::enumerate! {
         Options,
         Number,
         Submit,
+        Cancel,
     }
 }
 
 impl Dialog {
     pub const fn number(self) -> [u16; 1] {
         match self {
-            Self::Other | Self::Heading | Self::Options | Self::Submit => [0],
-            Self::Authentication => [1],
+            Self::Other | Self::Heading | Self::Options => [0],
+            Self::Authentication | Self::Submit => [1],
+            Self::Cancel => [2],
             Self::Number => [4],
         }
     }
@@ -657,7 +659,7 @@ mod tests {
             Dialog::Heading => Vec::from([at(Tag::H3, first)]),
             Dialog::Options => Vec::from([at(Tag::Div, first)]),
             Dialog::Number => Vec::from([at(Tag::Label, first)]),
-            Dialog::Submit => Vec::from([at(Tag::Button, first)]),
+            Dialog::Submit | Dialog::Cancel => Vec::from([at(Tag::Button, first)]),
         }
     }
 

@@ -56,6 +56,7 @@ crate::enumerate! {
         Message,
         Submit,
         Delete,
+        Cancel,
     }
 }
 
@@ -65,6 +66,7 @@ impl Dialog {
             Self::Other | Self::Heading | Self::List | Self::Message => [0],
             Self::Authentication | Self::Submit => [1],
             Self::Delete => [2],
+            Self::Cancel => [3],
         }
     }
 }
@@ -721,7 +723,7 @@ mod tests {
             Dialog::Heading => Vec::from([at(Tag::Header, first)]),
             Dialog::List => Vec::from([at(Tag::Dl, first)]),
             Dialog::Message => Vec::from([at(Tag::Output, first)]),
-            Dialog::Submit | Dialog::Delete => Vec::from([at(Tag::Button, first)]),
+            Dialog::Submit | Dialog::Delete | Dialog::Cancel => Vec::from([at(Tag::Button, first)]),
         }
     }
 

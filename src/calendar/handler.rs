@@ -141,6 +141,7 @@ pub struct Handler<S: FileStore> {
             Entry,
             { Dialog::Authentication.number()[0] },
             { Dialog::Submit.number()[0] },
+            { Dialog::Cancel.number()[0] },
         >,
     >,
     keyring:              Keyring,
@@ -1041,7 +1042,6 @@ impl<S: FileStore> Handler<S> {
                 >::draw(l));
                 (vec![], commands)
             }
-            Target::Dialog => (vec![], self.close_dialog()),
             Target::Delete => (vec![], self.delete_commands()),
             Target::Reload => self.discard_commands(),
             _ => (vec![], vec![]),
@@ -3905,12 +3905,11 @@ mod tests {
     }
 
     #[test]
-    fn clicking_the_backdrop_closes_the_modal() {
+    fn pressing_the_dialog_itself_keeps_the_modal_open() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
-        let commands = press(&mut handler, Target::Dialog.to_dom());
-        assert!(matches!(commands.as_slice(), [Command::Close { .. }]));
-        assert!(handler.dialog.is_none());
+        assert!(press(&mut handler, Target::Dialog.to_dom()).is_empty());
+        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
     }
 
     fn modal_closed<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
@@ -3932,9 +3931,16 @@ mod tests {
 
     #[test]
     fn the_close_echo_of_an_app_closed_dialog_changes_nothing() {
-        let (mut handler, _) = drag_fixture();
+        let (mut handler, _) = with_store();
+        import_saved(&mut handler);
         tap_empty(&mut handler, 0.0, 0.0);
-        press(&mut handler, Target::Dialog.to_dom());
+        let date = display(today(), Language::Ja, YEAR_DAY, Format::Iso);
+        let (start, end) = (
+            display(add(today(), at(600)).unwrap(), Language::Ja, HOUR_MINUTE, Format::Iso),
+            display(add(today(), at(660)).unwrap(), Language::Ja, HOUR_MINUTE, Format::Iso),
+        );
+        let commands = submit(&mut handler, &form_query("Neo", &date, 1, &start, &end));
+        assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert!(handler.dialog.is_none());
         assert!(modal_closed(&mut handler).is_empty());
         assert!(handler.dialog.is_none());
@@ -4002,8 +4008,9 @@ mod tests {
                         tap_empty(&mut handler, rng.below(3) as f64, rng.below(4) as f64)
                     }
                     (2, _) => {
-                        model = 0;
-                        press(&mut handler, Target::Dialog.to_dom())
+                        let commands = press(&mut handler, Target::Dialog.to_dom());
+                        assert!(commands.is_empty(), "{seed} {step}");
+                        commands
                     }
                     (3, _) => {
                         model = 0;

@@ -42,6 +42,7 @@ pub struct Handler<S: FileStore> {
             Entry,
             { Dialog::Authentication.number()[0] },
             { Dialog::Submit.number()[0] },
+            { Dialog::Cancel.number()[0] },
         >,
     >,
     keyring:       Keyring,
