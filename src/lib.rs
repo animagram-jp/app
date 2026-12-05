@@ -62,8 +62,6 @@ pub mod time;
 #[cfg(feature = "vault")]
 pub mod vault;
 
-// --- Global allocator ---
-
 #[cfg(target_arch = "wasm32")]
 use talc::{sync::lock_api_05::TalcLock, wasm::*};
 
@@ -458,8 +456,6 @@ impl Language {
         }
     }
 }
-
-// --- ColorScheme ---
 
 enumerate! {
     pub ColorScheme(u8) {

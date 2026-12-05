@@ -1320,8 +1320,6 @@ pub mod gesture {
             assert_eq!(got, []);
         }
 
-        // --- tap ---
-
         #[test]
         fn quick_press_is_tap() {
             let th = Thresholds::MOUSE;

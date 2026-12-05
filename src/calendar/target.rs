@@ -41,8 +41,30 @@ impl Header {
             Self::Other | Self::Axis => [0, 0],
             Self::Unlock | Self::Step | Self::Zoom | Self::Reload => [1, 0],
             Self::Preservation | Self::Import => [2, 0],
-            Self::Appearance => [3, 2],
-            Self::Language => [4, 3],
+            Self::Appearance => [2, 2],
+            Self::Language => [3, 3],
+        }
+    }
+}
+
+crate::enumerate! {
+    pub Dialog(u8) {
+        Other,
+        Authentication,
+        Heading,
+        List,
+        Message,
+        Submit,
+        Delete,
+    }
+}
+
+impl Dialog {
+    pub const fn number(self) -> [u16; 1] {
+        match self {
+            Self::Other | Self::Heading | Self::List | Self::Message => [0],
+            Self::Authentication | Self::Submit => [1],
+            Self::Delete => [2],
         }
     }
 }
@@ -82,21 +104,7 @@ impl SurfaceList {
 }
 
 crate::enumerate! {
-    pub DialogButton(u8) {
-        Other,
-        Submit,
-        Delete,
-    }
-}
-
-impl DialogButton {
-    pub const fn number(self) -> u8 {
-        self as u8
-    }
-}
-
-crate::enumerate! {
-    pub EditField(u8) {
+    pub Field(u8) {
         Other,
         Title,
         Category,
@@ -109,30 +117,30 @@ crate::enumerate! {
     }
 }
 
-impl EditField {
+impl Field {
     pub fn list() -> &'static [Self] {
         &Self::LIST[1..]
     }
 
     /// ```
-    /// # use app::calendar::target::EditField;
-    /// assert_eq!(EditField::Title.number(), 1);
-    /// assert_eq!(EditField::Note.number(), 8);
+    /// # use app::calendar::target::Field;
+    /// assert_eq!(Field::Title.number(), 1);
+    /// assert_eq!(Field::Note.number(), 8);
     /// ```
     pub fn number(self) -> u16 {
         u16::from(u8::from(self))
     }
 
     /// ```
-    /// # use app::calendar::target::{EditField, EditPart};
-    /// assert_eq!(EditField::Date.parts(), [EditPart::Year, EditPart::Month, EditPart::Day]);
-    /// assert_eq!(EditField::Start.parts(), [EditPart::Hour, EditPart::Minute]);
-    /// assert!(EditField::Title.parts().is_empty());
+    /// # use app::calendar::target::{Field, Part};
+    /// assert_eq!(Field::Date.parts(), [Part::Year, Part::Month, Part::Day]);
+    /// assert_eq!(Field::Start.parts(), [Part::Hour, Part::Minute]);
+    /// assert!(Field::Title.parts().is_empty());
     /// ```
-    pub fn parts(self) -> &'static [EditPart] {
+    pub fn parts(self) -> &'static [Part] {
         match self {
-            Self::Date => &[EditPart::Year, EditPart::Month, EditPart::Day],
-            Self::Start | Self::End => &[EditPart::Hour, EditPart::Minute],
+            Self::Date => &[Part::Year, Part::Month, Part::Day],
+            Self::Start | Self::End => &[Part::Hour, Part::Minute],
             _ => &[],
         }
     }
@@ -147,14 +155,14 @@ impl EditField {
 
     pub fn controls(self) -> Vec<Target> {
         match self.parts() {
-            [] => Vec::from([Target::EditField(self)]),
-            parts => parts.iter().map(|&part| Target::EditPart(self, part)).collect(),
+            [] => Vec::from([Target::Field(self)]),
+            parts => parts.iter().map(|&part| Target::Part(self, part)).collect(),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum EditPart {
+pub enum Part {
     Year,
     Month,
     Day,
@@ -162,7 +170,7 @@ pub enum EditPart {
     Minute,
 }
 
-impl EditPart {
+impl Part {
     pub fn number(self) -> u16 {
         match self {
             Self::Year | Self::Hour => 1,
@@ -172,15 +180,13 @@ impl EditPart {
     }
 
     /// ```
-    /// # use app::calendar::target::{EditField, EditPart};
-    /// assert_eq!(EditPart::Month.name(EditField::Date), "4-2");
+    /// # use app::calendar::target::{Field, Part};
+    /// assert_eq!(Part::Month.name(Field::Date), "4-2");
     /// ```
-    pub fn name(self, field: EditField) -> String {
+    pub fn name(self, field: Field) -> String {
         format!("{}-{}", field.number(), self.number())
     }
 }
-
-pub type Dialog = object::Dialog<Entry, { DialogButton::Submit.number() }>;
 
 impl Content for Entry {
     fn display(&self, language: Language) -> &'static str {
@@ -192,15 +198,12 @@ impl Content for Entry {
 
     fn reveal(&self) -> Vec<Command> {
         let mut commands = Vec::from([Command::RemoveAttribute {
-            id:        Target::EditList.to_dom(),
+            id:        Target::List.to_dom(),
             attribute: Attribute::Hidden,
         }]);
-        commands.extend(EditField::list().iter().flat_map(|&field| field.controls()).map(
-            |target| Command::RemoveAttribute {
-                id:        target.to_dom(),
-                attribute: Attribute::Disabled,
-            },
-        ));
+        commands.extend(Field::list().iter().flat_map(|&field| field.controls()).map(|target| {
+            Command::RemoveAttribute { id: target.to_dom(), attribute: Attribute::Disabled }
+        }));
         commands.push(if matches!(self, Self::New(_)) {
             Command::SetAttribute {
                 id:        Target::Delete.to_dom(),
@@ -222,21 +225,21 @@ impl Content for Entry {
 
     fn conceal() -> Vec<Command> {
         let mut commands = Vec::from([
-            Command::SetText { id: Target::EditHeading.to_dom(), value: String::new() },
-            Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
+            Command::SetText { id: Target::Heading.to_dom(), value: String::new() },
+            Command::SetText { id: Target::Message.to_dom(), value: String::new() },
             Command::SetAttribute {
-                id:        Target::EditList.to_dom(),
+                id:        Target::List.to_dom(),
                 attribute: Attribute::Hidden,
                 value:     String::new(),
             },
         ]);
-        commands.extend(EditField::list().iter().flat_map(|&field| field.controls()).map(
-            |target| Command::SetAttribute {
+        commands.extend(Field::list().iter().flat_map(|&field| field.controls()).map(|target| {
+            Command::SetAttribute {
                 id:        target.to_dom(),
                 attribute: Attribute::Disabled,
                 value:     String::new(),
-            },
-        ));
+            }
+        }));
         commands.push(Command::SetAttribute {
             id:        Target::Delete.to_dom(),
             attribute: Attribute::Hidden,
@@ -288,16 +291,16 @@ pub enum Target {
     Card(u16),
     CardPart(u16, CardPart),
     Preview,
-    Modal,
+    Dialog,
     Form,
-    EditList,
-    EditHeading,
-    EditField(EditField),
-    EditPart(EditField, EditPart),
+    List,
+    Heading,
+    Field(Field),
+    Part(Field, Part),
     CategoryOption(u16),
     StatusOption(u16),
     SpatialCoverageOption(u16),
-    EditMessage,
+    Message,
     Submit,
     Delete,
     Toast(ToastPart),
@@ -329,9 +332,13 @@ impl Target {
             let n = AXES.iter().position(|a| *a == axis).map_or(0, |i| i as u16 + 1);
             join(header(), &[(Tag::Fieldset, Header::Axis.number()[0]), (Tag::Label, n), (tag, 0)])
         };
-        let option = |field: EditField| {
+        let option = |field: Field| {
             let mut path = dialog();
-            path.extend([(Tag::Dl, 0), (Tag::Dd, field.number()), (Tag::Select, 0)]);
+            path.extend([
+                (Tag::Dl, Dialog::List.number()[0]),
+                (Tag::Dd, field.number()),
+                (Tag::Select, 0),
+            ]);
             path
         };
         match self {
@@ -351,18 +358,14 @@ impl Target {
             Self::Import => {
                 join(header(), &[(Tag::Label, Header::Import.number()[0]), (Tag::Input, 0)])
             }
-            Self::LanguageOption(l) => join(
-                header(),
-                &[(Tag::Div, Header::Language.number()[1]), (Tag::Button, l.number())],
-            ),
-            Self::AppearanceOption(c) => join(
-                header(),
-                &[
-                    (Tag::Div, Header::Appearance.number()[1]),
-                    (Tag::Label, c.number()),
-                    (Tag::Input, 0),
-                ],
-            ),
+            Self::LanguageOption(l) => object::Language::<
+                { Header::Language.number()[0] },
+                { Header::Language.number()[1] },
+            >::to_dom(l),
+            Self::AppearanceOption(c) => object::Appearance::<
+                { Header::Appearance.number()[0] },
+                { Header::Appearance.number()[1] },
+            >::to_dom(c),
             Self::Unlock => {
                 join(header(), &[(Tag::Label, Header::Unlock.number()[0]), (Tag::Input, 0)])
             }
@@ -391,42 +394,60 @@ impl Target {
                 },
             ),
             Self::Preview => Id::new(&list(SurfaceList::Preview, 0)),
-            Self::Modal => Dialog::to_dom(),
+            Self::Dialog => Id::new(&[(Tag::Dialog, 0)]),
             Self::Form => Id::new(&[(Tag::Form, 0)]),
-            Self::EditList => join(dialog(), &[(Tag::Dl, 0)]),
-            Self::EditHeading => join(dialog(), &[(Tag::Header, 0), (Tag::H3, 0)]),
-            Self::EditField(field) => {
+            Self::List => join(dialog(), &[(Tag::Dl, Dialog::List.number()[0])]),
+            Self::Heading => {
+                join(dialog(), &[(Tag::Header, Dialog::Heading.number()[0]), (Tag::H3, 0)])
+            }
+            Self::Field(field) => {
                 let n = field.number();
                 let tail = match field {
-                    EditField::Category | EditField::Status | EditField::SpatialCoverage => {
-                        Some(Tag::Select)
-                    }
-                    EditField::Note => Some(Tag::Textarea),
-                    EditField::Date | EditField::Start | EditField::End => None,
+                    Field::Category | Field::Status | Field::SpatialCoverage => Some(Tag::Select),
+                    Field::Note => Some(Tag::Textarea),
+                    Field::Date | Field::Start | Field::End => None,
                     _ => Some(Tag::Input),
                 };
                 let mut path = dialog();
-                path.extend([(Tag::Dl, 0), (Tag::Dd, n)]);
+                path.extend([(Tag::Dl, Dialog::List.number()[0]), (Tag::Dd, n)]);
                 path.extend(tail.map(|tag| (tag, 0)));
                 Id::new(&path)
             }
-            Self::EditPart(field, part) => join(
+            Self::Part(field, part) => join(
                 dialog(),
-                &[(Tag::Dl, 0), (Tag::Dd, field.number()), (Tag::Input, part.number())],
+                &[
+                    (Tag::Dl, Dialog::List.number()[0]),
+                    (Tag::Dd, field.number()),
+                    (Tag::Input, part.number()),
+                ],
             ),
-            Self::CategoryOption(n) => join(option(EditField::Category), &[(Tag::Option, n)]),
-            Self::StatusOption(n) => join(option(EditField::Status), &[(Tag::Option, n)]),
+            Self::CategoryOption(n) => join(option(Field::Category), &[(Tag::Option, n)]),
+            Self::StatusOption(n) => join(option(Field::Status), &[(Tag::Option, n)]),
             Self::SpatialCoverageOption(n) => {
-                join(option(EditField::SpatialCoverage), &[(Tag::Option, n)])
+                join(option(Field::SpatialCoverage), &[(Tag::Option, n)])
             }
-            Self::EditMessage => join(dialog(), &[(Tag::Output, 0)]),
-            Self::Submit => object::Submit::<{ DialogButton::Submit.number() }>::to_dom(),
-            Self::Delete => join(dialog(), &[(Tag::Button, DialogButton::Delete.number().into())]),
+            Self::Message => join(dialog(), &[(Tag::Output, Dialog::Message.number()[0])]),
+            Self::Submit => object::Submit::<{ Dialog::Submit.number()[0] }>::to_dom(),
+            Self::Delete => join(dialog(), &[(Tag::Button, Dialog::Delete.number()[0])]),
             Self::Toast(part) => Toast::to_dom(part),
         }
     }
 
     pub fn from_dom(id: &Id) -> Option<Self> {
+        if let Some(l) = object::Language::<
+            { Header::Language.number()[0] },
+            { Header::Language.number()[1] },
+        >::from_dom(id)
+        {
+            return Some(Self::LanguageOption(l));
+        }
+        if let Some(c) = object::Appearance::<
+            { Header::Appearance.number()[0] },
+            { Header::Appearance.number()[1] },
+        >::from_dom(id)
+        {
+            return Some(Self::AppearanceOption(c));
+        }
         let path: Vec<(&Tag, u16)> = id.0.iter().map(|s| (&s.tag, s.n)).collect();
         Some(match path.as_slice() {
             [(Tag::Html, 0)] => Self::Html,
@@ -453,11 +474,6 @@ impl Target {
                     StepButton::Other => return None,
                     button => Self::Step(button),
                 }
-            }
-            [(Tag::Header, 0), (Tag::Div, n), (Tag::Button, k @ 1..)]
-                if *n == Header::Language.number()[1] =>
-            {
-                Self::LanguageOption(*Language::list().iter().find(|l| l.number() == *k)?)
             }
             [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Zoom.number()[0] => Self::Zoom,
             [(Tag::Header, 0), (Tag::Label, n), (Tag::Input, 0)]
@@ -508,44 +524,41 @@ impl Target {
             [(Tag::Form, 0)] => Self::Form,
             [(Tag::Toast, 0), ..] => Self::Toast(Toast::from_dom(id)?),
             [(Tag::Dialog, 0), rest @ ..] => match rest {
-                [] => Self::Modal,
-                [(Tag::Dl, 0)] => Self::EditList,
-                [(Tag::Header, 0), (Tag::H3, 0)] => Self::EditHeading,
-                [(Tag::Output, 0)] => Self::EditMessage,
-                [(Tag::Button, n @ 1..)] => match DialogButton::from(u8::try_from(*n).unwrap()) {
-                    DialogButton::Submit => Self::Submit,
-                    DialogButton::Delete => Self::Delete,
-                    DialogButton::Other => return None,
-                },
-                [(Tag::Dl, 0), (Tag::Dd, n @ 1..), (Tag::Select, 0), (Tag::Option, k @ 1..)] => {
-                    match EditField::list().get(n.checked_sub(1)? as usize)? {
-                        EditField::Category => Self::CategoryOption(*k),
-                        EditField::Status => Self::StatusOption(*k),
-                        EditField::SpatialCoverage => Self::SpatialCoverageOption(*k),
-                        _ => return None,
+                [] => Self::Dialog,
+                [(Tag::Header, n), (Tag::H3, 0)] if *n == Dialog::Heading.number()[0] => {
+                    Self::Heading
+                }
+                [(Tag::Output, n)] if *n == Dialog::Message.number()[0] => Self::Message,
+                [(Tag::Button, n)] if *n == Dialog::Submit.number()[0] => Self::Submit,
+                [(Tag::Button, n)] if *n == Dialog::Delete.number()[0] => Self::Delete,
+                [(Tag::Dl, l), tail @ ..] if *l == Dialog::List.number()[0] => match tail {
+                    [] => Self::List,
+                    [(Tag::Dd, n @ 1..), (Tag::Select, 0), (Tag::Option, k @ 1..)] => {
+                        match Field::list().get(n.checked_sub(1)? as usize)? {
+                            Field::Category => Self::CategoryOption(*k),
+                            Field::Status => Self::StatusOption(*k),
+                            Field::SpatialCoverage => Self::SpatialCoverageOption(*k),
+                            _ => return None,
+                        }
                     }
-                }
-                [(Tag::Dl, 0), (Tag::Dd, n @ 1..)] => {
-                    let field = *EditField::list().get(n.checked_sub(1)? as usize)?;
-                    (!field.parts().is_empty()).then_some(Self::EditField(field))?
-                }
-                [(Tag::Dl, 0), (Tag::Dd, n @ 1..), (Tag::Input, k @ 1..)] => {
-                    let field = *EditField::list().get(n.checked_sub(1)? as usize)?;
-                    let part = *field.parts().iter().find(|part| part.number() == *k)?;
-                    Self::EditPart(field, part)
-                }
-                [(Tag::Dl, 0), (Tag::Dd, n @ 1..), (tag, 0)] => {
-                    let field = *EditField::list().get(n.checked_sub(1)? as usize)?;
-                    let expected = Self::EditField(field).to_dom();
-                    (expected.0.last()?.tag == **tag).then_some(Self::EditField(field))?
-                }
+                    [(Tag::Dd, n @ 1..)] => {
+                        let field = *Field::list().get(n.checked_sub(1)? as usize)?;
+                        (!field.parts().is_empty()).then_some(Self::Field(field))?
+                    }
+                    [(Tag::Dd, n @ 1..), (Tag::Input, k @ 1..)] => {
+                        let field = *Field::list().get(n.checked_sub(1)? as usize)?;
+                        let part = *field.parts().iter().find(|part| part.number() == *k)?;
+                        Self::Part(field, part)
+                    }
+                    [(Tag::Dd, n @ 1..), (tag, 0)] => {
+                        let field = *Field::list().get(n.checked_sub(1)? as usize)?;
+                        let expected = Self::Field(field).to_dom();
+                        (expected.0.last()?.tag == **tag).then_some(Self::Field(field))?
+                    }
+                    _ => return None,
+                },
                 _ => return None,
             },
-            [(Tag::Header, 0), (Tag::Div, list), (Tag::Label, n @ 1..), (Tag::Input, 0)]
-                if *list == Header::Appearance.number()[1] =>
-            {
-                Self::AppearanceOption(*ColorScheme::list().iter().find(|c| c.number() == *n)?)
-            }
             _ => return None,
         })
     }
@@ -574,21 +587,23 @@ mod tests {
             Target::DayList,
             Target::BandList,
             Target::Preview,
-            Target::Modal,
+            Target::Dialog,
             Target::Form,
-            Target::EditList,
-            Target::EditHeading,
-            Target::EditMessage,
+            Target::List,
+            Target::Heading,
+            Target::Message,
             Target::Submit,
             Target::Delete,
         ]);
         targets.extend(ColorScheme::list().iter().map(|&c| Target::AppearanceOption(c)));
         targets.extend(AXES.map(Target::Axis));
         targets.extend(AXES.map(Target::AxisName));
-        targets.extend(EditField::list().iter().copied().map(Target::EditField));
-        targets.extend(EditField::list().iter().flat_map(|&field| {
-            field.parts().iter().map(move |&part| Target::EditPart(field, part))
-        }));
+        targets.extend(Field::list().iter().copied().map(Target::Field));
+        targets.extend(
+            Field::list().iter().flat_map(|&field| {
+                field.parts().iter().map(move |&part| Target::Part(field, part))
+            }),
+        );
         targets.extend((1..=4).flat_map(|n| {
             [Target::CategoryOption(n), Target::StatusOption(n), Target::SpatialCoverageOption(n)]
         }));
@@ -678,7 +693,7 @@ mod tests {
         }
     }
 
-    fn locate(header: Header) -> Vec<Id> {
+    fn locate_header(header: Header) -> Vec<Id> {
         let [first, second] = header.number();
         let at = |tag: Tag, n: u16| Id::new(&[(Tag::Header, 0), (tag, n)]);
         match header {
@@ -694,6 +709,40 @@ mod tests {
         }
     }
 
+    fn locate_dialog(dialog: Dialog) -> Vec<Id> {
+        let [first] = dialog.number();
+        let at = |tag: Tag, n: u16| Id::new(&[(Tag::Dialog, 0), (tag, n)]);
+        match dialog {
+            Dialog::Other => Vec::new(),
+            Dialog::Authentication => (first..)
+                .take(object::Authentication::list().len())
+                .map(|n| at(Tag::Label, n))
+                .collect(),
+            Dialog::Heading => Vec::from([at(Tag::Header, first)]),
+            Dialog::List => Vec::from([at(Tag::Dl, first)]),
+            Dialog::Message => Vec::from([at(Tag::Output, first)]),
+            Dialog::Submit | Dialog::Delete => Vec::from([at(Tag::Button, first)]),
+        }
+    }
+
+    #[test]
+    fn every_dialog_element_exists_in_the_html_under_a_distinct_id() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/calendar/index.html"
+        ))
+        .unwrap();
+        let ids: Vec<String> = Dialog::LIST
+            .iter()
+            .flat_map(|&dialog| locate_dialog(dialog))
+            .map(|id| html_id(&id))
+            .collect();
+        for (index, id) in ids.iter().enumerate() {
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+            assert!(!ids[index + 1..].contains(id), "{id}");
+        }
+    }
+
     #[test]
     fn every_header_element_exists_in_the_html_under_a_distinct_id() {
         let html = fs::read_to_string(concat!(
@@ -701,8 +750,11 @@ mod tests {
             "/distribution/calendar/index.html"
         ))
         .unwrap();
-        let ids: Vec<String> =
-            Header::LIST.iter().flat_map(|&header| locate(header)).map(|id| html_id(&id)).collect();
+        let ids: Vec<String> = Header::LIST
+            .iter()
+            .flat_map(|&header| locate_header(header))
+            .map(|id| html_id(&id))
+            .collect();
         for (index, id) in ids.iter().enumerate() {
             assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
             assert!(!ids[index + 1..].contains(id), "{id}");

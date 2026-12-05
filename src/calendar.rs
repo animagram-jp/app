@@ -218,8 +218,6 @@ impl Output for Appointment {
     }
 }
 
-// --- store ---
-
 pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
     let mut tags = object::list::<Tag>(store).unwrap_or_default();
     tags.retain(|tag| tag.parent == parent);

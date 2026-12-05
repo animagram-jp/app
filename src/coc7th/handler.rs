@@ -8,6 +8,7 @@ use crate::{
     ColorScheme, Error, Language,
     bit::Zero,
     coc7th::{
+        Entry,
         import::{self, ImportError},
         investigator::{
             Backstory, Characteristic, DamageBonus, InterestSkillPoints, Investigator, MEMO_SLOTS,
@@ -36,7 +37,13 @@ const STATUS_OK: u16 = 200;
 
 pub struct Handler<S: FileStore> {
     color_scheme:  ColorScheme,
-    dialog:        Option<Dialog>,
+    dialog: Option<
+        object::Dialog<
+            Entry,
+            { Dialog::Authentication.number()[0] },
+            { Dialog::Submit.number()[0] },
+        >,
+    >,
     keyring:       Keyring,
     language:      Language,
     toast:         Toast,
@@ -125,7 +132,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn unlock_commands(&mut self) -> Vec<Command> {
-        let dialog = Dialog::Authentication;
+        let dialog = object::Dialog::Authentication;
         let commands = dialog.show(self.language);
         self.dialog = Some(dialog);
         commands
@@ -163,7 +170,7 @@ impl<S: Mount> Handler<S> {
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
-        if !matches!(self.dialog, Some(Dialog::Authentication)) {
+        if !matches!(self.dialog, Some(object::Dialog::Authentication)) {
             return vec![];
         }
         let form = Form::from(value);
@@ -232,10 +239,21 @@ impl<S: Mount> event::Handler for Handler<S> {
         let events = store::startup(CHARACTER_STORE, &self.startup);
         let mut commands = Vec::new();
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
-        commands.extend(language_commands(self.language));
-        commands.extend(Language::list().iter().flat_map(|&l| option_commands(l)));
+        commands.push(
+            object::Language::<
+                { Header::Language.number()[0] },
+                { Header::Language.number()[1] },
+            >::draw(self.language),
+        );
+        commands.extend(object::Language::<
+            { Header::Language.number()[0] },
+            { Header::Language.number()[1] },
+        >::draw_options());
         commands.extend(label_commands(self.language));
-        commands.extend(appearance_commands(self.color_scheme));
+        commands.extend(object::Appearance::<
+            { Header::Appearance.number()[0] },
+            { Header::Appearance.number()[1] },
+        >::draw(self.color_scheme));
         commands.extend(self.option_commands());
         commands.push(self.preservation.draw());
         commands.push(self.draw_lock());
@@ -273,7 +291,10 @@ impl<S: Mount> event::Handler for Handler<S> {
             }
             (EventType::Click, Some(Page::LanguageOption(l))) => {
                 self.language = l;
-                let mut commands = Vec::from(language_commands(l));
+                let mut commands = vec![object::Language::<
+                    { Header::Language.number()[0] },
+                    { Header::Language.number()[1] },
+                >::draw(l)];
                 commands.extend(label_commands(l));
                 commands.extend(sheet_commands(&self.investigator, l));
                 (vec![], commands)
@@ -289,7 +310,13 @@ impl<S: Mount> event::Handler for Handler<S> {
             (EventType::Change, Some(Page::Unlock)) => (vec![], self.toggle_lock()),
             (EventType::Change, Some(Page::AppearanceOption(c))) => {
                 self.color_scheme = c;
-                (vec![], appearance_commands(c))
+                (
+                    vec![],
+                    object::Appearance::<
+                        { Header::Appearance.number()[0] },
+                        { Header::Appearance.number()[1] },
+                    >::draw(c),
+                )
             }
             (EventType::Close, Some(Page::Dialog)) => (vec![], self.reset_dialog()),
             (EventType::Submit, Some(Page::Form)) => (vec![], self.submit(&event.value)),
@@ -321,21 +348,6 @@ fn text(id: Id, value: impl Into<String>) -> Command {
 
 fn value(id: Id, value: impl Into<String>) -> Command {
     Command::SetValue { id, value: value.into() }
-}
-
-fn appearance_commands(color_scheme: ColorScheme) -> Vec<Command> {
-    vec![
-        Command::SetAttribute {
-            id:        Page::AppearanceOption(color_scheme).to_dom(),
-            attribute: Attribute::Checked,
-            value:     String::new(),
-        },
-        Command::SetAttribute {
-            id:        Page::Html.to_dom(),
-            attribute: Attribute::DataColorScheme,
-            value:     String::from(color_scheme.name()),
-        },
-    ]
 }
 
 fn skill_sum(base: u16, (occupation, interest, change, modifier): (u16, u16, i16, i16)) -> i32 {
@@ -526,28 +538,6 @@ fn sheet_commands(investigator: &Record<Investigator>, language: Language) -> Ve
         commands.push(value(body_dom, memo.body));
     }
     commands
-}
-
-fn language_commands(language: Language) -> [Command; 1] {
-    let (tag, _) = language.display();
-    [Command::SetAttribute {
-        id:        Page::Html.to_dom(),
-        attribute: Attribute::Lang,
-        value:     tag.into(),
-    }]
-}
-
-fn option_commands(language: Language) -> [Command; 2] {
-    let (tag, label) = language.display();
-    let id = Page::LanguageOption(language).to_dom();
-    [
-        Command::SetAttribute {
-            id:        id.clone(),
-            attribute: Attribute::Lang,
-            value:     tag.into(),
-        },
-        Command::SetText { id, value: label.into() },
-    ]
 }
 
 #[cfg(all(test, target_arch = "wasm32"))]
@@ -1049,12 +1039,20 @@ mod handler_tests {
             ));
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
             for &authentication in Authentication::list() {
-                dom.push((authentication.to_dom(), Attribute::Hidden, true));
-                dom.push((authentication.to_input(), Attribute::Disabled, true));
+                dom.push((
+                    authentication.to_dom::<{ Dialog::Authentication.number()[0] }>(),
+                    Attribute::Hidden,
+                    true,
+                ));
+                dom.push((
+                    authentication.to_input::<{ Dialog::Authentication.number()[0] }>(),
+                    Attribute::Disabled,
+                    true,
+                ));
             }
-            dom.push((Page::DialogOptions.to_dom(), Attribute::Hidden, true));
-            dom.push((Page::DialogNumber.to_dom(), Attribute::Hidden, true));
-            dom.push((Page::DialogNumberInput.to_dom(), Attribute::Disabled, true));
+            dom.push((Page::Options.to_dom(), Attribute::Hidden, true));
+            dom.push((Page::Number.to_dom(), Attribute::Hidden, true));
+            dom.push((Page::NumberInput.to_dom(), Attribute::Disabled, true));
             let lookup = |dom: &[(dom::Id, Attribute, bool)], id: dom::Id, attribute: Attribute| {
                 dom.iter().rev().find(|(i, a, _)| *i == id && *a == attribute).is_some_and(|e| e.2)
             };
@@ -1198,7 +1196,7 @@ mod handler_tests {
                     }
                 }
                 assert_eq!(
-                    matches!(handler.dialog, Some(Dialog::Authentication)),
+                    matches!(handler.dialog, Some(object::Dialog::Authentication)),
                     open,
                     "{seed} {step}"
                 );
@@ -1213,21 +1211,15 @@ mod handler_tests {
                     continue;
                 }
                 for &authentication in Authentication::list() {
-                    let label = authentication.to_dom();
-                    let input = authentication.to_input();
+                    let label = authentication.to_dom::<{ Dialog::Authentication.number()[0] }>();
+                    let input = authentication.to_input::<{ Dialog::Authentication.number()[0] }>();
                     assert!(!lookup(&dom, label, Attribute::Hidden), "{seed} {step}");
                     assert!(!lookup(&dom, input, Attribute::Disabled), "{seed} {step}");
                 }
+                assert!(lookup(&dom, Page::Options.to_dom(), Attribute::Hidden), "{seed} {step}");
+                assert!(lookup(&dom, Page::Number.to_dom(), Attribute::Hidden), "{seed} {step}");
                 assert!(
-                    lookup(&dom, Page::DialogOptions.to_dom(), Attribute::Hidden),
-                    "{seed} {step}"
-                );
-                assert!(
-                    lookup(&dom, Page::DialogNumber.to_dom(), Attribute::Hidden),
-                    "{seed} {step}"
-                );
-                assert!(
-                    lookup(&dom, Page::DialogNumberInput.to_dom(), Attribute::Disabled),
+                    lookup(&dom, Page::NumberInput.to_dom(), Attribute::Disabled),
                     "{seed} {step}"
                 );
             }

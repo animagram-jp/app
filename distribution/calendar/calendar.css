@@ -2,11 +2,11 @@
     font-size: var(--sm-font-size);
 }
 
-#header_button-3 { anchor-name: --header_button-3; }
-#header_div-2 { position-anchor: --header_button-3; }
+#header_button-2 { anchor-name: --header_button-2; }
+#header_div-2 { position-anchor: --header_button-2; }
 
-#header_button-4 { anchor-name: --header_button-4; }
-#header_div-3 { position-anchor: --header_button-4; }
+#header_button-3 { anchor-name: --header_button-3; }
+#header_div-3 { position-anchor: --header_button-3; }
 
 #main {
     --head-title:    2rem;

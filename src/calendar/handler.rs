@@ -19,7 +19,7 @@ use crate::{
         SpatialCoverage, Tag, YEAR_DAY,
         grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, lane_box, lanes, span},
         parse_date, parse_time,
-        target::{CardPart, Dialog, EditField, Header, StepButton, Target},
+        target::{CardPart, Dialog, Field, Header, StepButton, Target},
     },
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
@@ -136,7 +136,13 @@ pub struct Handler<S: FileStore> {
     base:                 Stamp,
     placed:               RefCell<Vec<Placed>>,
     bands:                RefCell<Vec<Band>>,
-    dialog:               Option<Dialog>,
+    dialog: Option<
+        object::Dialog<
+            Entry,
+            { Dialog::Authentication.number()[0] },
+            { Dialog::Submit.number()[0] },
+        >,
+    >,
     keyring:              Keyring,
     pending_tap:          Option<[f64; 2]>,
     create:               Option<CreateDrag>,
@@ -481,43 +487,40 @@ impl<S: FileStore> Handler<S> {
         }
         let (start, end) = (draft.start, draft.end);
         let values = [
-            (EditField::Title, draft.title.clone()),
+            (Field::Title, draft.title.clone()),
             (
-                EditField::Category,
+                Field::Category,
                 option_value(&self.tags(Parent::Category), |c| c.code == draft.category),
             ),
+            (Field::Status, option_value(&self.tags(Parent::Status), |s| s.code == draft.status)),
+            (Field::Date, display(cell.day, self.language, YEAR_DAY, Format::Iso)),
             (
-                EditField::Status,
-                option_value(&self.tags(Parent::Status), |s| s.code == draft.status),
-            ),
-            (EditField::Date, display(cell.day, self.language, YEAR_DAY, Format::Iso)),
-            (
-                EditField::SpatialCoverage,
+                Field::SpatialCoverage,
                 option_value(&self.tags(Parent::Location), |r| {
                     SpatialCoverage(r.head.get()) == cell.spatial_coverage
                 }),
             ),
             (
-                EditField::Start,
+                Field::Start,
                 add(cell.day, start).map_or_else(String::new, |stamp| {
                     display(stamp, self.language, HOUR_MINUTE, Format::Iso)
                 }),
             ),
             (
-                EditField::End,
+                Field::End,
                 add(cell.day, end).map_or_else(String::new, |stamp| {
                     display(stamp, self.language, HOUR_MINUTE, Format::Iso)
                 }),
             ),
-            (EditField::Note, draft.note.clone()),
+            (Field::Note, draft.note.clone()),
         ];
         let mut commands = vec![
-            Command::SetText { id: Target::EditHeading.to_dom(), value: heading },
-            Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
+            Command::SetText { id: Target::Heading.to_dom(), value: heading },
+            Command::SetText { id: Target::Message.to_dom(), value: String::new() },
         ];
         commands
             .extend(values.into_iter().flat_map(|(field, value)| value_commands(field, &value)));
-        let dialog = Dialog::Entry(entry);
+        let dialog = object::Dialog::Entry(entry);
         commands.extend(dialog.show(self.language));
         self.dialog = Some(dialog);
         commands
@@ -725,7 +728,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn delete_commands(&mut self) -> Vec<Command> {
-        let Some(Dialog::Entry(Entry::Existing(id))) = self.dialog else {
+        let Some(object::Dialog::Entry(Entry::Existing(id))) = self.dialog else {
             return vec![];
         };
         if self.appointment(id).is_none() {
@@ -743,7 +746,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn unlock_commands(&mut self) -> Vec<Command> {
-        let dialog = Dialog::Authentication;
+        let dialog = object::Dialog::Authentication;
         let commands = dialog.show(self.language);
         self.dialog = Some(dialog);
         commands
@@ -758,11 +761,11 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn reject(message: &str) -> Vec<Command> {
-        vec![Command::SetText { id: Target::EditMessage.to_dom(), value: String::from(message) }]
+        vec![Command::SetText { id: Target::Message.to_dom(), value: String::from(message) }]
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
-        let Some(Dialog::Entry(entry)) = self.dialog.clone() else {
+        let Some(object::Dialog::Entry(entry)) = self.dialog.clone() else {
             return vec![];
         };
         if !self.loaded() {
@@ -1032,10 +1035,13 @@ impl<S: FileStore> Handler<S> {
                 self.language = l;
                 let mut commands = self.date_commands();
                 commands.extend(self.header_commands());
-                commands.extend(language_commands(l));
+                commands.push(object::Language::<
+                    { Header::Language.number()[0] },
+                    { Header::Language.number()[1] },
+                >::draw(l));
                 (vec![], commands)
             }
-            Target::Modal => (vec![], self.close_dialog()),
+            Target::Dialog => (vec![], self.close_dialog()),
             Target::Delete => (vec![], self.delete_commands()),
             Target::Reload => self.discard_commands(),
             _ => (vec![], vec![]),
@@ -1468,7 +1474,7 @@ impl<S: FileStore> Handler<S> {
                 .map(|value| Command::SetText { id: today.to_dom(), value: value.into() }),
         );
         commands.extend(Authentication::list().iter().map(|&authentication| Command::SetText {
-            id:    authentication.to_name(),
+            id:    authentication.to_name::<{ Dialog::Authentication.number()[0] }>(),
             value: authentication.display(self.language).into(),
         }));
         commands
@@ -1744,9 +1750,20 @@ impl<S: Mount> event::Handler for Handler<S> {
         commands.extend(self.header_commands());
         commands.push(self.preservation.draw());
         commands.push(self.draw_lock());
-        commands.extend(appearance_commands(self.color_scheme));
-        commands.extend(language_commands(self.language));
-        commands.extend(Language::list().iter().flat_map(|&l| option_commands(l)));
+        commands.extend(object::Appearance::<
+            { Header::Appearance.number()[0] },
+            { Header::Appearance.number()[1] },
+        >::draw(self.color_scheme));
+        commands.push(
+            object::Language::<
+                { Header::Language.number()[0] },
+                { Header::Language.number()[1] },
+            >::draw(self.language),
+        );
+        commands.extend(object::Language::<
+            { Header::Language.number()[0] },
+            { Header::Language.number()[1] },
+        >::draw_options());
         let events = store::startup(STORE, &self.startup);
         let failed = !self.startup.is_empty() || self.damaged.is_some();
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
@@ -1808,14 +1825,20 @@ impl<S: Mount> event::Handler for Handler<S> {
                 Some(Target::Unlock) => (vec![], self.toggle_lock()),
                 Some(Target::AppearanceOption(c)) => {
                     self.color_scheme = c;
-                    (vec![], appearance_commands(c))
+                    (
+                        vec![],
+                        object::Appearance::<
+                            { Header::Appearance.number()[0] },
+                            { Header::Appearance.number()[1] },
+                        >::draw(c),
+                    )
                 }
                 _ => (vec![], vec![]),
             },
             EventType::PointerDown => (vec![], self.press(event, target)),
-            EventType::Close if target == Some(Target::Modal) => (vec![], self.reset_dialog()),
+            EventType::Close if target == Some(Target::Dialog) => (vec![], self.reset_dialog()),
             EventType::Submit if target == Some(Target::Form) => match self.dialog {
-                Some(Dialog::Authentication) => (vec![], self.submit_unlock(&event.value)),
+                Some(object::Dialog::Authentication) => (vec![], self.submit_unlock(&event.value)),
                 _ => (vec![], self.submit(&event.value)),
             },
             EventType::Scroll => {
@@ -1878,28 +1901,6 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 }
 
-fn language_commands(language: Language) -> [Command; 1] {
-    let (tag, _) = language.display();
-    [Command::SetAttribute {
-        id:        Target::Html.to_dom(),
-        attribute: Attribute::Lang,
-        value:     tag.into(),
-    }]
-}
-
-fn option_commands(language: Language) -> [Command; 2] {
-    let (tag, label) = language.display();
-    let id = Target::LanguageOption(language).to_dom();
-    [
-        Command::SetAttribute {
-            id:        id.clone(),
-            attribute: Attribute::Lang,
-            value:     tag.into(),
-        },
-        Command::SetText { id, value: label.into() },
-    ]
-}
-
 fn column_of(locations: &[Record<Tag>], spatial_coverage: SpatialCoverage) -> Option<usize> {
     locations.iter().position(|location| SpatialCoverage(location.head.get()) == spatial_coverage)
 }
@@ -1945,7 +1946,7 @@ fn decode_form(
             .map(|(_, value)| value.clone())
             .ok_or("入力を読み取れません")
     };
-    let field = |field: EditField| match field.separator() {
+    let field = |field: Field| match field.separator() {
         None => read(format!("{}", field.number())),
         Some(separator) => field
             .parts()
@@ -1955,14 +1956,14 @@ fn decode_form(
             .map(|texts| texts.join(&String::from(separator))),
     };
     let [title, category, status, date, location, start, end, note] = [
-        EditField::Title,
-        EditField::Category,
-        EditField::Status,
-        EditField::Date,
-        EditField::SpatialCoverage,
-        EditField::Start,
-        EditField::End,
-        EditField::Note,
+        Field::Title,
+        Field::Category,
+        Field::Status,
+        Field::Date,
+        Field::SpatialCoverage,
+        Field::Start,
+        Field::End,
+        Field::Note,
     ]
     .map(field);
     let (title, category, status, date) = (title?, category?, status?, date?);
@@ -1982,7 +1983,7 @@ fn decode_form(
     Ok(Appointment::new(&[cell], start, end, &title, &category, &status, &note))
 }
 
-fn value_commands(field: EditField, value: &str) -> Vec<Command> {
+fn value_commands(field: Field, value: &str) -> Vec<Command> {
     let texts: Vec<&str> = match field.separator() {
         None => Vec::from([value]),
         Some(separator) => value.split(separator).collect(),
@@ -2018,21 +2019,6 @@ fn rem(length_in_px: f64, rem_in_px: f64) -> StyleValue {
 
 fn style(id: Id, property: StyleProperty, value: StyleValue) -> Command {
     Command::SetStyle { id, property, value }
-}
-
-fn appearance_commands(color_scheme: ColorScheme) -> Vec<Command> {
-    vec![
-        Command::SetAttribute {
-            id:        Target::AppearanceOption(color_scheme).to_dom(),
-            attribute: Attribute::Checked,
-            value:     String::new(),
-        },
-        Command::SetAttribute {
-            id:        Target::Html.to_dom(),
-            attribute: Attribute::DataColorScheme,
-            value:     String::from(color_scheme.name()),
-        },
-    ]
 }
 
 fn corner_cursor(corner: Corner) -> Option<Keyword> {
@@ -3624,7 +3610,7 @@ mod tests {
         })
     }
 
-    fn field_value(commands: &[Command], field: EditField) -> String {
+    fn field_value(commands: &[Command], field: Field) -> String {
         let texts: Vec<String> = field
             .controls()
             .into_iter()
@@ -3639,15 +3625,15 @@ mod tests {
         grab(&mut handler, 1);
         let (_, commands) = handler.process_gesture(&Gesture::Tap, &pointer(), None);
         let first = appointments(&handler)[0].clone();
-        assert_eq!(field_value(&commands, EditField::Title), first.title.clone());
+        assert_eq!(field_value(&commands, Field::Title), first.title.clone());
         assert_eq!(
-            field_value(&commands, EditField::Date),
+            field_value(&commands, Field::Date),
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
         );
-        assert_eq!(field_value(&commands, EditField::SpatialCoverage), "1");
-        assert_eq!(field_value(&commands, EditField::Start), "10:00");
+        assert_eq!(field_value(&commands, Field::SpatialCoverage), "1");
+        assert_eq!(field_value(&commands, Field::Start), "10:00");
         assert!(
-            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Modal.to_dom())
+            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Dialog.to_dom())
         );
         assert!(!handler.dirty());
     }
@@ -3663,7 +3649,7 @@ mod tests {
     }
 
     fn form_query(title: &str, date: &str, location: u32, start: &str, end: &str) -> String {
-        let parted = |field: EditField, value: &str| {
+        let parted = |field: Field, value: &str| {
             let separator = field.separator().unwrap();
             let pairs: Vec<String> = field
                 .parts()
@@ -3673,11 +3659,8 @@ mod tests {
                 .collect();
             pairs.join("&")
         };
-        let (date, start, end) = (
-            parted(EditField::Date, date),
-            parted(EditField::Start, start),
-            parted(EditField::End, end),
-        );
+        let (date, start, end) =
+            (parted(Field::Date, date), parted(Field::Start, start), parted(Field::End, end));
         format!("1={title}&2=1&3=1&{date}&5={location}&{start}&{end}&8=n")
     }
 
@@ -3694,18 +3677,18 @@ mod tests {
     fn tapping_an_empty_cell_opens_a_new_form_at_that_slot() {
         let (mut handler, base) = drag_fixture();
         let commands = tap_empty(&mut handler, 2.0, 4.0);
-        assert_eq!(field_value(&commands, EditField::Title), "");
+        assert_eq!(field_value(&commands, Field::Title), "");
         assert_eq!(
-            field_value(&commands, EditField::Date),
+            field_value(&commands, Field::Date),
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
         );
-        assert_eq!(field_value(&commands, EditField::SpatialCoverage), "3");
-        assert_eq!(field_value(&commands, EditField::Start), "10:00");
-        assert_eq!(field_value(&commands, EditField::End), "11:00");
+        assert_eq!(field_value(&commands, Field::SpatialCoverage), "3");
+        assert_eq!(field_value(&commands, Field::Start), "10:00");
+        assert_eq!(field_value(&commands, Field::End), "11:00");
         assert!(
-            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Modal.to_dom())
+            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Dialog.to_dom())
         );
-        assert!(matches!(handler.dialog, Some(Dialog::Entry(Entry::New(_)))));
+        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(Entry::New(_)))));
     }
 
     fn drag_create(
@@ -3732,11 +3715,11 @@ mod tests {
     fn dragging_over_empty_cells_opens_a_form_for_the_range() {
         let (mut handler, base) = drag_fixture();
         let commands = drag_create(&mut handler, (2.0, 8.0), (2.0, 11.0));
-        assert_eq!(field_value(&commands, EditField::Start), "11:00");
-        assert_eq!(field_value(&commands, EditField::End), "12:00");
-        assert_eq!(field_value(&commands, EditField::SpatialCoverage), "3");
+        assert_eq!(field_value(&commands, Field::Start), "11:00");
+        assert_eq!(field_value(&commands, Field::End), "12:00");
+        assert_eq!(field_value(&commands, Field::SpatialCoverage), "3");
         assert_eq!(
-            field_value(&commands, EditField::Date),
+            field_value(&commands, Field::Date),
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
         );
         assert!(commands.iter().any(|c| matches!(c,
@@ -3748,7 +3731,7 @@ mod tests {
     fn dragging_upward_and_across_columns_makes_a_multi_cell_appointment() {
         let (mut handler, base) = drag_fixture();
         drag_create(&mut handler, (5.0, 14.0), (2.0, 10.0));
-        let Some(Dialog::Entry(Entry::New(cells))) = handler.dialog.clone() else {
+        let Some(object::Dialog::Entry(Entry::New(cells))) = handler.dialog.clone() else {
             panic!("no new form");
         };
         assert_eq!(cells.len(), 4);
@@ -3781,7 +3764,7 @@ mod tests {
     fn a_small_drag_in_one_slot_behaves_like_a_tap() {
         let (mut handler, _) = drag_fixture();
         let commands = drag_create(&mut handler, (2.0, 8.0), (2.0, 8.0));
-        assert_eq!(field_value(&commands, EditField::End), "12:00");
+        assert_eq!(field_value(&commands, Field::End), "12:00");
     }
 
     #[test]
@@ -3843,8 +3826,8 @@ mod tests {
         );
         drag_to(&mut handler, ox + 10.0, oy + 7.0 * slot + 3.0);
         let commands = end(&mut handler);
-        assert_eq!(field_value(&commands, EditField::Start), "10:15");
-        assert_eq!(field_value(&commands, EditField::End), "11:00");
+        assert_eq!(field_value(&commands, Field::Start), "10:15");
+        assert_eq!(field_value(&commands, Field::End), "11:00");
     }
 
     #[test]
@@ -3916,26 +3899,25 @@ mod tests {
         );
         let missing = query.replace("&8=n", "");
         let commands = submit(&mut handler, &missing);
-        assert_eq!(
-            text_of(&commands, &Target::EditMessage.to_dom()).unwrap(),
-            "入力を読み取れません"
-        );
+        assert_eq!(text_of(&commands, &Target::Message.to_dom()).unwrap(), "入力を読み取れません");
         assert_eq!(appointments(&handler).len(), 2);
-        assert!(matches!(handler.dialog, Some(Dialog::Entry(_))));
+        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
     }
 
     #[test]
     fn clicking_the_backdrop_closes_the_modal() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
-        let commands = press(&mut handler, Target::Modal.to_dom());
+        let commands = press(&mut handler, Target::Dialog.to_dom());
         assert!(matches!(commands.as_slice(), [Command::Close { .. }]));
         assert!(handler.dialog.is_none());
     }
 
     fn modal_closed<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
-        let event =
-            CanvasEvent { event_type: EventType::Close, ..click(Target::Modal.to_dom(), 0.0, 0.0) };
+        let event = CanvasEvent {
+            event_type: EventType::Close,
+            ..click(Target::Dialog.to_dom(), 0.0, 0.0)
+        };
         handler.process_canvas(&event, &pointer()).1
     }
 
@@ -3943,7 +3925,7 @@ mod tests {
     fn closing_the_dialog_natively_clears_the_editing_state() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
-        assert!(matches!(handler.dialog, Some(Dialog::Entry(_))));
+        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
         assert!(modal_closed(&mut handler).is_empty());
         assert!(handler.dialog.is_none());
     }
@@ -3952,7 +3934,7 @@ mod tests {
     fn the_close_echo_of_an_app_closed_dialog_changes_nothing() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
-        press(&mut handler, Target::Modal.to_dom());
+        press(&mut handler, Target::Dialog.to_dom());
         assert!(handler.dialog.is_none());
         assert!(modal_closed(&mut handler).is_empty());
         assert!(handler.dialog.is_none());
@@ -3962,9 +3944,14 @@ mod tests {
     fn the_dialog_follows_its_opener_and_each_form_reads_only_its_own_fields() {
         let credentials: Vec<(Id, Id)> = Authentication::list()
             .iter()
-            .map(|&authentication| (authentication.to_dom(), authentication.to_input()))
+            .map(|&authentication| {
+                (
+                    authentication.to_dom::<{ Dialog::Authentication.number()[0] }>(),
+                    authentication.to_input::<{ Dialog::Authentication.number()[0] }>(),
+                )
+            })
             .collect();
-        let edits: Vec<Id> = EditField::list()
+        let edits: Vec<Id> = Field::list()
             .iter()
             .flat_map(|&field| field.controls())
             .map(|target| target.to_dom())
@@ -3981,7 +3968,7 @@ mod tests {
             for id in &edits {
                 dom.push((id.clone(), Attribute::Disabled, true));
             }
-            dom.push((Target::EditList.to_dom(), Attribute::Hidden, true));
+            dom.push((Target::List.to_dom(), Attribute::Hidden, true));
             dom.push((Target::Delete.to_dom(), Attribute::Hidden, true));
             dom.push((Target::Delete.to_dom(), Attribute::Disabled, true));
             let lookup = |dom: &[(Id, Attribute, bool)], id: &Id, attribute: Attribute| {
@@ -4016,7 +4003,7 @@ mod tests {
                     }
                     (2, _) => {
                         model = 0;
-                        press(&mut handler, Target::Modal.to_dom())
+                        press(&mut handler, Target::Dialog.to_dom())
                     }
                     (3, _) => {
                         model = 0;
@@ -4033,7 +4020,7 @@ mod tests {
                                 unlocked = true;
                             }
                             1 => {
-                                assert!(text_of(&commands, &Target::EditMessage.to_dom()).is_some())
+                                assert!(text_of(&commands, &Target::Message.to_dom()).is_some())
                             }
                             _ => assert!(commands.is_empty()),
                         }
@@ -4080,8 +4067,8 @@ mod tests {
                 }
                 let state = match handler.dialog {
                     None => 0,
-                    Some(Dialog::Entry(_)) => 1,
-                    Some(Dialog::Authentication) => 2,
+                    Some(object::Dialog::Entry(_)) => 1,
+                    Some(object::Dialog::Authentication) => 2,
                 };
                 assert_eq!(state, model, "{seed} {step}");
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
@@ -4098,7 +4085,7 @@ mod tests {
                 for id in &edits {
                     assert_eq!(lookup(&dom, id, Attribute::Disabled), unlock, "{seed} {step}");
                 }
-                let list = Target::EditList.to_dom();
+                let list = Target::List.to_dom();
                 assert_eq!(lookup(&dom, &list, Attribute::Hidden), unlock, "{seed} {step}");
                 let delete = Target::Delete.to_dom();
                 assert_eq!(lookup(&dom, &delete, Attribute::Disabled), unlock, "{seed} {step}");
@@ -4443,10 +4430,10 @@ mod tests {
         handler.process_canvas(&pointer_down(Target::Surface.to_dom(), x, y), &pointer());
         let commands = handler.process_gesture(&Gesture::Tap, &pointer(), None).1;
         let value = |field| field_value(&commands, field);
-        assert_eq!(value(EditField::Date), "2026-10-08");
-        assert_eq!(value(EditField::SpatialCoverage), "1");
-        assert_eq!(value(EditField::Start), "09:00");
-        assert_eq!(value(EditField::End), "10:00");
+        assert_eq!(value(Field::Date), "2026-10-08");
+        assert_eq!(value(Field::SpatialCoverage), "1");
+        assert_eq!(value(Field::Start), "09:00");
+        assert_eq!(value(Field::End), "10:00");
     }
 
     #[test]
@@ -4490,7 +4477,7 @@ mod tests {
         let y = oy + (bx.base()[1].get() + 0.5) * 3.0 * REM;
         handler.process_canvas(&pointer_down(Target::Surface.to_dom(), x, y), &pointer());
         let commands = handler.process_gesture(&Gesture::Tap, &pointer(), None).1;
-        assert_eq!(field_value(&commands, EditField::Date), "2026-10-08");
+        assert_eq!(field_value(&commands, Field::Date), "2026-10-08");
     }
 
     #[test]
@@ -4562,7 +4549,7 @@ mod tests {
         ] {
             tap_empty(&mut handler, 0.0, 6.0);
             let commands = submit(&mut handler, &query);
-            assert_eq!(text_of(&commands, &Target::EditMessage.to_dom()).unwrap(), message);
+            assert_eq!(text_of(&commands, &Target::Message.to_dom()).unwrap(), message);
         }
         assert_eq!(appointments(&handler).len(), 2);
     }
@@ -4731,7 +4718,7 @@ mod tests {
         handler.process_canvas(
             &CanvasEvent {
                 event_type: EventType::Close,
-                ..click(Target::Modal.to_dom(), 0.0, 0.0)
+                ..click(Target::Dialog.to_dom(), 0.0, 0.0)
             },
             &pointer(),
         );
@@ -4739,7 +4726,7 @@ mod tests {
         assert_eq!(delete_hidden(&commands), Some(true));
         assert!(press(&mut handler, Target::Delete.to_dom()).is_empty());
         assert!(
-            matches!(handler.dialog, Some(Dialog::Entry(_))),
+            matches!(handler.dialog, Some(object::Dialog::Entry(_))),
             "a new form has nothing to delete"
         );
         assert!(!handler.dirty());
@@ -4824,7 +4811,7 @@ mod tests {
         handler.edit_commands(1, 0);
         let commands = handler.edit_commands(1, 0);
         assert_eq!(
-            value_of(&commands, &Target::EditField(EditField::SpatialCoverage).to_dom()),
+            value_of(&commands, &Target::Field(Field::SpatialCoverage).to_dom()),
             Some(String::new())
         );
         let query = form_query(
@@ -4864,11 +4851,11 @@ mod tests {
         assert_eq!(handler.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec), stored);
         let commands = handler.edit_commands(1, 0);
         assert_eq!(
-            value_of(&commands, &Target::EditField(EditField::Status).to_dom()),
+            value_of(&commands, &Target::Field(Field::Status).to_dom()),
             Some(String::new())
         );
         assert_eq!(
-            value_of(&commands, &Target::EditField(EditField::Category).to_dom()),
+            value_of(&commands, &Target::Field(Field::Category).to_dom()),
             Some(String::new())
         );
     }
