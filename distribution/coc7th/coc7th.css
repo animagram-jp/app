@@ -204,7 +204,7 @@ body > * {
     width: 100%;
 }
 
-#header_input:not(:checked) {
+#header_input-1:not(:checked) {
     color: var(--color-ink-mix);
 }
 

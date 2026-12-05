@@ -14,7 +14,7 @@ use crate::{
             Management, Memo, Occupation, OccupationSkillPoints, Possession, Profile,
             SecondaryAttribute, Section, Skill, WealthField,
         },
-        page::{self, Dialog, HeaderInput, INVESTIGATOR_OPTIONS, Page},
+        page::{self, Dialog, Header, INVESTIGATOR_OPTIONS, Page},
     },
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
@@ -43,7 +43,7 @@ pub struct Handler<S: FileStore> {
     investigator:  Record<Investigator>,
     pub now_in_ms: u64,
     investigators: Option<S>,
-    preservation:  Preservation<{ HeaderInput::Preservation.number() }>,
+    preservation:  Preservation<{ Header::Preservation.number()[0] }>,
     lost:          Vec<(u32, Option<Vec<u8>>)>,
     startup:       Vec<Error>,
     logs:          Vec<Log>,
@@ -267,7 +267,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         let page = Page::from_dom(&event.id);
         match (event.event_type, page) {
             (EventType::Change, _)
-                if event.id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
+                if event.id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
             {
                 self.save()
             }
@@ -713,7 +713,7 @@ mod handler_tests {
                 (Page::InvestigatorOption(n).to_dom(), Some(Attribute::Hidden), String::new())
             }))
             .chain([(
-                Preservation::<{ HeaderInput::Preservation.number() }>::to_dom(),
+                Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
                 Some(Attribute::Checked),
                 String::new(),
             )])
@@ -805,7 +805,7 @@ mod handler_tests {
             "/distribution/coc7th/index.html"
         ))
         .unwrap();
-        let name = Preservation::<{ HeaderInput::Preservation.number() }>::to_dom()
+        let name = Preservation::<{ Header::Preservation.number()[0] }>::to_dom()
             .0
             .iter()
             .map(|segment| {
@@ -823,12 +823,12 @@ mod handler_tests {
     fn checked(commands: &[Command]) -> Option<bool> {
         commands.iter().rev().find_map(|command| match command {
             Command::SetAttribute { id, attribute: Attribute::Checked, .. }
-                if *id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
+                if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
             {
                 Some(true)
             }
             Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                if *id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
+                if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
             {
                 Some(false)
             }
@@ -894,7 +894,7 @@ mod handler_tests {
         assert!(written.contains(&(name_input, String::from("鏖"))));
 
         let (events, commands) =
-            change(&mut handler, Preservation::<{ HeaderInput::Preservation.number() }>::to_dom());
+            change(&mut handler, Preservation::<{ Header::Preservation.number()[0] }>::to_dom());
         assert!(events.is_empty());
         assert_eq!(checked(&commands), Some(true));
         assert_eq!(
@@ -913,7 +913,7 @@ mod handler_tests {
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
         let mut handler = ready();
         handler.process_response(&response(STATUS_OK));
-        change(&mut handler, Preservation::<{ HeaderInput::Preservation.number() }>::to_dom());
+        change(&mut handler, Preservation::<{ Header::Preservation.number()[0] }>::to_dom());
         handler.investigator = Record::new(Investigator::ZERO);
         let (_, commands) = handler.initial_draw();
         assert_eq!(options(&commands)[0], (1, String::from("鏖")));

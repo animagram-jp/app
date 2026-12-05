@@ -300,17 +300,17 @@ impl Toast {
 
 // --- preservation ---
 
-pub struct Preservation<const N: u8> {
+pub struct Preservation<const N: u16> {
     persistence: Persistence,
 }
 
-impl<const N: u8> Preservation<N> {
+impl<const N: u16> Preservation<N> {
     pub const fn new(persistence: Persistence) -> Self {
         Self { persistence }
     }
 
     pub fn to_dom() -> Id {
-        Id::new(&[(Tag::Header, 0), (Tag::Input, N.into())])
+        Id::new(&[(Tag::Header, 0), (Tag::Input, N)])
     }
 
     pub fn persistence(&self) -> Persistence {

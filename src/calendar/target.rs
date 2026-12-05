@@ -21,45 +21,29 @@ use crate::{
 };
 
 crate::enumerate! {
-    pub HeaderButton(u8) {
+    pub Header(u8) {
         Other,
-        Reload,
-    }
-}
-
-impl HeaderButton {
-    pub const fn number(self) -> u8 {
-        self as u8
-    }
-}
-
-crate::enumerate! {
-    pub HeaderInput(u8) {
-        Other,
+        Unlock,
+        Axis,
+        Step,
         Zoom,
+        Reload,
         Preservation,
+        Appearance,
+        Language,
         Import,
     }
 }
 
-impl HeaderInput {
-    pub const fn number(self) -> u8 {
-        self as u8
-    }
-}
-
-crate::enumerate! {
-    pub HeaderDiv(u8) {
-        Other,
-        Step,
-        Appearance,
-        Language,
-    }
-}
-
-impl HeaderDiv {
-    pub const fn number(self) -> u8 {
-        self as u8
+impl Header {
+    pub const fn number(self) -> [u16; 2] {
+        match self {
+            Self::Other | Self::Axis => [0, 0],
+            Self::Unlock | Self::Step | Self::Zoom | Self::Reload => [1, 0],
+            Self::Preservation | Self::Import => [2, 0],
+            Self::Appearance => [3, 2],
+            Self::Language => [4, 3],
+        }
     }
 }
 
@@ -343,7 +327,7 @@ impl Target {
         };
         let axis_tail = |axis: Axis, tag: Tag| {
             let n = AXES.iter().position(|a| *a == axis).map_or(0, |i| i as u16 + 1);
-            join(header(), &[(Tag::Fieldset, 0), (Tag::Label, n), (tag, 0)])
+            join(header(), &[(Tag::Fieldset, Header::Axis.number()[0]), (Tag::Label, n), (tag, 0)])
         };
         let option = |field: EditField| {
             let mut path = dialog();
@@ -353,32 +337,35 @@ impl Target {
         match self {
             Self::Html => Id::new(&[(Tag::Html, 0)]),
             Self::Body => Id::new(&[(Tag::Body, 0)]),
-            Self::Title => Id::new(&[(Tag::Header, 0), (Tag::Label, 0), (Tag::Strong, 0)]),
+            Self::Title => {
+                join(header(), &[(Tag::Label, Header::Unlock.number()[0]), (Tag::Strong, 0)])
+            }
             Self::Axis(axis) => axis_tail(axis, Tag::Input),
             Self::AxisName(axis) => axis_tail(axis, Tag::Span),
             Self::Step(button) => join(
                 header(),
-                &[
-                    (Tag::Div, HeaderDiv::Step.number().into()),
-                    (Tag::Button, button.number().into()),
-                ],
+                &[(Tag::Div, Header::Step.number()[0]), (Tag::Button, button.number().into())],
             ),
-            Self::Zoom => join(header(), &[(Tag::Input, HeaderInput::Zoom.number().into())]),
-            Self::Reload => join(header(), &[(Tag::Button, HeaderButton::Reload.number().into())]),
-            Self::Import => join(header(), &[(Tag::Input, HeaderInput::Import.number().into())]),
+            Self::Zoom => join(header(), &[(Tag::Input, Header::Zoom.number()[0])]),
+            Self::Reload => join(header(), &[(Tag::Button, Header::Reload.number()[0])]),
+            Self::Import => {
+                join(header(), &[(Tag::Label, Header::Import.number()[0]), (Tag::Input, 0)])
+            }
             Self::LanguageOption(l) => join(
                 header(),
-                &[(Tag::Div, HeaderDiv::Language.number().into()), (Tag::Button, l.number())],
+                &[(Tag::Div, Header::Language.number()[1]), (Tag::Button, l.number())],
             ),
             Self::AppearanceOption(c) => join(
                 header(),
                 &[
-                    (Tag::Div, HeaderDiv::Appearance.number().into()),
+                    (Tag::Div, Header::Appearance.number()[1]),
                     (Tag::Label, c.number()),
                     (Tag::Input, 0),
                 ],
             ),
-            Self::Unlock => join(header(), &[(Tag::Label, 0), (Tag::Input, 0)]),
+            Self::Unlock => {
+                join(header(), &[(Tag::Label, Header::Unlock.number()[0]), (Tag::Input, 0)])
+            }
             Self::TimeAxis => Id::new(&[(Tag::Main, 0), (Tag::Ol, 0)]),
             Self::AxisLabel(side, row) => {
                 Id::new(&[(Tag::Main, 0), (Tag::Ol, 0), (Tag::Li, row), (Tag::Span, side)])
@@ -444,38 +431,47 @@ impl Target {
         Some(match path.as_slice() {
             [(Tag::Html, 0)] => Self::Html,
             [(Tag::Body, 0)] => Self::Body,
-            [(Tag::Header, 0), (Tag::Label, 0), (Tag::Strong, 0)] => Self::Title,
-            [(Tag::Header, 0), (Tag::Fieldset, 0), (Tag::Label, n @ 1..), (Tag::Input, 0)] => {
+            [(Tag::Header, 0), (Tag::Label, n), (Tag::Strong, 0)]
+                if *n == Header::Unlock.number()[0] =>
+            {
+                Self::Title
+            }
+            [(Tag::Header, 0), (Tag::Fieldset, f), (Tag::Label, n @ 1..), (Tag::Input, 0)]
+                if *f == Header::Axis.number()[0] =>
+            {
                 Self::Axis(*AXES.get(n.checked_sub(1)? as usize)?)
             }
-            [(Tag::Header, 0), (Tag::Fieldset, 0), (Tag::Label, n @ 1..), (Tag::Span, 0)] => {
+            [(Tag::Header, 0), (Tag::Fieldset, f), (Tag::Label, n @ 1..), (Tag::Span, 0)]
+                if *f == Header::Axis.number()[0] =>
+            {
                 Self::AxisName(*AXES.get(n.checked_sub(1)? as usize)?)
             }
-            [(Tag::Header, 0), (Tag::Div, n @ 1..), (Tag::Button, k @ 1..)] => {
-                match HeaderDiv::from(u8::try_from(*n).unwrap()) {
-                    HeaderDiv::Step => match StepButton::from(u8::try_from(*k).unwrap()) {
-                        StepButton::Other => return None,
-                        button => Self::Step(button),
-                    },
-                    HeaderDiv::Language => {
-                        Self::LanguageOption(*Language::list().iter().find(|l| l.number() == *k)?)
-                    }
-                    _ => return None,
+            [(Tag::Header, 0), (Tag::Div, n), (Tag::Button, k @ 1..)]
+                if *n == Header::Step.number()[0] =>
+            {
+                match StepButton::from(u8::try_from(*k).ok()?) {
+                    StepButton::Other => return None,
+                    button => Self::Step(button),
                 }
             }
-            [(Tag::Header, 0), (Tag::Input, n @ 1..)] => {
-                match HeaderInput::from(u8::try_from(*n).unwrap()) {
-                    HeaderInput::Zoom => Self::Zoom,
-                    HeaderInput::Import => Self::Import,
-                    HeaderInput::Preservation | HeaderInput::Other => return None,
-                }
+            [(Tag::Header, 0), (Tag::Div, n), (Tag::Button, k @ 1..)]
+                if *n == Header::Language.number()[1] =>
+            {
+                Self::LanguageOption(*Language::list().iter().find(|l| l.number() == *k)?)
             }
-            [(Tag::Header, 0), (Tag::Label, 0), (Tag::Input, 0)] => Self::Unlock,
-            [(Tag::Header, 0), (Tag::Button, n @ 1..)] => {
-                match HeaderButton::from(u8::try_from(*n).unwrap()) {
-                    HeaderButton::Reload => Self::Reload,
-                    HeaderButton::Other => return None,
-                }
+            [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Zoom.number()[0] => Self::Zoom,
+            [(Tag::Header, 0), (Tag::Label, n), (Tag::Input, 0)]
+                if *n == Header::Import.number()[0] =>
+            {
+                Self::Import
+            }
+            [(Tag::Header, 0), (Tag::Label, n), (Tag::Input, 0)]
+                if *n == Header::Unlock.number()[0] =>
+            {
+                Self::Unlock
+            }
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Reload.number()[0] => {
+                Self::Reload
             }
             [(Tag::Main, 0), (Tag::Ol, 0)] => Self::TimeAxis,
             [(Tag::Main, 0), (Tag::Ol, 0), (Tag::Li, row @ 1..), (Tag::Span, side @ 1..)] => {
@@ -545,8 +541,8 @@ impl Target {
                 }
                 _ => return None,
             },
-            [(Tag::Header, 0), (Tag::Div, list @ 1..), (Tag::Label, n @ 1..), (Tag::Input, 0)]
-                if HeaderDiv::from(u8::try_from(*list).unwrap()) == HeaderDiv::Appearance =>
+            [(Tag::Header, 0), (Tag::Div, list), (Tag::Label, n @ 1..), (Tag::Input, 0)]
+                if *list == Header::Appearance.number()[1] =>
             {
                 Self::AppearanceOption(*ColorScheme::list().iter().find(|c| c.number() == *n)?)
             }
@@ -679,6 +675,37 @@ mod tests {
             for b in &targets[i + 1..] {
                 assert_ne!(a.to_dom(), b.to_dom(), "{a:?} / {b:?}");
             }
+        }
+    }
+
+    fn locate(header: Header) -> Vec<Id> {
+        let [first, second] = header.number();
+        let at = |tag: Tag, n: u16| Id::new(&[(Tag::Header, 0), (tag, n)]);
+        match header {
+            Header::Other => Vec::new(),
+            Header::Unlock | Header::Import => Vec::from([at(Tag::Label, first)]),
+            Header::Axis => Vec::from([at(Tag::Fieldset, first)]),
+            Header::Step => Vec::from([at(Tag::Div, first)]),
+            Header::Zoom | Header::Preservation => Vec::from([at(Tag::Input, first)]),
+            Header::Reload => Vec::from([at(Tag::Button, first)]),
+            Header::Appearance | Header::Language => {
+                Vec::from([at(Tag::Button, first), at(Tag::Div, second)])
+            }
+        }
+    }
+
+    #[test]
+    fn every_header_element_exists_in_the_html_under_a_distinct_id() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/calendar/index.html"
+        ))
+        .unwrap();
+        let ids: Vec<String> =
+            Header::LIST.iter().flat_map(|&header| locate(header)).map(|id| html_id(&id)).collect();
+        for (index, id) in ids.iter().enumerate() {
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+            assert!(!ids[index + 1..].contains(id), "{id}");
         }
     }
 

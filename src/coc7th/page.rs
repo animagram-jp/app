@@ -57,45 +57,27 @@ impl Content for Entry {
 }
 
 crate::enumerate! {
-    pub HeaderButton(u8) {
+    pub Header(u8) {
         Other,
+        Unlock,
         Investigator,
         Dice,
-        Appearance,
-    }
-}
-
-impl HeaderButton {
-    pub const fn number(self) -> u8 {
-        self as u8
-    }
-}
-
-crate::enumerate! {
-    pub HeaderInput(u8) {
-        Other,
         Preservation,
-    }
-}
-
-impl HeaderInput {
-    pub const fn number(self) -> u8 {
-        self as u8
-    }
-}
-
-crate::enumerate! {
-    pub HeaderDiv(u8) {
-        Other,
-        Investigator,
         Appearance,
         Language,
     }
 }
 
-impl HeaderDiv {
-    pub const fn number(self) -> u8 {
-        self as u8
+impl Header {
+    pub const fn number(self) -> [u16; 2] {
+        match self {
+            Self::Other => [0, 0],
+            Self::Unlock => [1, 0],
+            Self::Investigator => [1, 1],
+            Self::Dice | Self::Preservation => [2, 0],
+            Self::Appearance => [3, 2],
+            Self::Language => [4, 3],
+        }
     }
 }
 
@@ -428,27 +410,24 @@ impl Page {
         match self {
             Self::Html => Id::new(&[(Tag::Html, 0)]),
             Self::Body => Id::new(&[(Tag::Body, 0)]),
-            Self::Investigator => {
-                header(&[(Tag::Button, HeaderButton::Investigator.number().into())])
-            }
+            Self::Investigator => header(&[(Tag::Button, Header::Investigator.number()[0])]),
             Self::InvestigatorOption(n) => {
-                header(&[(Tag::Div, HeaderDiv::Investigator.number().into()), (Tag::Button, n)])
+                header(&[(Tag::Div, Header::Investigator.number()[1]), (Tag::Button, n)])
             }
-            Self::Dice => header(&[(Tag::Button, HeaderButton::Dice.number().into())]),
+            Self::Dice => header(&[(Tag::Button, Header::Dice.number()[0])]),
             Self::Import => {
-                header(&[(Tag::Div, HeaderDiv::Investigator.number().into()), (Tag::Input, 0)])
+                header(&[(Tag::Div, Header::Investigator.number()[1]), (Tag::Input, 0)])
             }
-            Self::Appearance => header(&[(Tag::Button, HeaderButton::Appearance.number().into())]),
+            Self::Appearance => header(&[(Tag::Button, Header::Appearance.number()[0])]),
             Self::AppearanceOption(c) => header(&[
-                (Tag::Div, HeaderDiv::Appearance.number().into()),
+                (Tag::Div, Header::Appearance.number()[1]),
                 (Tag::Label, c.number()),
                 (Tag::Input, 0),
             ]),
-            Self::LanguageOption(l) => header(&[
-                (Tag::Div, HeaderDiv::Language.number().into()),
-                (Tag::Button, l.number()),
-            ]),
-            Self::Unlock => header(&[(Tag::Input, 0)]),
+            Self::LanguageOption(l) => {
+                header(&[(Tag::Div, Header::Language.number()[1]), (Tag::Button, l.number())])
+            }
+            Self::Unlock => header(&[(Tag::Input, Header::Unlock.number()[0])]),
             Self::Sheet => main(&[(Tag::Section, MainSection::Sheet.number().into())]),
             Self::ChatLog => main(&[(Tag::Section, MainSection::ChatLog.number().into())]),
             Self::ChatInput => {
@@ -473,33 +452,32 @@ impl Page {
         Some(match path.as_slice() {
             [(Tag::Html, 0)] => Self::Html,
             [(Tag::Body, 0)] => Self::Body,
-            [(Tag::Header, 0), (Tag::Button, n @ 1..)] => {
-                match HeaderButton::from(u8::try_from(*n).unwrap()) {
-                    HeaderButton::Investigator => Self::Investigator,
-                    HeaderButton::Dice => Self::Dice,
-                    HeaderButton::Appearance => Self::Appearance,
-                    HeaderButton::Other => return None,
-                }
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Investigator.number()[0] => {
+                Self::Investigator
             }
-            [(Tag::Header, 0), (Tag::Input, 0)] => Self::Unlock,
-            [(Tag::Header, 0), (Tag::Div, list @ 1..), (Tag::Input, 0)]
-                if HeaderDiv::from(u8::try_from(*list).unwrap()) == HeaderDiv::Investigator =>
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Dice.number()[0] => Self::Dice,
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Appearance.number()[0] => {
+                Self::Appearance
+            }
+            [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Unlock.number()[0] => Self::Unlock,
+            [(Tag::Header, 0), (Tag::Div, list), (Tag::Input, 0)]
+                if *list == Header::Investigator.number()[1] =>
             {
                 Self::Import
             }
-            [(Tag::Header, 0), (Tag::Div, list @ 1..), (Tag::Button, n @ 1..)] => {
-                match HeaderDiv::from(u8::try_from(*list).unwrap()) {
-                    HeaderDiv::Investigator if (1..=INVESTIGATOR_OPTIONS).contains(n) => {
-                        Self::InvestigatorOption(*n)
-                    }
-                    HeaderDiv::Language => {
-                        Self::LanguageOption(*Language::list().iter().find(|l| l.number() == *n)?)
-                    }
-                    _ => return None,
-                }
+            [(Tag::Header, 0), (Tag::Div, list), (Tag::Button, n @ 1..)]
+                if *list == Header::Investigator.number()[1]
+                    && (1..=INVESTIGATOR_OPTIONS).contains(n) =>
+            {
+                Self::InvestigatorOption(*n)
             }
-            [(Tag::Header, 0), (Tag::Div, list @ 1..), (Tag::Label, n @ 1..), (Tag::Input, 0)]
-                if HeaderDiv::from(u8::try_from(*list).unwrap()) == HeaderDiv::Appearance =>
+            [(Tag::Header, 0), (Tag::Div, list), (Tag::Button, n @ 1..)]
+                if *list == Header::Language.number()[1] =>
+            {
+                Self::LanguageOption(*Language::list().iter().find(|l| l.number() == *n)?)
+            }
+            [(Tag::Header, 0), (Tag::Div, list), (Tag::Label, n @ 1..), (Tag::Input, 0)]
+                if *list == Header::Appearance.number()[1] =>
             {
                 Self::AppearanceOption(*ColorScheme::list().iter().find(|c| c.number() == *n)?)
             }
@@ -619,6 +597,34 @@ mod tests {
             for b in &pages[i + 1..] {
                 assert_ne!(a.to_dom(), b.to_dom(), "{a:?} / {b:?}");
             }
+        }
+    }
+
+    fn locate(header: Header) -> Vec<Id> {
+        let [first, second] = header.number();
+        let at = |tag: Tag, n: u16| Id::new(&[(Tag::Header, 0), (tag, n)]);
+        match header {
+            Header::Other => Vec::new(),
+            Header::Unlock | Header::Preservation => Vec::from([at(Tag::Input, first)]),
+            Header::Dice => Vec::from([at(Tag::Button, first)]),
+            Header::Investigator | Header::Appearance | Header::Language => {
+                Vec::from([at(Tag::Button, first), at(Tag::Div, second)])
+            }
+        }
+    }
+
+    #[test]
+    fn every_header_element_exists_in_the_html_under_a_distinct_id() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        let ids: Vec<String> =
+            Header::LIST.iter().flat_map(|&header| locate(header)).map(|id| html_id(&id)).collect();
+        for (index, id) in ids.iter().enumerate() {
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+            assert!(!ids[index + 1..].contains(id), "{id}");
         }
     }
 

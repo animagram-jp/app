@@ -102,7 +102,7 @@
     display: none;
 }
 
-#header_label {
+#header_label-1 {
     color:       var(--color-emphasis-ink);
     display:     inline-grid;
     place-items: center;
@@ -112,7 +112,28 @@
     }
 }
 
-#header_label_input:not(:checked) {
+#header_label-2 {
+    cursor: pointer;
+
+    &:has(> input:focus-visible) {
+        outline-color:  var(--color-focus);
+        outline-offset: 0;
+        outline-style:  solid;
+        outline-width:  0.25rem;
+    }
+
+    & > input {
+        block-size:  100%;
+        cursor:      pointer;
+        inline-size: 100%;
+        inset:       0;
+        opacity:     0;
+        position:    absolute;
+        z-index:     1;
+    }
+}
+
+#header_label-1_input:not(:checked) {
     color: var(--color-ink-mix);
 }
 

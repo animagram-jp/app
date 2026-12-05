@@ -19,7 +19,7 @@ use crate::{
         SpatialCoverage, Tag, YEAR_DAY,
         grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, lane_box, lanes, span},
         parse_date, parse_time,
-        target::{CardPart, Dialog, EditField, HeaderInput, StepButton, Target},
+        target::{CardPart, Dialog, EditField, Header, StepButton, Target},
     },
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
@@ -142,7 +142,7 @@ pub struct Handler<S: FileStore> {
     create:               Option<CreateDrag>,
     row_in_rem:           f64,
     drag:                 Option<Drag>,
-    preservation:         Preservation<{ HeaderInput::Preservation.number() }>,
+    preservation:         Preservation<{ Header::Preservation.number()[0] }>,
     store:                Option<S>,
     attached:             bool,
     lost:                 Vec<(u32, Option<Vec<u8>>)>,
@@ -1792,7 +1792,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             EventType::ContextMenu => (vec![], vec![]),
             EventType::Input if target == Some(Target::Zoom) => (vec![], self.zoom(&event.value)),
             EventType::Change
-                if event.id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
+                if event.id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
             {
                 self.save_commands()
             }
@@ -3422,7 +3422,7 @@ mod tests {
             "/distribution/calendar/index.html"
         ))
         .unwrap();
-        let name = Preservation::<{ HeaderInput::Preservation.number() }>::to_dom()
+        let name = Preservation::<{ Header::Preservation.number()[0] }>::to_dom()
             .0
             .iter()
             .map(|segment| {
@@ -3442,12 +3442,12 @@ mod tests {
             .iter()
             .filter_map(|command| match command {
                 Command::SetAttribute { id, attribute: Attribute::Checked, .. }
-                    if *id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
+                    if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
                 {
                     Some(true)
                 }
                 Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                    if *id == Preservation::<{ HeaderInput::Preservation.number() }>::to_dom() =>
+                    if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
                 {
                     Some(false)
                 }
@@ -4208,7 +4208,7 @@ mod tests {
     fn save_pressed<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
         let event = CanvasEvent {
             event_type: EventType::Change,
-            ..click(Preservation::<{ HeaderInput::Preservation.number() }>::to_dom(), 10.0, 10.0)
+            ..click(Preservation::<{ Header::Preservation.number()[0] }>::to_dom(), 10.0, 10.0)
         };
         handler.process_canvas(&event, &pointer())
     }
