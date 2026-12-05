@@ -178,24 +178,24 @@ mod tests {
     }
 
     #[test]
-    fn a_record_decrypts_only_with_its_own_store_and_key() {
+    fn a_record_decrypts_only_with_its_own_store_and_identifier() {
         let store = store_key(&[3u8; KEY_LENGTH], "calendar");
-        let key = [9u8; 16];
-        let envelope = encrypt_record(&store, &key, b"plain").unwrap();
+        let identifier = [9u8; 16];
+        let envelope = encrypt_record(&store, &identifier, b"plain").unwrap();
         assert_eq!(envelope.len(), NONCE_LENGTH + 5 + TAG_LENGTH);
-        assert_eq!(decrypt_record(&store, &key, &envelope), Ok(b"plain".to_vec()));
+        assert_eq!(decrypt_record(&store, &identifier, &envelope), Ok(b"plain".to_vec()));
         assert_eq!(decrypt_record(&store, &[8u8; 16], &envelope), Err(VaultError::Integrity));
         assert_eq!(
-            decrypt_record(&store_key(&[3u8; KEY_LENGTH], "memo"), &key, &envelope),
+            decrypt_record(&store_key(&[3u8; KEY_LENGTH], "memo"), &identifier, &envelope),
             Err(VaultError::Integrity)
         );
         assert_eq!(
-            decrypt_record(&store, &key, &envelope[..NONCE_LENGTH + TAG_LENGTH - 1]),
+            decrypt_record(&store, &identifier, &envelope[..NONCE_LENGTH + TAG_LENGTH - 1]),
             Err(VaultError::Length(39))
         );
-        let empty = encrypt_record(&store, &key, b"").unwrap();
-        assert_eq!(decrypt_record(&store, &key, &empty), Ok(Vec::new()));
-        let again = encrypt_record(&store, &key, b"plain").unwrap();
+        let empty = encrypt_record(&store, &identifier, b"").unwrap();
+        assert_eq!(decrypt_record(&store, &identifier, &empty), Ok(Vec::new()));
+        let again = encrypt_record(&store, &identifier, b"plain").unwrap();
         assert_ne!(again, envelope);
     }
 }

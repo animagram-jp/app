@@ -1,45 +1,101 @@
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
     cmp::PartialEq,
     fmt::Debug,
     marker::Copy,
     option::Option::{self, None, Some},
-    primitive::u32,
 };
 
 use crate::{
     ColorScheme, Language,
-    coc7th::investigator::{Possession, Profile, Section, join, sheet},
-    credential::Field,
-    host::dom::{Id, Tag},
-    object::{Preservation, Toast, ToastPart},
+    coc7th::{
+        Entry,
+        investigator::{Possession, Profile, Section, join, sheet},
+    },
+    host::{
+        Attribute, Command,
+        dom::{Id, Tag},
+    },
+    object::{self, Authentication, Content, Submit, Toast, ToastPart},
 };
 
-pub const INVESTIGATOR_OPTIONS: u32 = 4;
+pub const INVESTIGATOR_OPTIONS: u16 = 4;
+
+impl Content for Entry {
+    fn display(&self, _: Language) -> &'static str {
+        ""
+    }
+
+    fn reveal(&self) -> Vec<Command> {
+        Vec::new()
+    }
+
+    fn conceal() -> Vec<Command> {
+        Vec::from([
+            Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
+            Command::SetAttribute {
+                id:        Page::Options.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            },
+            Command::SetAttribute {
+                id:        Page::Number.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            },
+            Command::SetAttribute {
+                id:        Page::NumberInput.to_dom(),
+                attribute: Attribute::Disabled,
+                value:     String::new(),
+            },
+        ])
+    }
+}
 
 crate::enumerate! {
-    pub HeaderButton(u8) {
+    pub Header(u8) {
         Other,
+        Unlock,
         Investigator,
         Dice,
-        Appearance,
-    }
-}
-
-crate::enumerate! {
-    pub HeaderInput(u8) {
-        Other,
         Preservation,
-    }
-}
-
-crate::enumerate! {
-    pub HeaderDiv(u8) {
-        Other,
-        Investigator,
         Appearance,
         Language,
+    }
+}
+
+impl Header {
+    pub const fn number(self) -> [u16; 2] {
+        match self {
+            Self::Other => [0, 0],
+            Self::Unlock => [1, 0],
+            Self::Investigator => [1, 1],
+            Self::Dice | Self::Preservation => [2, 0],
+            Self::Appearance => [3, 2],
+            Self::Language => [4, 3],
+        }
+    }
+}
+
+crate::enumerate! {
+    pub Dialog(u8) {
+        Other,
+        Authentication,
+        Heading,
+        Options,
+        Number,
+        Submit,
+    }
+}
+
+impl Dialog {
+    pub const fn number(self) -> [u16; 1] {
+        match self {
+            Self::Other | Self::Heading | Self::Options | Self::Submit => [0],
+            Self::Authentication => [1],
+            Self::Number => [4],
+        }
     }
 }
 
@@ -52,21 +108,9 @@ crate::enumerate! {
     }
 }
 
-crate::enumerate! {
-    pub DialogLabel(u8) {
-        Other,
-        Email,
-        Password,
-        Create,
-        Number,
-    }
-}
-
-crate::enumerate! {
-    pub PasswordInput(u8) {
-        Other,
-        Entry,
-        Reveal,
+impl MainSection {
+    pub const fn number(self) -> u8 {
+        self as u8
     }
 }
 
@@ -94,8 +138,6 @@ pub enum Label {
     Malfunction,
     ArmorPoints,
     Notes,
-    Login,
-    Create,
 }
 
 impl Label {
@@ -145,10 +187,6 @@ impl Label {
             (Self::ArmorPoints, Language::Ja) => "装甲値",
             (Self::Notes, Language::En(_)) => "Notes",
             (Self::Notes, Language::Ja) => "備考",
-            (Self::Login, Language::En(_)) => "Login",
-            (Self::Login, Language::Ja) => "ログイン",
-            (Self::Create, Language::En(_)) => "Create",
-            (Self::Create, Language::Ja) => "作成",
         }
     }
 
@@ -156,140 +194,122 @@ impl Label {
         match self {
             Self::InvestigatorSheet => {
                 vec![Id::new(&[
-                    (Tag::Main, None),
-                    (Tag::Section, Some(MainSection::Sheet as u32)),
-                    (Tag::H2, None),
+                    (Tag::Main, 0),
+                    (Tag::Section, MainSection::Sheet.number().into()),
+                    (Tag::H2, 0),
                 ])]
             }
-            Self::ManagementData => vec![join(sheet(1), &[(Tag::H3, None)])],
+            Self::ManagementData => vec![join(sheet(1), &[(Tag::H3, 0)])],
             Self::ChatLog => {
                 vec![Id::new(&[
-                    (Tag::Main, None),
-                    (Tag::Section, Some(MainSection::ChatLog as u32)),
-                    (Tag::H2, None),
+                    (Tag::Main, 0),
+                    (Tag::Section, MainSection::ChatLog.number().into()),
+                    (Tag::H2, 0),
                 ])]
             }
             Self::ChatBox => {
                 vec![Id::new(&[
-                    (Tag::Main, None),
-                    (Tag::Section, Some(MainSection::ChatBox as u32)),
-                    (Tag::H2, None),
+                    (Tag::Main, 0),
+                    (Tag::Section, MainSection::ChatBox.number().into()),
+                    (Tag::H2, 0),
                 ])]
             }
             Self::Pronunciation => vec![join(
                 sheet(Section::Profile.number()),
-                &[(Tag::Dl, None), (Tag::Dt, Some(Profile::Name.numbers()[1]))],
+                &[(Tag::Dl, 0), (Tag::Dt, Profile::Name.numbers()[1])],
             )],
             Self::Title => vec![join(
                 sheet(Section::Profile.number()),
-                &[(Tag::Dl, None), (Tag::Dt, Some(Profile::Occupation.numbers()[2]))],
+                &[(Tag::Dl, 0), (Tag::Dt, Profile::Occupation.numbers()[2])],
             )],
             Self::Initial => vec![join(
                 sheet(Section::Characteristic.number()),
-                &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(2))],
+                &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 2)],
             )],
             Self::Change => vec![
                 join(
                     sheet(Section::Characteristic.number()),
-                    &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(3))],
+                    &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 3)],
                 ),
                 join(
                     sheet(Section::Skill.number()),
-                    &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(6))],
+                    &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 6)],
                 ),
             ],
             Self::Modifier => vec![
                 join(
                     sheet(Section::Characteristic.number()),
-                    &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(4))],
+                    &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 4)],
                 ),
                 join(
                     sheet(Section::Skill.number()),
-                    &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(7))],
+                    &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 7)],
                 ),
             ],
             Self::Sum => vec![
                 join(
                     sheet(Section::Characteristic.number()),
-                    &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(5))],
+                    &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 5)],
                 ),
                 join(
                     sheet(Section::Skill.number()),
-                    &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(8))],
+                    &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 8)],
                 ),
             ],
             Self::Specialization => vec![join(
                 sheet(Section::Skill.number()),
-                &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(2))],
+                &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 2)],
             )],
             Self::BasePercent => vec![join(
                 sheet(Section::Skill.number()),
-                &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(3))],
+                &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 3)],
             )],
             Self::OccupationPoints => vec![join(
                 sheet(Section::Skill.number()),
-                &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(4))],
+                &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 4)],
             )],
             Self::InterestPoints => vec![join(
                 sheet(Section::Skill.number()),
-                &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(5))],
+                &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 5)],
             )],
             Self::Name => vec![
                 join(
                     sheet(Section::Possession.number()),
-                    &[
-                        (Tag::Table, Some(1)),
-                        (Tag::Thead, None),
-                        (Tag::Tr, None),
-                        (Tag::Th, Some(1)),
-                    ],
+                    &[(Tag::Table, 1), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 1)],
                 ),
                 join(
                     sheet(Section::Possession.number()),
-                    &[
-                        (Tag::Table, Some(2)),
-                        (Tag::Thead, None),
-                        (Tag::Tr, None),
-                        (Tag::Th, Some(1)),
-                    ],
+                    &[(Tag::Table, 2), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 1)],
                 ),
             ],
             Self::Damage => vec![join(
                 sheet(Section::Possession.number()),
-                &[(Tag::Table, Some(1)), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(4))],
+                &[(Tag::Table, 1), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 4)],
             )],
             Self::UsesPerRound => vec![join(
                 sheet(Section::Possession.number()),
-                &[(Tag::Table, Some(1)), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(5))],
+                &[(Tag::Table, 1), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 5)],
             )],
             Self::Range => vec![join(
                 sheet(Section::Possession.number()),
-                &[(Tag::Table, Some(1)), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(6))],
+                &[(Tag::Table, 1), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 6)],
             )],
             Self::Ammunition => vec![join(
                 sheet(Section::Possession.number()),
-                &[(Tag::Table, Some(1)), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(7))],
+                &[(Tag::Table, 1), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 7)],
             )],
             Self::Malfunction => vec![join(
                 sheet(Section::Possession.number()),
-                &[(Tag::Table, Some(1)), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(8))],
+                &[(Tag::Table, 1), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 8)],
             )],
             Self::ArmorPoints => vec![join(
                 sheet(Section::Possession.number()),
-                &[(Tag::Table, Some(2)), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(3))],
+                &[(Tag::Table, 2), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 3)],
             )],
             Self::Notes => vec![join(
                 sheet(Section::Possession.number()),
-                &[(Tag::Table, Some(2)), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(4))],
+                &[(Tag::Table, 2), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 4)],
             )],
-            Self::Login => {
-                vec![Id::new(&[(Tag::Header, None), (Tag::Label, None), (Tag::Span, None)])]
-            }
-            Self::Create => vec![Id::new(&[
-                (Tag::Dialog, None),
-                (Tag::Label, Some(DialogLabel::Create as u32)),
-                (Tag::Span, None),
-            ])],
         }
     }
 
@@ -317,8 +337,6 @@ impl Label {
             Self::Malfunction,
             Self::ArmorPoints,
             Self::Notes,
-            Self::Login,
-            Self::Create,
         ]
     }
 }
@@ -331,52 +349,38 @@ pub fn every_label(language: Language) -> Vec<(Id, &'static str)> {
             (
                 join(
                     sheet(Section::Skill.number()),
-                    &[(Tag::Table, None), (Tag::Thead, None), (Tag::Tr, None), (Tag::Th, Some(1))],
+                    &[(Tag::Table, 0), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 1)],
                 ),
                 Section::Skill.display(language),
             ),
             (
                 join(
                     sheet(Section::Possession.number()),
-                    &[
-                        (Tag::Table, Some(1)),
-                        (Tag::Thead, None),
-                        (Tag::Tr, None),
-                        (Tag::Th, Some(2)),
-                    ],
+                    &[(Tag::Table, 1), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 2)],
                 ),
                 Possession::Weapon.display(language),
             ),
             (
                 join(
                     sheet(Section::Possession.number()),
-                    &[
-                        (Tag::Table, Some(1)),
-                        (Tag::Thead, None),
-                        (Tag::Tr, None),
-                        (Tag::Th, Some(3)),
-                    ],
+                    &[(Tag::Table, 1), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 3)],
                 ),
                 Section::Skill.display(language),
             ),
             (
                 join(
                     sheet(Section::Possession.number()),
-                    &[
-                        (Tag::Table, Some(2)),
-                        (Tag::Thead, None),
-                        (Tag::Tr, None),
-                        (Tag::Th, Some(2)),
-                    ],
+                    &[(Tag::Table, 2), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 2)],
                 ),
                 Possession::Armor.display(language),
             ),
         ])
-        .chain(
-            Field::list()
-                .iter()
-                .map(|&field| (Page::CredentialName(field).to_dom(), field.display(language))),
-        )
+        .chain(Authentication::list().iter().map(|&authentication| {
+            (
+                authentication.to_name::<{ Dialog::Authentication.number()[0] }>(),
+                authentication.display(language),
+            )
+        }))
         .collect()
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -384,9 +388,8 @@ pub enum Page {
     Html,
     Body,
     Investigator,
-    InvestigatorOption(u32),
+    InvestigatorOption(u16),
     Dice,
-    Preservation,
     Import,
     Appearance,
     AppearanceOption(ColorScheme),
@@ -397,173 +400,138 @@ pub enum Page {
     ChatInput,
     ChatSend,
     Dialog,
-    Credential(Field),
-    CredentialName(Field),
-    CredentialInput(Field),
-    DialogHeading,
-    DialogOptions,
-    DialogNumber,
-    DialogNumberInput,
-    DialogSubmit,
-    Create,
-    CreateInput,
+    Heading,
+    Options,
+    Number,
+    NumberInput,
+    Submit,
     Form,
     Toast(ToastPart),
 }
 
 impl Page {
     pub fn to_dom(self) -> Id {
-        let header = |tail: &[(Tag, Option<u32>)]| {
-            let mut path = Vec::from([(Tag::Header, None)]);
+        let header = |tail: &[(Tag, u16)]| {
+            let mut path = Vec::from([(Tag::Header, 0)]);
             path.extend_from_slice(tail);
             Id::new(&path)
         };
-        let main = |tail: &[(Tag, Option<u32>)]| {
-            let mut path = Vec::from([(Tag::Main, None)]);
+        let main = |tail: &[(Tag, u16)]| {
+            let mut path = Vec::from([(Tag::Main, 0)]);
             path.extend_from_slice(tail);
             Id::new(&path)
         };
-        let dialog = |tail: &[(Tag, Option<u32>)]| {
-            let mut path = Vec::from([(Tag::Dialog, None)]);
+        let dialog = |tail: &[(Tag, u16)]| {
+            let mut path = Vec::from([(Tag::Dialog, 0)]);
             path.extend_from_slice(tail);
             Id::new(&path)
         };
         match self {
-            Self::Html => Id::new(&[(Tag::Html, None)]),
-            Self::Body => Id::new(&[(Tag::Body, None)]),
-            Self::Investigator => header(&[(Tag::Button, Some(HeaderButton::Investigator as u32))]),
+            Self::Html => Id::new(&[(Tag::Html, 0)]),
+            Self::Body => Id::new(&[(Tag::Body, 0)]),
+            Self::Investigator => header(&[(Tag::Button, Header::Investigator.number()[0])]),
             Self::InvestigatorOption(n) => {
-                header(&[(Tag::Div, Some(HeaderDiv::Investigator as u32)), (Tag::Button, Some(n))])
+                header(&[(Tag::Div, Header::Investigator.number()[1]), (Tag::Button, n)])
             }
-            Self::Dice => header(&[(Tag::Button, Some(HeaderButton::Dice as u32))]),
-            Self::Preservation => Preservation::<{ HeaderInput::Preservation as u32 }>::to_dom(),
+            Self::Dice => header(&[(Tag::Button, Header::Dice.number()[0])]),
             Self::Import => {
-                header(&[(Tag::Div, Some(HeaderDiv::Investigator as u32)), (Tag::Input, None)])
+                header(&[(Tag::Div, Header::Investigator.number()[1]), (Tag::Input, 0)])
             }
-            Self::Appearance => header(&[(Tag::Button, Some(HeaderButton::Appearance as u32))]),
-            Self::AppearanceOption(c) => header(&[
-                (Tag::Div, Some(HeaderDiv::Appearance as u32)),
-                (Tag::Label, Some(c.number())),
-                (Tag::Input, None),
-            ]),
-            Self::LanguageOption(l) => header(&[
-                (Tag::Div, Some(HeaderDiv::Language as u32)),
-                (Tag::Button, Some(l.number())),
-            ]),
-            Self::Unlock => header(&[(Tag::Label, None), (Tag::Input, None)]),
-            Self::Sheet => main(&[(Tag::Section, Some(MainSection::Sheet as u32))]),
-            Self::ChatLog => main(&[(Tag::Section, Some(MainSection::ChatLog as u32))]),
+            Self::Appearance => object::Appearance::<
+                { Header::Appearance.number()[0] },
+                { Header::Appearance.number()[1] },
+            >::to_button(),
+            Self::AppearanceOption(c) => object::Appearance::<
+                { Header::Appearance.number()[0] },
+                { Header::Appearance.number()[1] },
+            >::to_dom(c),
+            Self::LanguageOption(l) => object::Language::<
+                { Header::Language.number()[0] },
+                { Header::Language.number()[1] },
+            >::to_dom(l),
+            Self::Unlock => header(&[(Tag::Input, Header::Unlock.number()[0])]),
+            Self::Sheet => main(&[(Tag::Section, MainSection::Sheet.number().into())]),
+            Self::ChatLog => main(&[(Tag::Section, MainSection::ChatLog.number().into())]),
             Self::ChatInput => {
-                main(&[(Tag::Section, Some(MainSection::ChatBox as u32)), (Tag::Textarea, None)])
+                main(&[(Tag::Section, MainSection::ChatBox.number().into()), (Tag::Textarea, 0)])
             }
             Self::ChatSend => {
-                main(&[(Tag::Section, Some(MainSection::ChatBox as u32)), (Tag::Button, None)])
+                main(&[(Tag::Section, MainSection::ChatBox.number().into()), (Tag::Button, 0)])
             }
             Self::Dialog => dialog(&[]),
-            Self::Credential(field) => dialog(&[(Tag::Label, Some(to_label(field) as u32))]),
-            Self::CredentialName(field) => {
-                dialog(&[(Tag::Label, Some(to_label(field) as u32)), (Tag::Span, None)])
+            Self::Heading => dialog(&[(Tag::H3, Dialog::Heading.number()[0])]),
+            Self::Options => dialog(&[(Tag::Div, Dialog::Options.number()[0])]),
+            Self::Number => dialog(&[(Tag::Label, Dialog::Number.number()[0])]),
+            Self::NumberInput => {
+                dialog(&[(Tag::Label, Dialog::Number.number()[0]), (Tag::Input, 0)])
             }
-            Self::CredentialInput(field) => dialog(&[
-                (Tag::Label, Some(to_label(field) as u32)),
-                (Tag::Input, to_input_number(field)),
-            ]),
-            Self::DialogHeading => dialog(&[(Tag::H3, None)]),
-            Self::DialogOptions => dialog(&[(Tag::Div, None)]),
-            Self::DialogNumber => dialog(&[(Tag::Label, Some(DialogLabel::Number as u32))]),
-            Self::DialogNumberInput => {
-                dialog(&[(Tag::Label, Some(DialogLabel::Number as u32)), (Tag::Input, None)])
-            }
-            Self::DialogSubmit => dialog(&[(Tag::Button, None)]),
-            Self::Create => dialog(&[(Tag::Label, Some(DialogLabel::Create as u32))]),
-            Self::CreateInput => {
-                dialog(&[(Tag::Label, Some(DialogLabel::Create as u32)), (Tag::Input, None)])
-            }
-            Self::Form => Id::new(&[(Tag::Form, None)]),
+            Self::Submit => Submit::<{ Dialog::Submit.number()[0] }>::to_dom(),
+            Self::Form => Id::new(&[(Tag::Form, 0)]),
             Self::Toast(part) => Toast::to_dom(part),
         }
     }
 
     pub fn from_dom(id: &Id) -> Option<Self> {
-        let path: Vec<(&Tag, Option<u32>)> = id.0.iter().map(|s| (&s.tag, s.n)).collect();
+        if let Some(l) = object::Language::<
+            { Header::Language.number()[0] },
+            { Header::Language.number()[1] },
+        >::from_dom(id)
+        {
+            return Some(Self::LanguageOption(l));
+        }
+        if let Some(c) = object::Appearance::<
+            { Header::Appearance.number()[0] },
+            { Header::Appearance.number()[1] },
+        >::from_dom(id)
+        {
+            return Some(Self::AppearanceOption(c));
+        }
+        let path: Vec<(&Tag, u16)> = id.0.iter().map(|s| (&s.tag, s.n)).collect();
         Some(match path.as_slice() {
-            [(Tag::Html, None)] => Self::Html,
-            [(Tag::Body, None)] => Self::Body,
-            [(Tag::Header, None), (Tag::Button, Some(n))] => {
-                match HeaderButton::from(u8::try_from(*n).unwrap()) {
-                    HeaderButton::Investigator => Self::Investigator,
-                    HeaderButton::Dice => Self::Dice,
-                    HeaderButton::Appearance => Self::Appearance,
-                    HeaderButton::Other => return None,
-                }
+            [(Tag::Html, 0)] => Self::Html,
+            [(Tag::Body, 0)] => Self::Body,
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Investigator.number()[0] => {
+                Self::Investigator
             }
-            [(Tag::Header, None), (Tag::Input, Some(n))] => {
-                match HeaderInput::from(u8::try_from(*n).unwrap()) {
-                    HeaderInput::Preservation => Self::Preservation,
-                    HeaderInput::Other => return None,
-                }
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Dice.number()[0] => Self::Dice,
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Appearance.number()[0] => {
+                Self::Appearance
             }
-            [(Tag::Header, None), (Tag::Label, None), (Tag::Input, None)] => Self::Unlock,
-            [(Tag::Header, None), (Tag::Div, Some(list)), (Tag::Input, None)]
-                if HeaderDiv::from(u8::try_from(*list).unwrap()) == HeaderDiv::Investigator =>
+            [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Unlock.number()[0] => Self::Unlock,
+            [(Tag::Header, 0), (Tag::Div, list), (Tag::Input, 0)]
+                if *list == Header::Investigator.number()[1] =>
             {
                 Self::Import
             }
-            [(Tag::Header, None), (Tag::Div, Some(list)), (Tag::Button, Some(n))] => {
-                match HeaderDiv::from(u8::try_from(*list).unwrap()) {
-                    HeaderDiv::Investigator if (1..=INVESTIGATOR_OPTIONS).contains(n) => {
-                        Self::InvestigatorOption(*n)
-                    }
-                    HeaderDiv::Language => {
-                        Self::LanguageOption(*Language::list().iter().find(|l| l.number() == *n)?)
-                    }
-                    _ => return None,
-                }
+            [(Tag::Header, 0), (Tag::Div, list), (Tag::Button, n @ 1..)]
+                if *list == Header::Investigator.number()[1]
+                    && (1..=INVESTIGATOR_OPTIONS).contains(n) =>
+            {
+                Self::InvestigatorOption(*n)
             }
-            [
-                (Tag::Header, None),
-                (Tag::Div, Some(list)),
-                (Tag::Label, Some(n)),
-                (Tag::Input, None),
-            ] if HeaderDiv::from(u8::try_from(*list).unwrap()) == HeaderDiv::Appearance => {
-                Self::AppearanceOption(*ColorScheme::list().iter().find(|c| c.number() == *n)?)
-            }
-            [(Tag::Main, None), (Tag::Section, Some(n)), rest @ ..] => {
+            [(Tag::Main, 0), (Tag::Section, n @ 1..), rest @ ..] => {
                 match (MainSection::from(u8::try_from(*n).unwrap()), rest) {
                     (MainSection::Sheet, _) => Self::Sheet,
                     (MainSection::ChatLog, _) => Self::ChatLog,
-                    (MainSection::ChatBox, [(Tag::Textarea, None)]) => Self::ChatInput,
-                    (MainSection::ChatBox, [(Tag::Button, None)]) => Self::ChatSend,
+                    (MainSection::ChatBox, [(Tag::Textarea, 0)]) => Self::ChatInput,
+                    (MainSection::ChatBox, [(Tag::Button, 0)]) => Self::ChatSend,
                     _ => return None,
                 }
             }
-            [(Tag::Dialog, None), (Tag::H3, None)] => Self::DialogHeading,
-            [(Tag::Dialog, None), (Tag::Div, None)] => Self::DialogOptions,
-            [(Tag::Dialog, None), (Tag::Button, None)] => Self::DialogSubmit,
-            [(Tag::Dialog, None), (Tag::Label, Some(n)), rest @ ..] => {
-                match (DialogLabel::from(u8::try_from(*n).unwrap()), rest) {
-                    (DialogLabel::Create, []) => Self::Create,
-                    (DialogLabel::Create, [(Tag::Input, None)]) => Self::CreateInput,
-                    (DialogLabel::Number, []) => Self::DialogNumber,
-                    (DialogLabel::Number, [(Tag::Input, None)]) => Self::DialogNumberInput,
-                    (label, rest) => {
-                        let Some(field) = to_field(label) else {
-                            return Some(Self::Dialog);
-                        };
-                        match rest {
-                            [] => Self::Credential(field),
-                            [(Tag::Span, None)] => Self::CredentialName(field),
-                            [(Tag::Input, input)] if *input == to_input_number(field) => {
-                                Self::CredentialInput(field)
-                            }
-                            _ => Self::Dialog,
-                        }
-                    }
-                }
+            [(Tag::Dialog, 0), (Tag::H3, n)] if *n == Dialog::Heading.number()[0] => Self::Heading,
+            [(Tag::Dialog, 0), (Tag::Div, n)] if *n == Dialog::Options.number()[0] => Self::Options,
+            [(Tag::Dialog, 0), (Tag::Button, n)] if *n == Dialog::Submit.number()[0] => {
+                Self::Submit
             }
-            [(Tag::Dialog, None), ..] => Self::Dialog,
-            [(Tag::Form, None)] => Self::Form,
-            [(Tag::Toast, None), ..] => Self::Toast(Toast::from_dom(id)?),
+            [(Tag::Dialog, 0), (Tag::Label, n)] if *n == Dialog::Number.number()[0] => Self::Number,
+            [(Tag::Dialog, 0), (Tag::Label, n), (Tag::Input, 0)]
+                if *n == Dialog::Number.number()[0] =>
+            {
+                Self::NumberInput
+            }
+            [(Tag::Dialog, 0), ..] => Self::Dialog,
+            [(Tag::Form, 0)] => Self::Form,
+            [(Tag::Toast, 0), ..] => Self::Toast(Toast::from_dom(id)?),
             _ => return None,
         })
     }
@@ -577,7 +545,6 @@ impl Page {
             Self::Body,
             Self::Investigator,
             Self::Dice,
-            Self::Preservation,
             Self::Import,
             Self::Appearance,
             Self::Unlock,
@@ -586,43 +553,18 @@ impl Page {
             Self::ChatInput,
             Self::ChatSend,
             Self::Dialog,
-            Self::DialogHeading,
-            Self::DialogOptions,
-            Self::DialogNumber,
-            Self::DialogNumberInput,
-            Self::DialogSubmit,
-            Self::Create,
-            Self::CreateInput,
+            Self::Heading,
+            Self::Options,
+            Self::Number,
+            Self::NumberInput,
+            Self::Submit,
             Self::Form,
         ]);
-        pages.extend(Field::list().iter().flat_map(|&field| {
-            [Self::Credential(field), Self::CredentialName(field), Self::CredentialInput(field)]
-        }));
         pages.extend((1..=INVESTIGATOR_OPTIONS).map(Self::InvestigatorOption));
         pages.extend(Toast::parts().map(Self::Toast));
         pages.extend(Language::list().iter().map(|&l| Self::LanguageOption(l)));
         pages.extend(ColorScheme::list().iter().map(|&c| Self::AppearanceOption(c)));
         pages
-    }
-}
-
-fn to_input_number(field: Field) -> Option<u32> {
-    (field == Field::Password).then_some(PasswordInput::Entry as u32)
-}
-
-fn to_label(field: Field) -> DialogLabel {
-    match field {
-        Field::Email => DialogLabel::Email,
-        Field::Password => DialogLabel::Password,
-        Field::Other => DialogLabel::Other,
-    }
-}
-
-fn to_field(label: DialogLabel) -> Option<Field> {
-    match label {
-        DialogLabel::Email => Some(Field::Email),
-        DialogLabel::Password => Some(Field::Password),
-        _ => None,
     }
 }
 
@@ -638,8 +580,8 @@ mod tests {
         for segment in &id.0 {
             let name = format!("{:?}", segment.tag).to_lowercase();
             parts.push(match segment.n {
-                Some(n) => format!("{name}-{n}"),
-                None => name,
+                0 => name,
+                n => format!("{name}-{n}"),
             });
         }
         parts.join("_")
@@ -663,14 +605,10 @@ mod tests {
             (Page::Investigator, "aria-haspopup=\"listbox\""),
             (Page::Dice, "aria-label=\"Dice\""),
             (Page::Appearance, "aria-label=\"Appearance\""),
-            (Page::Preservation, "data-facet=\"sync\""),
             (Page::Import, "type=\"file\""),
             (Page::Sheet, "aria-label=\"Character Sheet\""),
             (Page::ChatLog, "aria-label=\"Chat Log\""),
-            (Page::CredentialInput(Field::Email), "name=\"email\""),
-            (Page::CredentialInput(Field::Password), "name=\"password\""),
-            (Page::CreateInput, "name=\"create\""),
-            (Page::DialogNumberInput, "inputmode=\"numeric\""),
+            (Page::NumberInput, "inputmode=\"numeric\""),
         ] {
             let tag = opening_tag(&html, &page.to_dom());
             assert!(tag.contains(attribute), "{page:?}: {tag}");
@@ -691,6 +629,71 @@ mod tests {
             for b in &pages[i + 1..] {
                 assert_ne!(a.to_dom(), b.to_dom(), "{a:?} / {b:?}");
             }
+        }
+    }
+
+    fn locate_header(header: Header) -> Vec<Id> {
+        let [first, second] = header.number();
+        let at = |tag: Tag, n: u16| Id::new(&[(Tag::Header, 0), (tag, n)]);
+        match header {
+            Header::Other => Vec::new(),
+            Header::Unlock | Header::Preservation => Vec::from([at(Tag::Input, first)]),
+            Header::Dice => Vec::from([at(Tag::Button, first)]),
+            Header::Investigator | Header::Appearance | Header::Language => {
+                Vec::from([at(Tag::Button, first), at(Tag::Div, second)])
+            }
+        }
+    }
+
+    fn locate_dialog(dialog: Dialog) -> Vec<Id> {
+        let [first] = dialog.number();
+        let at = |tag: Tag, n: u16| Id::new(&[(Tag::Dialog, 0), (tag, n)]);
+        match dialog {
+            Dialog::Other => Vec::new(),
+            Dialog::Authentication => (first..)
+                .take(object::Authentication::list().len())
+                .map(|n| at(Tag::Label, n))
+                .collect(),
+            Dialog::Heading => Vec::from([at(Tag::H3, first)]),
+            Dialog::Options => Vec::from([at(Tag::Div, first)]),
+            Dialog::Number => Vec::from([at(Tag::Label, first)]),
+            Dialog::Submit => Vec::from([at(Tag::Button, first)]),
+        }
+    }
+
+    #[test]
+    fn every_dialog_element_exists_in_the_html_under_a_distinct_id() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        let ids: Vec<String> = Dialog::LIST
+            .iter()
+            .flat_map(|&dialog| locate_dialog(dialog))
+            .map(|id| html_id(&id))
+            .collect();
+        for (index, id) in ids.iter().enumerate() {
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+            assert!(!ids[index + 1..].contains(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn every_header_element_exists_in_the_html_under_a_distinct_id() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        let ids: Vec<String> = Header::LIST
+            .iter()
+            .flat_map(|&header| locate_header(header))
+            .map(|id| html_id(&id))
+            .collect();
+        for (index, id) in ids.iter().enumerate() {
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+            assert!(!ids[index + 1..].contains(id), "{id}");
         }
     }
 
@@ -715,7 +718,7 @@ mod tests {
         ))
         .unwrap();
         let labels = every_label(Language::Ja);
-        assert_eq!(labels.len(), 34);
+        assert_eq!(labels.len(), 33);
         for (id, _) in labels {
             let id = html_id(&id);
             assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
@@ -725,12 +728,12 @@ mod tests {
     #[test]
     fn descendants_of_the_sheet_resolve_to_the_sheet() {
         let inside = Id::new(&[
-            (Tag::Main, None),
-            (Tag::Section, Some(1)),
-            (Tag::Section, Some(10)),
-            (Tag::Dl, None),
-            (Tag::Dd, Some(10)),
-            (Tag::Input, None),
+            (Tag::Main, 0),
+            (Tag::Section, 1),
+            (Tag::Section, 10),
+            (Tag::Dl, 0),
+            (Tag::Dd, 10),
+            (Tag::Input, 0),
         ]);
         assert_eq!(Page::from_dom(&inside), Some(Page::Sheet));
     }
@@ -738,12 +741,12 @@ mod tests {
     #[test]
     fn unknown_ids_resolve_to_nothing() {
         let unknown = [
-            Id::new(&[(Tag::Footer, None)]),
-            Id::new(&[(Tag::Header, None), (Tag::Button, Some(5))]),
-            Id::new(&[(Tag::Header, None), (Tag::Div, Some(1)), (Tag::Button, Some(5))]),
-            Id::new(&[(Tag::Header, None), (Tag::Div, Some(3)), (Tag::Button, Some(3))]),
-            Id::new(&[(Tag::Main, None), (Tag::Section, Some(4))]),
-            Id::new(&[(Tag::Main, None), (Tag::H2, None)]),
+            Id::new(&[(Tag::Footer, 0)]),
+            Id::new(&[(Tag::Header, 0), (Tag::Button, 5)]),
+            Id::new(&[(Tag::Header, 0), (Tag::Div, 1), (Tag::Button, 5)]),
+            Id::new(&[(Tag::Header, 0), (Tag::Div, 3), (Tag::Button, 3)]),
+            Id::new(&[(Tag::Main, 0), (Tag::Section, 4)]),
+            Id::new(&[(Tag::Main, 0), (Tag::H2, 0)]),
         ];
         for id in unknown {
             assert_eq!(Page::from_dom(&id), None);

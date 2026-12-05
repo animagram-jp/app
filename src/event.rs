@@ -22,8 +22,9 @@ use crate::{
 #[cfg(feature = "vault")]
 use crate::{
     Error, FrameError, Input, Output,
-    credential::{self, Form, Key, PROTOCOL},
+    credential::{self, Key, PROTOCOL},
     host::Method,
+    object::Form,
     vault,
 };
 
@@ -1318,8 +1319,6 @@ pub mod gesture {
             );
             assert_eq!(got, []);
         }
-
-        // --- tap ---
 
         #[test]
         fn quick_press_is_tap() {

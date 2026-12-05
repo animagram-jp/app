@@ -71,7 +71,7 @@ pub enum Command {
 ///         Command::SetTimeout { .. } => "SET_TIMEOUT",
 ///     }
 /// }
-/// let id = dom::Id::new(&[(dom::Tag::Body, None)]);
+/// let id = dom::Id::new(&[(dom::Tag::Body, 0)]);
 /// let commands = [
 ///     Command::SetText { id: id.clone(), value: String::new() },
 ///     Command::SetValue { id: id.clone(), value: String::new() },
@@ -1197,7 +1197,7 @@ pub mod dom {
         fmt::Debug,
         iter::Iterator,
         option::Option::{self, None, Some},
-        primitive::{u8, u32, usize},
+        primitive::{u8, usize},
     };
 
     use super::{Input, Output};
@@ -1274,7 +1274,7 @@ pub mod dom {
     #[derive(Debug, Clone, PartialEq)]
     pub struct Segment {
         pub tag: Tag,
-        pub n:   Option<u32>,
+        pub n:   u16,
     }
 
     /// element id
@@ -1282,7 +1282,7 @@ pub mod dom {
     pub struct Id(pub Vec<Segment>);
 
     impl Id {
-        pub fn new(segs: &[(Tag, Option<u32>)]) -> Self {
+        pub fn new(segs: &[(Tag, u16)]) -> Self {
             Self(segs.iter().map(|(tag, n)| Segment { tag: *tag, n: *n }).collect())
         }
     }
@@ -1292,7 +1292,7 @@ pub mod dom {
             output.push(self.0.len() as u8);
             for segment in &self.0 {
                 output.push(u8::from(segment.tag));
-                segment.n.unwrap_or(u32::MAX).encode(output);
+                segment.n.encode(output);
             }
         }
     }
@@ -1303,9 +1303,7 @@ pub mod dom {
             let mut segments = Vec::with_capacity(count);
             for _ in 0..count {
                 let tag = Tag::from(u8::decode(input)?);
-                let number = u32::decode(input)?;
-                segments
-                    .push(Segment { tag, n: if number == u32::MAX { None } else { Some(number) } });
+                segments.push(Segment { tag, n: u16::decode(input)? });
             }
             Some(Self(segments))
         }
@@ -1324,12 +1322,12 @@ mod wire_tests {
         event::EventError,
     };
 
-    fn id_bytes() -> [u8; 11] {
-        [2, 20, 255, 255, 255, 255, 4, 3, 0, 0, 0]
+    fn id_bytes() -> [u8; 7] {
+        [2, 20, 0, 0, 4, 3, 0]
     }
 
     fn header_button_3() -> dom::Id {
-        dom::Id::new(&[(dom::Tag::Header, None), (dom::Tag::Button, Some(3))])
+        dom::Id::new(&[(dom::Tag::Header, 0), (dom::Tag::Button, 3)])
     }
 
     #[test]

@@ -1,6 +1,5 @@
 use alloc::{format, string::String, vec, vec::Vec};
 use core::{
-    mem,
     option::Option::{None, Some},
     primitive::{f64, i32, u8, u32, u64},
 };
@@ -9,15 +8,15 @@ use crate::{
     ColorScheme, Error, Language,
     bit::Zero,
     coc7th::{
+        Entry,
         import::{self, ImportError},
         investigator::{
             Backstory, Characteristic, DamageBonus, InterestSkillPoints, Investigator, MEMO_SLOTS,
             Management, Memo, Occupation, OccupationSkillPoints, Possession, Profile,
             SecondaryAttribute, Section, Skill, WealthField,
         },
-        page::{self, HeaderInput, INVESTIGATOR_OPTIONS, Page},
+        page::{self, Dialog, Header, INVESTIGATOR_OPTIONS, Page},
     },
-    credential::{self, Field},
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
         gesture::Pointer,
@@ -25,16 +24,9 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
-    object::{self, List, Preservation, Record, Toast, ToastPart},
+    object::{self, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart},
+    time::{Format, Stamp, Unit, display},
 };
-
-pub enum Dialog {
-    None,
-    Drawer,
-    Select { step: u8, index: u32 },
-    Input { step: u8, value: u32 },
-    Unlock,
-}
 
 pub struct Log;
 const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2" };
@@ -45,14 +37,20 @@ const STATUS_OK: u16 = 200;
 
 pub struct Handler<S: FileStore> {
     color_scheme:  ColorScheme,
-    dialog:        Dialog,
+    dialog: Option<
+        object::Dialog<
+            Entry,
+            { Dialog::Authentication.number()[0] },
+            { Dialog::Submit.number()[0] },
+        >,
+    >,
     keyring:       Keyring,
     language:      Language,
     toast:         Toast,
     investigator:  Record<Investigator>,
     pub now_in_ms: u64,
     investigators: Option<S>,
-    preservation:  Preservation<{ HeaderInput::Preservation as u32 }>,
+    preservation:  Preservation<{ Header::Preservation.number()[0] }>,
     lost:          Vec<(u32, Option<Vec<u8>>)>,
     startup:       Vec<Error>,
     logs:          Vec<Log>,
@@ -93,11 +91,11 @@ impl<S: FileStore> Handler<S> {
                 )
             })
             .collect();
-        commands.extend(INVESTIGATOR_LIST.show(saved.len() as u32));
+        commands.extend(INVESTIGATOR_LIST.show(saved.len() as u16));
         commands
     }
 
-    fn choose(&mut self, n: u32) -> Vec<Command> {
+    fn choose(&mut self, n: u16) -> Vec<Command> {
         let Some(record) = self.saved_investigators().into_iter().nth(n as usize - 1) else {
             return vec![];
         };
@@ -117,8 +115,8 @@ impl<S: FileStore> Handler<S> {
         };
         self.investigator = imported.investigator;
         if let Some(store) = self.investigators.as_mut() {
-            self.investigator.id = store.issue_id();
-            object::set(store, &self.investigator);
+            let id = store.issue_id();
+            store.encode(id, &self.investigator);
         }
         let mut commands = sheet_commands(&self.investigator, self.language);
         commands.push(self.preservation.mark(Persistence::Unsaved));
@@ -134,63 +132,53 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn unlock_commands(&mut self) -> Vec<Command> {
-        let mut commands = vec![
-            text(Page::DialogHeading.to_dom(), ""),
-            text(Page::DialogSubmit.to_dom(), page::Label::Login.display(self.language)),
-            toggle(Page::DialogOptions.to_dom(), Attribute::Hidden, true),
-            toggle(Page::DialogNumber.to_dom(), Attribute::Hidden, true),
-            toggle(Page::DialogNumberInput.to_dom(), Attribute::Disabled, true),
-        ];
-        for &field in Field::list() {
-            commands.push(toggle(Page::Credential(field).to_dom(), Attribute::Hidden, false));
-            commands.push(toggle(
-                Page::CredentialInput(field).to_dom(),
-                Attribute::Disabled,
-                false,
-            ));
-        }
-        commands.push(toggle(Page::Create.to_dom(), Attribute::Hidden, false));
-        commands.push(toggle(Page::CreateInput.to_dom(), Attribute::Disabled, false));
-        commands.push(Command::ShowModal { id: Page::Dialog.to_dom() });
-        self.dialog = Dialog::Unlock;
+        let dialog = object::Dialog::Authentication;
+        let commands = dialog.show(self.language);
+        self.dialog = Some(dialog);
         commands
     }
 
     fn close_dialog(&mut self) -> Vec<Command> {
-        match mem::replace(&mut self.dialog, Dialog::None) {
-            Dialog::Unlock => {
-                let mut commands = vec![
-                    value(Page::CredentialInput(Field::Password).to_dom(), ""),
-                    toggle(Page::CreateInput.to_dom(), Attribute::Checked, false),
-                ];
-                if !self.keyring.is_unlocked() {
-                    commands.push(toggle(Page::Unlock.to_dom(), Attribute::Checked, false));
-                }
-                commands
-            }
-            _ => vec![],
-        }
+        self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default()
+    }
+
+    fn reset_dialog(&mut self) -> Vec<Command> {
+        self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default()
     }
 }
 
 impl<S: Mount> Handler<S> {
     fn toggle_lock(&mut self) -> Vec<Command> {
-        if self.keyring.is_unlocked() { self.lock() } else { self.unlock_commands() }
+        if self.keyring.is_unlocked() {
+            let mut commands = self.lock();
+            commands.push(self.draw_lock());
+            commands
+        } else {
+            let mut commands = vec![self.draw_lock()];
+            commands.extend(self.unlock_commands());
+            commands
+        }
+    }
+
+    fn draw_lock(&self) -> Command {
+        let id = Page::Unlock.to_dom();
+        if self.keyring.is_unlocked() {
+            Command::SetAttribute { id, attribute: Attribute::Checked, value: String::new() }
+        } else {
+            Command::RemoveAttribute { id, attribute: Attribute::Checked }
+        }
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
-        if !matches!(self.dialog, Dialog::Unlock) {
+        if !matches!(self.dialog, Some(object::Dialog::Authentication)) {
             return vec![];
         }
-        let form = match credential::read_form(value) {
-            Ok(form) => form,
-            Err(error) => return vec![Command::Error { error: Error::Credential(error) }],
-        };
+        let form = Form::from(value);
         if let Err(error) = self.unlock(&form) {
             return vec![Command::Error { error }];
         }
-        let mut commands = vec![Command::Close { id: Page::Dialog.to_dom() }];
-        commands.extend(self.close_dialog());
+        let mut commands = self.close_dialog();
+        commands.push(self.draw_lock());
         commands.extend(if form.create { self.register() } else { self.login() });
         commands
     }
@@ -210,11 +198,11 @@ impl<S: Mount> event::Handler for Handler<S> {
     ) -> Self {
         let mut handler = Self {
             color_scheme,
-            dialog: Dialog::None,
+            dialog: None,
             keyring: Keyring::LOCKED,
             language: Language::Ja,
             toast: Toast::ZERO,
-            investigator: Record::new(0, Investigator::ZERO),
+            investigator: Record::new(Investigator::ZERO),
             now_in_ms,
             investigators: None,
             preservation: Preservation::new(Persistence::Stored),
@@ -251,12 +239,24 @@ impl<S: Mount> event::Handler for Handler<S> {
         let events = store::startup(CHARACTER_STORE, &self.startup);
         let mut commands = Vec::new();
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
-        commands.extend(language_commands(self.language));
-        commands.extend(Language::list().iter().flat_map(|&l| option_commands(l)));
+        commands.push(
+            object::Language::<
+                { Header::Language.number()[0] },
+                { Header::Language.number()[1] },
+            >::draw(self.language),
+        );
+        commands.extend(object::Language::<
+            { Header::Language.number()[0] },
+            { Header::Language.number()[1] },
+        >::draw_options());
         commands.extend(label_commands(self.language));
-        commands.extend(appearance_commands(self.color_scheme));
+        commands.extend(object::Appearance::<
+            { Header::Appearance.number()[0] },
+            { Header::Appearance.number()[1] },
+        >::draw(self.color_scheme));
         commands.extend(self.option_commands());
         commands.push(self.preservation.draw());
+        commands.push(self.draw_lock());
         commands.push(Command::RemoveAttribute {
             id:        Page::Body.to_dom(),
             attribute: Attribute::Hidden,
@@ -284,15 +284,22 @@ impl<S: Mount> event::Handler for Handler<S> {
     ) -> (Vec<Event>, Vec<Command>) {
         let page = Page::from_dom(&event.id);
         match (event.event_type, page) {
+            (EventType::Change, _)
+                if event.id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
+            {
+                self.save()
+            }
             (EventType::Click, Some(Page::LanguageOption(l))) => {
                 self.language = l;
-                let mut commands = Vec::from(language_commands(l));
+                let mut commands = vec![object::Language::<
+                    { Header::Language.number()[0] },
+                    { Header::Language.number()[1] },
+                >::draw(l)];
                 commands.extend(label_commands(l));
                 commands.extend(sheet_commands(&self.investigator, l));
                 (vec![], commands)
             }
             (EventType::Click, Some(Page::InvestigatorOption(n))) => (vec![], self.choose(n)),
-            (EventType::Change, Some(Page::Preservation)) => self.save(),
             (EventType::Change, Some(Page::Import)) => (
                 vec![],
                 vec![Command::ReadFile { id: Page::Import.to_dom(), request: IMPORT_REQUEST }],
@@ -303,9 +310,15 @@ impl<S: Mount> event::Handler for Handler<S> {
             (EventType::Change, Some(Page::Unlock)) => (vec![], self.toggle_lock()),
             (EventType::Change, Some(Page::AppearanceOption(c))) => {
                 self.color_scheme = c;
-                (vec![], appearance_commands(c))
+                (
+                    vec![],
+                    object::Appearance::<
+                        { Header::Appearance.number()[0] },
+                        { Header::Appearance.number()[1] },
+                    >::draw(c),
+                )
             }
-            (EventType::Close, Some(Page::Dialog)) => (vec![], self.close_dialog()),
+            (EventType::Close, Some(Page::Dialog)) => (vec![], self.reset_dialog()),
             (EventType::Submit, Some(Page::Form)) => (vec![], self.submit(&event.value)),
             _ => (vec![], vec![]),
         }
@@ -335,25 +348,6 @@ fn text(id: Id, value: impl Into<String>) -> Command {
 
 fn value(id: Id, value: impl Into<String>) -> Command {
     Command::SetValue { id, value: value.into() }
-}
-
-fn appearance_commands(color_scheme: ColorScheme) -> Vec<Command> {
-    vec![
-        toggle(Page::AppearanceOption(color_scheme).to_dom(), Attribute::Checked, true),
-        Command::SetAttribute {
-            id:        Page::Html.to_dom(),
-            attribute: Attribute::DataColorScheme,
-            value:     String::from(color_scheme.name()),
-        },
-    ]
-}
-
-fn toggle(id: Id, attribute: Attribute, on: bool) -> Command {
-    if on {
-        Command::SetAttribute { id, attribute, value: String::new() }
-    } else {
-        Command::RemoveAttribute { id, attribute }
-    }
 }
 
 fn skill_sum(base: u16, (occupation, interest, change, modifier): (u16, u16, i16, i16)) -> i32 {
@@ -458,8 +452,21 @@ fn label_commands(language: Language) -> Vec<Command> {
 fn sheet_commands(investigator: &Record<Investigator>, language: Language) -> Vec<Command> {
     let mut commands = Vec::new();
     commands.push(text(Page::Investigator.to_dom(), investigator.name.clone()));
-    let [_, identity_dom] = Management::Identity.dom();
-    commands.push(text(identity_dom, format!("{}", investigator.id)));
+    let date = |stamp: Stamp| {
+        if stamp == Stamp::ZERO {
+            String::new()
+        } else {
+            display(stamp, language, (Unit::Year, Unit::Day), Format::Iso)
+        }
+    };
+    commands.push(text(
+        Management::Created.dom()[1].clone(),
+        date(investigator.head.get::<Created>().0),
+    ));
+    commands.push(text(
+        Management::Modified.dom()[1].clone(),
+        date(investigator.head.get::<Modified>().0),
+    ));
 
     let name_dom = Profile::Name.dom();
     commands.push(value(name_dom[1].clone(), investigator.name.clone()));
@@ -533,28 +540,6 @@ fn sheet_commands(investigator: &Record<Investigator>, language: Language) -> Ve
     commands
 }
 
-fn language_commands(language: Language) -> [Command; 1] {
-    let (tag, _) = language.display();
-    [Command::SetAttribute {
-        id:        Page::Html.to_dom(),
-        attribute: Attribute::Lang,
-        value:     tag.into(),
-    }]
-}
-
-fn option_commands(language: Language) -> [Command; 2] {
-    let (tag, label) = language.display();
-    let id = Page::LanguageOption(language).to_dom();
-    [
-        Command::SetAttribute {
-            id:        id.clone(),
-            attribute: Attribute::Lang,
-            value:     tag.into(),
-        },
-        Command::SetText { id, value: label.into() },
-    ]
-}
-
 #[cfg(all(test, target_arch = "wasm32"))]
 mod tests {
     use alloc::{string::String, vec::Vec};
@@ -577,9 +562,7 @@ mod tests {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
         App::init(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new()).await;
-        while ARENA.read_ring(COMMAND_RING).is_some() {
-            ARENA.advance_ring(COMMAND_RING);
-        }
+        while ARENA.read_ring(COMMAND_RING, |_| ()).is_some() {}
 
         let mut frame = Vec::new();
         frame.push(init_js::event("CANVAS"));
@@ -599,9 +582,8 @@ mod tests {
         process_event();
 
         let mut command_identifiers = Vec::new();
-        while let Some(command) = ARENA.read_ring(COMMAND_RING) {
-            command_identifiers.push(command[0]);
-            ARENA.advance_ring(COMMAND_RING);
+        while let Some(command_identifier) = ARENA.read_ring(COMMAND_RING, |command| command[0]) {
+            command_identifiers.push(command_identifier);
         }
         assert_eq!(command_identifiers, [init_js::command("JS_FN")]);
     }
@@ -609,7 +591,8 @@ mod tests {
 
 #[cfg(test)]
 mod handler_tests {
-    use alloc::{string::String, vec::Vec};
+    use alloc::{format, string::String, vec::Vec};
+    use std::fs;
 
     use super::*;
     use crate::{
@@ -619,8 +602,27 @@ mod handler_tests {
         event::{LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST},
         file_store::{FileStoreError, MemoryStore, Mount},
         host::{Flags, FnName, KeyName, Method, dom},
+        object::Authentication,
         vault,
     };
+
+    #[test]
+    fn the_management_data_shows_the_head_dates_and_nothing_before_a_stamp() {
+        let shown = |investigator: &Record<Investigator>, management: Management| {
+            sheet_commands(investigator, Language::Ja).into_iter().find_map(|command| match command
+            {
+                Command::SetText { id, value } if id == management.dom()[1] => Some(value),
+                _ => None,
+            })
+        };
+        let mut investigator = Record::new(Investigator::ZERO);
+        assert_eq!(shown(&investigator, Management::Created), Some(String::new()));
+        assert_eq!(shown(&investigator, Management::Modified), Some(String::new()));
+        investigator.head.stamp(946684800000);
+        investigator.head.touch(946771200000);
+        assert_eq!(shown(&investigator, Management::Created), Some(String::from("2000-01-01")));
+        assert_eq!(shown(&investigator, Management::Modified), Some(String::from("2000-01-02")));
+    }
 
     fn click(handler: &mut Handler<MemoryStore>, id: dom::Id) -> Vec<Command> {
         handler.process_canvas(&canvas(id), &Pointer::NONE).1
@@ -669,7 +671,8 @@ mod handler_tests {
         ));
         let (events, commands) = handler.initial_draw();
         assert!(events.is_empty());
-        let (texts, reveal) = commands.split_at(commands.len() - 1);
+        let (texts, tail) = commands.split_at(commands.len() - 2);
+        let (lock, reveal) = tail.split_at(1);
         let expected: Vec<_> = tagged(Page::Html, Language::Ja)
             .into_iter()
             .chain(Language::list().iter().flat_map(|&l| labelled(Page::LanguageOption(l), l)))
@@ -699,9 +702,20 @@ mod handler_tests {
             .chain((1..=INVESTIGATOR_OPTIONS).map(|n| {
                 (Page::InvestigatorOption(n).to_dom(), Some(Attribute::Hidden), String::new())
             }))
-            .chain([(Page::Preservation.to_dom(), Some(Attribute::Checked), String::new())])
+            .chain([(
+                Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+                Some(Attribute::Checked),
+                String::new(),
+            )])
             .collect();
         assert_eq!(store.iter().map(written).collect::<Vec<_>>(), empty);
+        assert_eq!(
+            lock,
+            [Command::RemoveAttribute {
+                id:        Page::Unlock.to_dom(),
+                attribute: Attribute::Checked,
+            }]
+        );
         assert_eq!(
             reveal.iter().map(hidden_change).collect::<Vec<_>>(),
             [(false, Page::Body.to_dom())]
@@ -751,7 +765,7 @@ mod handler_tests {
         assert!(click(&mut handler, Page::Sheet.to_dom()).is_empty());
         assert!(click(&mut handler, Page::Dice.to_dom()).is_empty());
     }
-    const SAMPLE: &str = r#"{ "ID": 5, "Profile": { "Name": "鏖" }, "Wealth": {} }"#;
+    const SAMPLE: &str = r#"{ "Profile": { "Name": "鏖" }, "Wealth": {} }"#;
 
     fn response(status: u16) -> Response {
         Response { request: IMPORT_REQUEST, status, body: SAMPLE.as_bytes().to_vec() }
@@ -769,20 +783,42 @@ mod handler_tests {
         ))
     }
 
-    fn change(handler: &mut Handler<MemoryStore>, page: Page) -> (Vec<Event>, Vec<Command>) {
-        let event = CanvasEvent { event_type: EventType::Change, ..canvas(page.to_dom()) };
+    fn change(handler: &mut Handler<MemoryStore>, id: dom::Id) -> (Vec<Event>, Vec<Command>) {
+        let event = CanvasEvent { event_type: EventType::Change, ..canvas(id) };
         handler.process_canvas(&event, &Pointer::NONE)
+    }
+
+    #[test]
+    fn the_preservation_checkbox_is_the_sync_facet_in_the_html() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        let name = Preservation::<{ Header::Preservation.number()[0] }>::to_dom()
+            .0
+            .iter()
+            .map(|segment| {
+                let tag = format!("{:?}", segment.tag).to_lowercase();
+                if segment.n == 0 { tag } else { format!("{tag}-{}", segment.n) }
+            })
+            .collect::<Vec<String>>()
+            .join("_");
+        let at = html.find(&format!("id=\"{name}\"")).expect(&name);
+        let start = html[..at].rfind('<').unwrap();
+        let tag = &html[start..at + html[at..].find('>').unwrap()];
+        assert!(tag.contains("data-facet=\"sync\""), "{tag}");
     }
 
     fn checked(commands: &[Command]) -> Option<bool> {
         commands.iter().rev().find_map(|command| match command {
             Command::SetAttribute { id, attribute: Attribute::Checked, .. }
-                if *id == Page::Preservation.to_dom() =>
+                if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
             {
                 Some(true)
             }
             Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                if *id == Page::Preservation.to_dom() =>
+                if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
             {
                 Some(false)
             }
@@ -790,7 +826,7 @@ mod handler_tests {
         })
     }
 
-    fn options(commands: &[Command]) -> Vec<(u32, String)> {
+    fn options(commands: &[Command]) -> Vec<(u16, String)> {
         commands
             .iter()
             .filter_map(|command| match command {
@@ -809,7 +845,7 @@ mod handler_tests {
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         assert_eq!(checked(&commands), Some(true));
         assert!(matches!(
-            change(&mut handler, Page::Import).1.as_slice(),
+            change(&mut handler, Page::Import.to_dom()).1.as_slice(),
             [Command::ReadFile { id, request: IMPORT_REQUEST }] if *id == Page::Import.to_dom()
         ));
     }
@@ -847,7 +883,8 @@ mod handler_tests {
         let name_input = Profile::Name.dom()[1].clone();
         assert!(written.contains(&(name_input, String::from("鏖"))));
 
-        let (events, commands) = change(&mut handler, Page::Preservation);
+        let (events, commands) =
+            change(&mut handler, Preservation::<{ Header::Preservation.number()[0] }>::to_dom());
         assert!(events.is_empty());
         assert_eq!(checked(&commands), Some(true));
         assert_eq!(
@@ -857,7 +894,7 @@ mod handler_tests {
         let store = handler.investigators.as_ref().unwrap();
         assert_eq!(store.pending().len(), 0);
         assert_eq!(
-            Record::<Investigator>::decode(1, store.get(1).unwrap()).map(|s| s.name.clone()),
+            store.decode::<Record<Investigator>>(1).map(|s| s.name.clone()),
             Some(String::from("鏖"))
         );
     }
@@ -866,8 +903,8 @@ mod handler_tests {
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
         let mut handler = ready();
         handler.process_response(&response(STATUS_OK));
-        change(&mut handler, Page::Preservation);
-        handler.investigator = Record::new(0, Investigator::ZERO);
+        change(&mut handler, Preservation::<{ Header::Preservation.number()[0] }>::to_dom());
+        handler.investigator = Record::new(Investigator::ZERO);
         let (_, commands) = handler.initial_draw();
         assert_eq!(options(&commands)[0], (1, String::from("鏖")));
         let commands = click(&mut handler, Page::InvestigatorOption(1).to_dom());
@@ -1001,17 +1038,22 @@ mod handler_tests {
                 String::new(),
             ));
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
-            for &field in Field::list() {
-                dom.push((Page::Credential(field).to_dom(), Attribute::Hidden, true));
-                dom.push((Page::CredentialInput(field).to_dom(), Attribute::Disabled, true));
+            for &authentication in Authentication::list() {
+                dom.push((
+                    authentication.to_dom::<{ Dialog::Authentication.number()[0] }>(),
+                    Attribute::Hidden,
+                    true,
+                ));
+                dom.push((
+                    authentication.to_input::<{ Dialog::Authentication.number()[0] }>(),
+                    Attribute::Disabled,
+                    true,
+                ));
             }
-            dom.push((Page::Create.to_dom(), Attribute::Hidden, true));
-            dom.push((Page::CreateInput.to_dom(), Attribute::Disabled, true));
-            dom.push((Page::DialogOptions.to_dom(), Attribute::Hidden, true));
-            dom.push((Page::DialogNumber.to_dom(), Attribute::Hidden, true));
-            dom.push((Page::DialogNumberInput.to_dom(), Attribute::Disabled, true));
-            let lookup = |dom: &[(dom::Id, Attribute, bool)], page: Page, attribute: Attribute| {
-                let id = page.to_dom();
+            dom.push((Page::Options.to_dom(), Attribute::Hidden, true));
+            dom.push((Page::Number.to_dom(), Attribute::Hidden, true));
+            dom.push((Page::NumberInput.to_dom(), Attribute::Disabled, true));
+            let lookup = |dom: &[(dom::Id, Attribute, bool)], id: dom::Id, attribute: Attribute| {
                 dom.iter().rev().find(|(i, a, _)| *i == id && *a == attribute).is_some_and(|e| e.2)
             };
             let (mut checked, mut open, mut unlocked, mut session) = (false, false, false, false);
@@ -1034,7 +1076,6 @@ mod handler_tests {
                 };
                 let commands = match rng.below(7) {
                     0 if !open => {
-                        checked = !checked;
                         let commands = send(&mut handler, EventType::Change, Page::Unlock, "on");
                         if unlocked {
                             let expected = if session {
@@ -1135,6 +1176,11 @@ mod handler_tests {
                 };
                 for command in &commands {
                     match command {
+                        Command::SetAttribute { id, attribute: Attribute::Checked, .. }
+                            if *id == Page::Unlock.to_dom() =>
+                        {
+                            checked = true;
+                        }
                         Command::RemoveAttribute { id, attribute: Attribute::Checked }
                             if *id == Page::Unlock.to_dom() =>
                         {
@@ -1149,29 +1195,31 @@ mod handler_tests {
                         _ => {}
                     }
                 }
-                assert_eq!(matches!(handler.dialog, Dialog::Unlock), open, "{seed} {step}");
+                assert_eq!(
+                    matches!(handler.dialog, Some(object::Dialog::Authentication)),
+                    open,
+                    "{seed} {step}"
+                );
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
+                assert_eq!(checked, unlocked, "{seed} {step}");
                 assert_eq!(
                     handler.keyring.session().map(|s| (s.user, s.device, s.peer, *s.root())),
                     session.then_some((3, 1, 9, root)),
                     "{seed} {step}"
                 );
-                assert_eq!(checked, unlocked || open, "{seed} {step}");
                 if !open {
                     continue;
                 }
-                for &field in Field::list() {
-                    let label = Page::Credential(field);
-                    let input = Page::CredentialInput(field);
+                for &authentication in Authentication::list() {
+                    let label = authentication.to_dom::<{ Dialog::Authentication.number()[0] }>();
+                    let input = authentication.to_input::<{ Dialog::Authentication.number()[0] }>();
                     assert!(!lookup(&dom, label, Attribute::Hidden), "{seed} {step}");
                     assert!(!lookup(&dom, input, Attribute::Disabled), "{seed} {step}");
                 }
-                assert!(!lookup(&dom, Page::Create, Attribute::Hidden), "{seed} {step}");
-                assert!(!lookup(&dom, Page::CreateInput, Attribute::Disabled), "{seed} {step}");
-                assert!(lookup(&dom, Page::DialogOptions, Attribute::Hidden), "{seed} {step}");
-                assert!(lookup(&dom, Page::DialogNumber, Attribute::Hidden), "{seed} {step}");
+                assert!(lookup(&dom, Page::Options.to_dom(), Attribute::Hidden), "{seed} {step}");
+                assert!(lookup(&dom, Page::Number.to_dom(), Attribute::Hidden), "{seed} {step}");
                 assert!(
-                    lookup(&dom, Page::DialogNumberInput, Attribute::Disabled),
+                    lookup(&dom, Page::NumberInput.to_dom(), Attribute::Disabled),
                     "{seed} {step}"
                 );
             }

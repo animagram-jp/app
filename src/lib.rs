@@ -62,10 +62,8 @@ pub mod time;
 #[cfg(feature = "vault")]
 pub mod vault;
 
-// --- Global allocator ---
-
 #[cfg(target_arch = "wasm32")]
-use talc::{sync::TalcLock, wasm::*};
+use talc::{sync::lock_api_05::TalcLock, wasm::*};
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
@@ -443,7 +441,7 @@ impl Language {
         &[Self::En(En::Gb), Self::Ja]
     }
 
-    pub fn number(self) -> u32 {
+    pub fn number(self) -> u16 {
         match self {
             Self::En(_) => 1,
             Self::Ja => 2,
@@ -458,8 +456,6 @@ impl Language {
         }
     }
 }
-
-// --- ColorScheme ---
 
 enumerate! {
     pub ColorScheme(u8) {
@@ -478,8 +474,8 @@ impl ColorScheme {
         &Self::LIST[1..]
     }
 
-    pub fn number(self) -> u32 {
-        u32::from(u8::from(self))
+    pub fn number(self) -> u16 {
+        u16::from(u8::from(self))
     }
 
     pub fn name(self) -> &'static str {
@@ -764,11 +760,10 @@ impl Rng {
         use host::dom;
 
         let depth = self.below(5);
-        let segments: Vec<(dom::Tag, Option<u32>)> = (0..depth)
+        let segments: Vec<(dom::Tag, u16)> = (0..depth)
             .map(|_| {
                 let tag = dom::Tag::from(self.below(24) as u8);
-                let number =
-                    self.chance(50).then(|| (self.next_u64() % u64::from(u32::MAX)) as u32);
+                let number = if self.chance(50) { self.next_u64() as u16 } else { 0 };
                 (tag, number)
             })
             .collect();

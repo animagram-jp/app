@@ -2,7 +2,12 @@ pub mod grid;
 pub mod handler;
 pub mod target;
 
-use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
+use alloc::{
+    collections::BTreeSet,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
@@ -10,7 +15,7 @@ use core::{
     iter::Iterator,
     marker::Copy,
     option::Option::{self, None, Some},
-    primitive::{i64, str, u8, u16, u32, u64, u128},
+    primitive::{i64, str, u8, u16, u32, u64},
     result::Result::{self, Err, Ok},
 };
 
@@ -21,7 +26,8 @@ use crate::{
     Input, Language, Output,
     bit::Zero,
     file_store::FileStore,
-    object::{self, Body, ObjectError, Record},
+    object::{self, Body, Identifier, ObjectError, Record},
+    parse,
     time::{Day, Format, Length, Month, Stamp, Unit, YEARS, Year, add, days_in_month, display},
 };
 
@@ -58,7 +64,7 @@ crate::enumerate! {
 crate::enumerate! {
     pub Parent(u8) {
         Other,
-        Resource,
+        Location,
         Status,
         Category,
     }
@@ -67,14 +73,13 @@ crate::enumerate! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     pub parent: Parent,
-    pub uid:    u128,
     pub code:   String,
     pub label:  String,
 }
 
 impl Tag {
-    pub fn new(parent: Parent, uid: u128, code: &str, label: &str) -> Self {
-        Self { parent, uid, code: String::from(code), label: String::from(label) }
+    pub fn new(parent: Parent, code: &str, label: &str) -> Self {
+        Self { parent, code: String::from(code), label: String::from(label) }
     }
 }
 
@@ -87,7 +92,6 @@ impl Input<'_> for Tag {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         Some(Self {
             parent: Parent::from(u8::decode(input)?),
-            uid:    u128::decode(input)?,
             code:   String::decode(input)?,
             label:  String::decode(input)?,
         })
@@ -97,35 +101,57 @@ impl Input<'_> for Tag {
 impl Output for Tag {
     fn encode(&self, output: &mut Vec<u8>) {
         u8::from(self.parent).encode(output);
-        self.uid.encode(output);
         self.code.encode(output);
         self.label.encode(output);
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub day:      Stamp,
-    pub resource: u128,
-}
+pub struct SpatialCoverage(pub Identifier);
 
-impl Input<'_> for Place {
+impl Input<'_> for SpatialCoverage {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self { day: Stamp::decode(input)?, resource: u128::decode(input)? })
+        Some(Self(Identifier::decode(input)?))
     }
 }
 
-impl Output for Place {
+impl Output for SpatialCoverage {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.0.encode(output);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub day:              Stamp,
+    pub spatial_coverage: SpatialCoverage,
+}
+
+impl Input<'_> for Cell {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        Some(Self {
+            day:              Stamp::decode(input)?,
+            spatial_coverage: SpatialCoverage::decode(input)?,
+        })
+    }
+}
+
+impl Output for Cell {
     fn encode(&self, output: &mut Vec<u8>) {
         self.day.encode(output);
-        self.resource.encode(output);
+        self.spatial_coverage.encode(output);
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    Existing(u32),
+    New(Vec<Cell>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Appointment {
-    pub uid:      u128,
-    pub places:   Vec<Place>,
+    pub cells:    Vec<Cell>,
     pub start:    Length,
     pub end:      Length,
     pub title:    String,
@@ -136,7 +162,7 @@ pub struct Appointment {
 
 impl Appointment {
     pub fn new(
-        places: &[Place],
+        cells: &[Cell],
         start: Length,
         end: Length,
         title: &str,
@@ -145,8 +171,7 @@ impl Appointment {
         note: &str,
     ) -> Self {
         Self {
-            uid: 0,
-            places: places.to_vec(),
+            cells: cells.to_vec(),
             start,
             end,
             title: String::from(title),
@@ -167,8 +192,7 @@ impl Input<'_> for Appointment {
         let minutes =
             |input: &mut &[u8]| Some(Length::new(Unit::Minute, u64::from(u16::decode(input)?)));
         Some(Self {
-            uid:      u128::decode(input)?,
-            places:   Vec::decode(input)?,
+            cells:    Vec::decode(input)?,
             start:    minutes(input)?,
             end:      minutes(input)?,
             title:    String::decode(input)?,
@@ -181,8 +205,7 @@ impl Input<'_> for Appointment {
 
 impl Output for Appointment {
     fn encode(&self, output: &mut Vec<u8>) {
-        self.uid.encode(output);
-        self.places.encode(output);
+        self.cells.encode(output);
         let minutes = |length: Length| {
             length.total(Unit::Minute).and_then(|m| u16::try_from(m).ok()).unwrap_or(u16::MAX)
         };
@@ -195,8 +218,6 @@ impl Output for Appointment {
     }
 }
 
-// --- store ---
-
 pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
     let mut tags = object::list::<Tag>(store).unwrap_or_default();
     tags.retain(|tag| tag.parent == parent);
@@ -206,8 +227,8 @@ pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
 pub fn check(store: &impl FileStore) -> Result<(), CalendarError> {
     for (id, bytes) in store.range(0, u32::MAX) {
         let decoded = match bytes.first().map(|&kind| Kind::from(kind)) {
-            Some(Kind::Tag) => Record::<Tag>::decode(id, bytes).is_some(),
-            Some(Kind::Appointment) => Record::<Appointment>::decode(id, bytes).is_some(),
+            Some(Kind::Tag) => parse::<Record<Tag>>(bytes).is_some(),
+            Some(Kind::Appointment) => parse::<Record<Appointment>>(bytes).is_some(),
             Some(Kind::Other) => return Err(CalendarError::Kind(bytes[0])),
             None => false,
         };
@@ -225,14 +246,16 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
     let page = |name: &str| field(&root, name)?.as_array().ok_or_else(|| shape(name));
     let mut staged: Vec<(u32, Vec<u8>)> = Vec::new();
 
-    let mut uids: BTreeSet<u128> = BTreeSet::new();
-    for item in page("resources")? {
-        let (uid, name) = (uid(item, "uid")?, text(item, "name")?);
-        if !uids.insert(uid) {
-            return Err(format_error("uid", &format!("{uid}")));
+    let mut identifiers: BTreeSet<Identifier> = BTreeSet::new();
+    for item in page("locations")? {
+        let (identifier, name) = (identifier(item, "identifier")?, text(item, "name")?);
+        if !identifiers.insert(identifier) {
+            return Err(format_error("identifier", &identifier.to_string()));
         }
         let id = store.issue_id();
-        staged.push((id, Record::new(id, Tag::new(Parent::Resource, uid, "", name)).to_bytes()));
+        let mut record = Record::new(Tag::new(Parent::Location, "", name));
+        record.head.set(identifier);
+        staged.push((id, record.to_bytes()));
     }
     for (name, parent) in [("statuses", Parent::Status), ("categories", Parent::Category)] {
         let mut codes: BTreeSet<&str> = BTreeSet::new();
@@ -242,34 +265,34 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
                 return Err(format_error(name, code));
             }
             let id = store.issue_id();
-            staged.push((id, Record::new(id, Tag::new(parent, 0, code, label)).to_bytes()));
+            staged.push((id, Record::new(Tag::new(parent, code, label)).to_bytes()));
         }
     }
 
-    let mut uids: BTreeSet<u128> = BTreeSet::new();
+    let mut identifiers: BTreeSet<Identifier> = BTreeSet::new();
     for item in page("appointments")? {
-        let uid = uid(item, "uid")?;
-        if !uids.insert(uid) {
-            return Err(format_error("uid", &format!("{uid}")));
+        let identifier = identifier(item, "identifier")?;
+        if !identifiers.insert(identifier) {
+            return Err(format_error("identifier", &identifier.to_string()));
         }
-        let places = field(item, "places")?
+        let cells = field(item, "cells")?
             .as_array()
-            .ok_or_else(|| shape("places"))?
+            .ok_or_else(|| shape("cells"))?
             .iter()
-            .map(|place| {
-                Ok(Place {
-                    day:      parse_date(text(place, "day")?)?,
-                    resource: self::uid(place, "resource_uid")?,
+            .map(|cell| {
+                Ok(Cell {
+                    day:              parse_date(text(cell, "day")?)?,
+                    spatial_coverage: SpatialCoverage(self::identifier(cell, "spatial")?),
                 })
             })
             .collect::<Result<Vec<_>, CalendarError>>()?;
-        u16::try_from(places.len())
-            .map_err(|_| format_error("places", &format!("{}", places.len())))?;
-        if places.is_empty() {
-            return Err(format_error("places", &format!("appointment {uid}")));
+        u16::try_from(cells.len())
+            .map_err(|_| format_error("cells", &format!("{}", cells.len())))?;
+        if cells.is_empty() {
+            return Err(format_error("cells", &format!("appointment {identifier}")));
         }
-        let mut appointment = Appointment::new(
-            &places,
+        let appointment = Appointment::new(
+            &cells,
             parse_time(text(item, "start")?)?,
             parse_time(text(item, "end")?)?,
             text(item, "title")?,
@@ -277,9 +300,10 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
             text(item, "status")?,
             text(item, "note")?,
         );
-        appointment.uid = uid;
         let id = store.issue_id();
-        staged.push((id, Record::new(id, appointment).to_bytes()));
+        let mut record = Record::new(appointment);
+        record.head.set(identifier);
+        staged.push((id, record.to_bytes()));
     }
 
     for (id, bytes) in staged {
@@ -294,15 +318,15 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
     let appointments: Vec<Value> = object::list::<Appointment>(store)?
         .iter()
         .map(|a| {
-            let anchor = a.places.first().map_or(Stamp::ZERO, |c| c.day);
-            let places: Vec<Value> = a
-                .places
+            let anchor = a.cells.first().map_or(Stamp::ZERO, |c| c.day);
+            let cells: Vec<Value> = a
+                .cells
                 .iter()
-                .map(|c| json!({"day": date(c.day), "resource_uid": format!("{}", c.resource)}))
+                .map(|c| json!({"day": date(c.day), "spatial": c.spatial_coverage.0.to_string()}))
                 .collect();
             json!({
-                "uid": format!("{}", a.uid),
-                "places": places,
+                "identifier": a.head.get::<Identifier>().to_string(),
+                "cells": cells,
                 "start": add(anchor, a.start).map_or_else(String::new, |stamp| {
                     display(stamp, Language::Ja, HOUR_MINUTE, Format::Iso)
                 }),
@@ -317,9 +341,21 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
         })
         .collect();
     let root = json!({
-        "resources": tags(store, Parent::Resource)
+        "@context": {
+            "dcterms": "http://purl.org/dc/terms/",
+            "xsd": "http://www.w3.org/2001/XMLSchema#",
+            "identifier": {
+                "@id": "dcterms:identifier",
+                "@type": "xsd:hexBinary"
+            },
+            "spatial": {
+                "@id": "dcterms:spatial",
+                "@type": "xsd:hexBinary"
+            }
+        },
+        "locations": tags(store, Parent::Location)
             .iter()
-            .map(|r| json!({"uid": format!("{}", r.uid), "name": r.label}))
+            .map(|r| json!({"identifier": r.head.get::<Identifier>().to_string(), "name": r.label}))
             .collect::<Vec<_>>(),
         "statuses": tags(store, Parent::Status).iter().map(option).collect::<Vec<_>>(),
         "categories": tags(store, Parent::Category).iter().map(option).collect::<Vec<_>>(),
@@ -338,8 +374,9 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, CalendarError> {
     Ok(text)
 }
 
-fn uid(value: &Value, key: &str) -> Result<u128, CalendarError> {
-    parse_uid(text(value, key)?)
+fn identifier(value: &Value, key: &str) -> Result<Identifier, CalendarError> {
+    let text = text(value, key)?;
+    text.parse().map_err(|_| format_error(key, text))
 }
 
 fn shape(key: &str) -> CalendarError {
@@ -347,15 +384,6 @@ fn shape(key: &str) -> CalendarError {
 }
 
 // --- text ---
-
-/// ```
-/// # use app::calendar::parse_uid;
-/// assert_eq!(parse_uid("340282366920938463463374607431768211455").unwrap(), u128::MAX);
-/// assert!(parse_uid("0x1").is_err());
-/// ```
-pub fn parse_uid(text: &str) -> Result<u128, CalendarError> {
-    text.parse().map_err(|_| format_error("uid", text))
-}
 
 /// ```
 /// # use app::calendar::parse_time;
@@ -420,12 +448,22 @@ mod tests {
     use super::*;
     use crate::{
         file_store::{MemoryHandles, MemoryStore},
-        object::{exists, get, list, new_uid, set},
+        object::{exists, ids, list},
         time::pack,
     };
 
     fn at(hour: u64, minute: u64) -> Length {
         Length::new(Unit::Hour, hour).with(Unit::Minute, minute)
+    }
+
+    fn identifier(value: u128) -> Identifier {
+        Identifier::from(value.to_le_bytes())
+    }
+
+    fn location(value: u128, label: &str) -> Record<Tag> {
+        let mut record = Record::new(Tag::new(Parent::Location, "", label));
+        record.head.set(identifier(value));
+        record
     }
 
     fn sample() -> Vec<u8> {
@@ -452,32 +490,35 @@ mod tests {
     #[test]
     fn a_record_survives_the_byte_round_trip() {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        let mut tag = Record::new(store.issue_id(), Tag::new(Parent::Status, 0, "done", "完了"));
+        let (tag_key, appointment_key) = (store.issue_id(), store.issue_id());
+        let mut tag = Record::new(Tag::new(Parent::Status, "done", "完了"));
         tag.head.stamp(946684800000);
-        let mut appointment = Record::new(
-            store.issue_id(),
-            Appointment::new(
-                &[
-                    Place { day: pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), resource: 1 },
-                    Place { day: pack(0, 0, 0, 0, 3, 10, 2026, 0, 0), resource: u128::MAX },
-                ],
-                at(9, 30),
-                at(24, 0),
-                "t",
-                "c",
-                "s",
-                "note\n",
-            ),
-        );
-        appointment.uid = new_uid(946684800000);
+        let mut appointment = Record::new(Appointment::new(
+            &[
+                Cell {
+                    day:              pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+                    spatial_coverage: SpatialCoverage(identifier(1)),
+                },
+                Cell {
+                    day:              pack(0, 0, 0, 0, 3, 10, 2026, 0, 0),
+                    spatial_coverage: SpatialCoverage(identifier(u128::MAX)),
+                },
+            ],
+            at(9, 30),
+            at(24, 0),
+            "t",
+            "c",
+            "s",
+            "note\n",
+        ));
         appointment.head.stamp(946684800000);
         appointment.head.touch(946684860000);
-        set(&mut store, &tag);
-        set(&mut store, &appointment);
-        assert_eq!(get::<Tag>(&store, tag.id), Some(tag.clone()));
-        assert_eq!(get::<Appointment>(&store, appointment.id), Some(appointment.clone()));
-        assert_eq!(get::<Appointment>(&store, tag.id), None);
-        assert_eq!(get::<Tag>(&store, appointment.id), None);
+        store.encode(tag_key, &tag);
+        store.encode(appointment_key, &appointment);
+        assert_eq!(store.decode(tag_key), Some(tag.clone()));
+        assert_eq!(store.decode(appointment_key), Some(appointment.clone()));
+        assert_eq!(store.decode::<Record<Appointment>>(tag_key), None);
+        assert_eq!(store.decode::<Record<Tag>>(appointment_key), None);
         assert_eq!(list::<Tag>(&store).unwrap(), [tag]);
         assert_eq!(list::<Appointment>(&store).unwrap(), [appointment]);
     }
@@ -489,7 +530,7 @@ mod tests {
         let unknown = store.issue_id();
         store.set(unknown, vec![9]);
         assert!(matches!(check(&store), Err(CalendarError::Kind(9))));
-        assert!(get::<Tag>(&store, unknown).is_none());
+        assert!(store.decode::<Record<Tag>>(unknown).is_none());
         for (bytes, kind) in [(Vec::from(*b"{"), Some(b'{')), (Vec::new(), None)] {
             let mut store = imported();
             store.set(1, bytes);
@@ -511,22 +552,26 @@ mod tests {
     #[test]
     fn import_reads_every_page_of_the_sample_in_document_order() {
         let store = imported();
-        assert_eq!(tags(&store, Parent::Resource).len(), 4);
+        assert_eq!(tags(&store, Parent::Location).len(), 4);
         assert_eq!(tags(&store, Parent::Status).len(), 4);
         assert_eq!(tags(&store, Parent::Category).len(), 4);
         assert_eq!(list::<Tag>(&store).unwrap().len(), 12);
-        let appointments = list::<Appointment>(&store).unwrap();
-        assert_eq!(appointments.len(), 1116);
-        let ids: Vec<u32> = appointments.iter().map(|a| a.id).collect();
+        assert_eq!(list::<Appointment>(&store).unwrap().len(), 1116);
+        let ids: Vec<u32> = ids::<Appointment>(&store).collect();
+        assert_eq!(ids.len(), 1116);
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
-        let resources = tags(&store, Parent::Resource);
+        let locations = tags(&store, Parent::Location);
         assert_eq!(
-            resources.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+            locations.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
             ["Studio 1", "Studio 2", "Studio 3", "Studio 4"]
         );
-        assert_eq!(resources[0].id, 1);
-        assert!(tags(&store, Parent::Status).iter().all(|t| t.uid == 0));
-        assert!(resources.iter().all(|t| t.code.is_empty()));
+        assert_eq!(object::ids::<Tag>(&store).next(), Some(1));
+        assert!(
+            tags(&store, Parent::Status)
+                .iter()
+                .all(|t| t.head.get::<Identifier>() == Identifier::ZERO)
+        );
+        assert!(locations.iter().all(|t| t.code.is_empty()));
     }
 
     #[test]
@@ -538,27 +583,29 @@ mod tests {
     #[test]
     fn export_reflects_edits() {
         let mut store = imported();
-        let resources = tags(&store, Parent::Resource);
-        let mut first = list::<Appointment>(&store).unwrap().remove(0);
-        first.places[0].resource = resources[3].uid;
+        let locations = tags(&store, Parent::Location);
+        let id = ids::<Appointment>(&store).next().unwrap();
+        let mut first: Record<Appointment> = store.decode(id).unwrap();
+        first.cells[0].spatial_coverage = SpatialCoverage(locations[3].head.get());
         first.start = at(11, 0);
         first.end = at(12, 15);
-        set(&mut store, &first);
+        store.encode(id, &first);
         let document = value(&export(&store).unwrap());
         let edited = &document["appointments"][0];
         assert_eq!(edited["start"], "11:00");
         assert_eq!(edited["end"], "12:15");
-        assert_eq!(edited["places"][0]["resource_uid"], format!("{}", resources[3].uid));
+        assert_eq!(
+            edited["cells"][0]["spatial"],
+            locations[3].head.get::<Identifier>().to_string()
+        );
     }
 
     #[test]
     fn import_accepts_a_reference_to_nothing() {
         let text = String::from_utf8(sample()).unwrap();
-        let bad = text.replacen("\"status\": \"scheduled\"", "\"status\": \"gone\"", 1).replacen(
-            "\"resource_uid\": \"",
-            "\"resource_uid\": \"1",
-            1,
-        );
+        let text = text.replacen("\"status\": \"scheduled\"", "\"status\": \"gone\"", 1);
+        let start = text.find("\"spatial\": \"").unwrap() + "\"spatial\": \"".len();
+        let bad = format!("{}{}{}", &text[..start], "f".repeat(32), &text[start + 32..]);
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         import(&mut store, bad.as_bytes()).unwrap();
         assert_eq!(value(&export(&store).unwrap()), value(bad.as_bytes()));
@@ -576,18 +623,21 @@ mod tests {
         ));
         let text = String::from_utf8(sample()).unwrap();
         assert!(rejected(&text.replacen("\"start\": \"", "\"start\": \"x", 1)));
-        assert!(rejected(&text.replacen("\"uid\": \"", "\"uid\": \"0x", 1)));
-        let uids: Vec<&str> =
-            text.split("\"uid\": \"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
-        assert!(rejected(&text.replacen(uids[1], uids[0], 1)));
+        assert!(rejected(&text.replacen("\"identifier\": \"", "\"identifier\": \"0x", 1)));
+        let identifiers: Vec<&str> = text
+            .split("\"identifier\": \"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap())
+            .collect();
+        assert!(rejected(&text.replacen(identifiers[1], identifiers[0], 1)));
         assert!(rejected(&text.replacen("\"code\": \"checked_in\"", "\"code\": \"scheduled\"", 1)));
         let shared = text.replacen("\"code\": \"follow_up\"", "\"code\": \"scheduled\"", 1);
         assert!(
             import(&mut MemoryStore::new(MemoryHandles::new()).unwrap(), shared.as_bytes()).is_ok()
         );
-        let start = text.find("\"places\": [").unwrap();
+        let start = text.find("\"cells\": [").unwrap();
         let end = start + text[start..].find("],").unwrap() + 1;
-        let empty = format!("{}\"places\": []{}", &text[..start], &text[end..]);
+        let empty = format!("{}\"cells\": []{}", &text[..start], &text[end..]);
         assert!(rejected(&empty));
         let note = |length: usize| {
             text.replacen("\"note\": \"\"", &format!("\"note\": \"{}\"", "a".repeat(length)), 1)
@@ -601,13 +651,19 @@ mod tests {
 
     #[test]
     fn a_broken_place_rejects_the_whole_record() {
-        let valid = Place { day: pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), resource: 1 };
-        let broken = Place { day: pack(0, 0, 0, 0, 2, 13, 2026, 0, 0), resource: 2 };
+        let valid = Cell {
+            day:              pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+            spatial_coverage: SpatialCoverage(identifier(1)),
+        };
+        let broken = Cell {
+            day:              pack(0, 0, 0, 0, 2, 13, 2026, 0, 0),
+            spatial_coverage: SpatialCoverage(identifier(2)),
+        };
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         let id = store.issue_id();
         let appointment = Appointment::new(&[valid, broken], at(9, 0), at(10, 0), "", "", "", "");
-        set(&mut store, &Record::new(id, appointment));
-        assert!(get::<Appointment>(&store, id).is_none());
+        store.encode(id, &Record::new(appointment));
+        assert!(store.decode::<Record<Appointment>>(id).is_none());
         assert!(
             matches!(check(&store), Err(CalendarError::Object(ObjectError::Decode(k))) if k == id)
         );
@@ -618,21 +674,21 @@ mod tests {
         let disk = MemoryHandles::new();
         let mut store = MemoryStore::new(disk.clone()).unwrap();
         let (booked, gone) = (store.issue_id(), store.issue_id());
-        let mut booking = Record::new(
-            booked,
-            Appointment::new(
-                &[Place { day: pack(1, 0, 0, 0, 0, 0, 0, 0, 0), resource: 42 }],
-                at(10, 0),
-                at(11, 0),
-                "t",
-                "c",
-                "s",
-                "",
-            ),
-        );
-        booking.uid = new_uid(0);
-        set(&mut store, &booking);
-        set(&mut store, &Record::new(gone, Tag::new(Parent::Resource, 42, "", "gone")));
+        let mut booking = Record::new(Appointment::new(
+            &[Cell {
+                day:              pack(1, 0, 0, 0, 0, 0, 0, 0, 0),
+                spatial_coverage: SpatialCoverage(identifier(42)),
+            }],
+            at(10, 0),
+            at(11, 0),
+            "t",
+            "c",
+            "s",
+            "",
+        ));
+        booking.head.stamp(0);
+        store.encode(booked, &booking);
+        store.encode(gone, &location(42, "gone"));
         store.save().unwrap();
 
         store.delete(gone);
@@ -640,12 +696,12 @@ mod tests {
         let mut reopened = MemoryStore::new(disk).unwrap();
         let id = reopened.issue_id();
         assert_eq!(id, gone, "the id of the deleted record is issued again");
-        set(&mut reopened, &Record::new(id, Tag::new(Parent::Resource, 43, "", "new")));
+        reopened.encode(id, &location(43, "new"));
 
-        let resources = tags(&reopened, Parent::Resource);
-        let place = list::<Appointment>(&reopened).unwrap()[0].places[0];
-        assert_eq!(resources.len(), 1);
-        assert!(resources.iter().all(|r| r.uid != place.resource));
-        assert_eq!(get::<Appointment>(&reopened, booked), Some(booking));
+        let locations = tags(&reopened, Parent::Location);
+        let cell = list::<Appointment>(&reopened).unwrap()[0].cells[0];
+        assert_eq!(locations.len(), 1);
+        assert!(locations.iter().all(|r| r.head.get::<Identifier>() != cell.spatial_coverage.0));
+        assert_eq!(reopened.decode(booked), Some(booking));
     }
 }

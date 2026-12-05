@@ -2,7 +2,7 @@
 created: 2026-11-29
 creator: Andyou <andyou@animagram.jp>
 lang: ja
-modified: 2026-11-29
+modified: 2026-12-03
 title: Vocabularies for human-readable data schemas
 translations: none
 ---
@@ -23,6 +23,7 @@ translations: none
 | modified | | http://purl.org/dc/terms/modified |
 | publisher | | http://purl.org/dc/terms/publisher |
 | source | | http://purl.org/dc/terms/source |
+| spatial | | http://purl.org/dc/terms/spatial |
 | title | | http://purl.org/dc/terms/title |
 
 | Value | Reference | IRI |

@@ -8,7 +8,7 @@ use core::{
     fmt::{self, Display, Formatter},
     iter::Iterator,
     option::Option::{self, None, Some},
-    primitive::{i16, i64, str, u8, u16, u32, u64},
+    primitive::{i16, i64, str, u8, u16, u64},
     result::Result::{self, Err, Ok},
 };
 
@@ -22,7 +22,7 @@ use crate::{
         Occupation, OccupationKind, Pilot, Points, Science, Score, Skill, Specialization,
         Specialty, Survival,
     },
-    object::Record,
+    object::{Identifier, Record},
 };
 
 const EN: Language = Language::En(En::Gb);
@@ -49,11 +49,16 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     if !root.is_object() {
         return Err(ImportError::Root);
     }
-    let id = root.get("ID").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let mut record = Record::new(id, Investigator::ZERO);
+    let mut record = Record::new(Investigator::ZERO);
     record.head.stamp(now_in_ms);
-    let investigator = &mut record.body;
     let mut skipped = Vec::new();
+    if let Some(identifier) = root.get("identifier") {
+        match identifier.as_str().and_then(|text| text.parse::<Identifier>().ok()) {
+            Some(identifier) => record.head.set(identifier),
+            None => skipped.push(String::from("identifier")),
+        }
+    }
+    let investigator = &mut record.body;
 
     if let Some(profile) = root.get("Profile") {
         profile_into(investigator, profile);
@@ -283,7 +288,6 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = r#"{
-        "ID": 5,
         "Profile": {
             "Name": "鏖", "Pronunciation": "じん", "Occupation": "Soldier",
             "Birthplace": "日本", "Residence": null, "Pronoun": "he/him", "Age": 39
@@ -317,9 +321,25 @@ mod tests {
     }
 
     #[test]
+    fn the_identifier_is_kept_and_is_issued_when_absent_or_unreadable() {
+        let read = |text: &str| import(text.as_bytes(), 0).unwrap();
+        let given = read(r#"{ "identifier": "01a225ea48597af5aa3b601e309f1071" }"#);
+        assert_eq!(
+            given.investigator.head.get::<Identifier>(),
+            "01a225ea48597af5aa3b601e309f1071".parse().unwrap()
+        );
+        assert!(given.skipped.is_empty());
+        let absent = read("{}");
+        assert_ne!(absent.investigator.head.get::<Identifier>(), Identifier::ZERO);
+        assert!(absent.skipped.is_empty());
+        let unreadable = read(r#"{ "identifier": "0x1" }"#);
+        assert_ne!(unreadable.investigator.head.get::<Identifier>(), Identifier::ZERO);
+        assert_eq!(unreadable.skipped, ["identifier"]);
+    }
+
+    #[test]
     fn the_profile_is_read_into_the_sheet() {
         let sheet = imported().investigator;
-        assert_eq!(sheet.id, 5);
         assert_eq!((sheet.name.as_str(), sheet.pronunciation.as_str()), ("鏖", "じん"));
         assert_eq!(Occupation::display(&sheet.occupation, None, None, EN), "Soldier");
         assert_eq!(sheet.birthplace, "日本");

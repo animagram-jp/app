@@ -3,7 +3,7 @@ use core::{
     cmp::Ord,
     marker::Copy,
     option::Option::{self, None, Some},
-    primitive::{f64, i32, i64, u32, u64, usize},
+    primitive::{f64, i32, i64, u16, u64, usize},
 };
 
 use rectgrid::{BBox, Unit};
@@ -26,7 +26,7 @@ pub enum Axis {
 }
 
 impl Axis {
-    pub const fn days(self) -> u32 {
+    pub const fn days(self) -> u16 {
         match self {
             Self::Day(day) => day.days(),
             Self::Month => Day::Week.days(),
@@ -55,7 +55,7 @@ pub enum Day {
 }
 
 impl Day {
-    pub const fn days(self) -> u32 {
+    pub const fn days(self) -> u16 {
         match self {
             Self::Day => 1,
             Self::ThreeDays => 3,
@@ -67,14 +67,14 @@ impl Day {
 pub struct Month;
 
 impl Month {
-    pub const WEEKS: u32 = 5;
-    pub const ROWS: u32 = 3;
+    pub const WEEKS: u16 = 5;
+    pub const ROWS: u16 = 3;
 
-    pub const fn days() -> u32 {
+    pub const fn days() -> u16 {
         Self::WEEKS * Day::Week.days()
     }
 
-    pub const fn count() -> u32 {
+    pub const fn count() -> u16 {
         Self::WEEKS * (Self::ROWS + 1)
     }
 
@@ -87,7 +87,7 @@ impl Month {
     /// assert!(Month::bbox(35, None).is_none());
     /// assert!(Month::bbox(0, Some(3)).is_none());
     /// ```
-    pub fn bbox(day: u32, row: Option<u32>) -> Option<BBox<2>> {
+    pub fn bbox(day: u16, row: Option<u16>) -> Option<BBox<2>> {
         if day >= Self::days() || row.is_some_and(|row| row >= Self::ROWS) {
             return None;
         }
@@ -106,10 +106,10 @@ impl Month {
     /// assert_eq!(Month::locate([7, 0]), None);
     /// assert_eq!(Month::locate([0, 20]), None);
     /// ```
-    pub fn locate(unit: [i32; 2]) -> Option<(u32, Option<u32>)> {
+    pub fn locate(unit: [i32; 2]) -> Option<(u16, Option<u16>)> {
         let week = Day::Week.days();
-        let column = u32::try_from(unit[0]).ok().filter(|column| *column < week)?;
-        let row = u32::try_from(unit[1]).ok().filter(|row| *row < Self::count())?;
+        let column = u16::try_from(unit[0]).ok().filter(|column| *column < week)?;
+        let row = u16::try_from(unit[1]).ok().filter(|row| *row < Self::count())?;
         let (week_index, rest) = (row / (Self::ROWS + 1), row % (Self::ROWS + 1));
         Some((week_index * week + column, rest.checked_sub(1)))
     }
@@ -117,8 +117,8 @@ impl Month {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
-    pub day:      u32,
-    pub resource: u32,
+    pub day:              u16,
+    pub spatial_coverage: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,16 +145,16 @@ impl Clock {
     /// # use app::calendar::grid::CLOCK;
     /// assert_eq!(CLOCK.count(), 44);
     /// ```
-    pub fn count(&self) -> u32 {
-        ((minutes_of(self.end) - minutes_of(self.start)) / minutes_of(self.unit)) as u32
+    pub fn count(&self) -> u16 {
+        ((minutes_of(self.end) - minutes_of(self.start)) / minutes_of(self.unit)) as u16
     }
 
     /// ```
     /// # use app::calendar::grid::CLOCK;
     /// assert_eq!(CLOCK.units_per_hour(), 4);
     /// ```
-    pub fn units_per_hour(&self) -> u32 {
-        (minutes_of(Length::new(time::Unit::Hour, 1)) / minutes_of(self.unit)).max(1) as u32
+    pub fn units_per_hour(&self) -> u16 {
+        (minutes_of(Length::new(time::Unit::Hour, 1)) / minutes_of(self.unit)).max(1) as u16
     }
 
     /// ```
@@ -224,40 +224,42 @@ pub struct Resolved {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Grid {
-    days:      u32,
-    resources: u32,
+    days:      u16,
+    locations: u16,
     pub clock: Clock,
 }
 
 impl Grid {
-    pub const fn new(days: u32, resources: u32, clock: Clock) -> Self {
-        Self { days, resources, clock }
+    pub const fn new(days: u16, locations: u16, clock: Clock) -> Self {
+        Self { days, locations, clock }
     }
 
-    pub const fn columns(&self) -> u32 {
-        self.days * self.resources
+    pub const fn columns(&self) -> u16 {
+        self.days * self.locations
     }
 
     /// ```
     /// # use app::calendar::grid::{CLOCK, Cell, Grid};
     /// let grid = Grid::new(7, 4, CLOCK);
-    /// assert_eq!(grid.unit(Cell { day: 1, resource: 2 }), Some(6));
-    /// assert_eq!(grid.unit(Cell { day: 7, resource: 0 }), None);
+    /// assert_eq!(grid.unit(Cell { day: 1, spatial_coverage: 2 }), Some(6));
+    /// assert_eq!(grid.unit(Cell { day: 7, spatial_coverage: 0 }), None);
     /// ```
-    pub fn unit(&self, cell: Cell) -> Option<u32> {
-        (cell.day < self.days && cell.resource < self.resources)
-            .then(|| cell.day * self.resources + cell.resource)
+    pub fn unit(&self, cell: Cell) -> Option<u16> {
+        (cell.day < self.days && cell.spatial_coverage < self.locations)
+            .then(|| cell.day * self.locations + cell.spatial_coverage)
     }
 
     /// ```
     /// # use app::calendar::grid::{CLOCK, Cell, Grid};
     /// let grid = Grid::new(3, 4, CLOCK);
-    /// assert_eq!(grid.cell(6), Some(Cell { day: 1, resource: 2 }));
+    /// assert_eq!(grid.cell(6), Some(Cell { day: 1, spatial_coverage: 2 }));
     /// assert_eq!(grid.cell(12), None);
     /// ```
-    pub fn cell(&self, unit: u32) -> Option<Cell> {
-        (unit < self.columns())
-            .then(|| Cell { day: unit / self.resources, resource: unit % self.resources })
+    pub fn cell(&self, unit: u16) -> Option<Cell> {
+        (unit < self.columns()).then(|| Cell {
+            day:              unit / self.locations,
+            spatial_coverage: unit % self.locations,
+        })
     }
 
     /// ```
@@ -266,8 +268,8 @@ impl Grid {
     /// assert_eq!(grid.flat(1, 2), 6);
     /// assert_eq!(grid.flat(-1, 3), -1);
     /// ```
-    pub fn flat(&self, day: i32, resource: u32) -> i32 {
-        day * self.resources as i32 + resource as i32
+    pub fn flat(&self, day: i32, spatial_coverage: u16) -> i32 {
+        day * self.locations as i32 + spatial_coverage as i32
     }
 
     /// ```
@@ -276,9 +278,9 @@ impl Grid {
     /// assert_eq!(grid.locate(6), (1, 2));
     /// assert_eq!(grid.locate(-1), (-1, 3));
     /// ```
-    pub fn locate(&self, flat: i32) -> (i32, u32) {
-        let resources = self.resources as i32;
-        (flat.div_euclid(resources), flat.rem_euclid(resources) as u32)
+    pub fn locate(&self, flat: i32) -> (i32, u16) {
+        let locations = self.locations as i32;
+        (flat.div_euclid(locations), flat.rem_euclid(locations) as u16)
     }
 
     /// ```
@@ -286,10 +288,10 @@ impl Grid {
     /// let grid = Grid::new(7, 4, CLOCK);
     /// assert_eq!(
     ///     grid.cells(3, 2),
-    ///     [Cell { day: 0, resource: 3 }, Cell { day: 1, resource: 0 }]
+    ///     [Cell { day: 0, spatial_coverage: 3 }, Cell { day: 1, spatial_coverage: 0 }]
     /// );
     /// ```
-    pub fn cells(&self, first: u32, length: u32) -> Vec<Cell> {
+    pub fn cells(&self, first: u16, length: u16) -> Vec<Cell> {
         (first..first.saturating_add(length)).filter_map(|unit| self.cell(unit)).collect()
     }
 
@@ -298,7 +300,7 @@ impl Grid {
     /// # use app::time::{self, Length};
     /// let at = |hour, minute| Length::new(time::Unit::Hour, hour).with(time::Unit::Minute, minute);
     /// let grid = Grid::new(7, 4, CLOCK);
-    /// let bx = grid.bbox(Cell { day: 1, resource: 2 }, at(10, 0), at(11, 0)).unwrap();
+    /// let bx = grid.bbox(Cell { day: 1, spatial_coverage: 2 }, at(10, 0), at(11, 0)).unwrap();
     /// assert_eq!((bx.base()[0].get(), bx.base()[1].get()), (6.0, 4.0));
     /// assert_eq!((bx.offset()[0].get(), bx.offset()[1].get()), (1.0, 4.0));
     /// ```
@@ -334,7 +336,7 @@ impl Grid {
     /// let grid = Grid::new(7, 4, CLOCK);
     /// let bx = BBox::new([Unit::new(3.0), Unit::new(4.0)], [Unit::new(2.0), Unit::new(4.0)]);
     /// let resolved = grid.resolve(&bx).unwrap();
-    /// assert_eq!(resolved.cells, [Cell { day: 0, resource: 3 }, Cell { day: 1, resource: 0 }]);
+    /// assert_eq!(resolved.cells, [Cell { day: 0, spatial_coverage: 3 }, Cell { day: 1, spatial_coverage: 0 }]);
     /// assert_eq!((resolved.start, resolved.end), (at(10, 0), at(11, 0)));
     /// ```
     pub fn resolve(&self, bx: &BBox<2>) -> Option<Resolved> {
@@ -362,25 +364,25 @@ pub fn span(base: f64, offset: f64) -> (i32, i32) {
     (first, last.max(first + 1))
 }
 
-fn span_clipped(base: f64, offset: f64) -> Option<(u32, u32)> {
+fn span_clipped(base: f64, offset: f64) -> Option<(u16, u16)> {
     let (first, last) = span(base, offset);
     if last <= 0 {
         return None;
     }
     let first = first.max(0);
-    Some((first as u32, last.max(first + 1) as u32))
+    Some((first as u16, last.max(first + 1) as u16))
 }
 
 /// ```
 /// # use app::calendar::grid::lanes;
 /// assert_eq!(lanes(&[(0, 4), (2, 6), (6, 8)]), [(0, 2), (1, 2), (0, 1)]);
 /// ```
-pub fn lanes<T: Copy + Ord>(spans: &[(T, T)]) -> Vec<(u32, u32)> {
+pub fn lanes<T: Copy + Ord>(spans: &[(T, T)]) -> Vec<(u16, u16)> {
     let mut order: Vec<usize> = (0..spans.len()).collect();
     order.sort_by(|a, b| spans[*a].0.cmp(&spans[*b].0).then(spans[*b].1.cmp(&spans[*a].1)));
 
     let mut result = vec![(0, 1); spans.len()];
-    let mut cluster: Vec<(usize, T, u32)> = Vec::new();
+    let mut cluster: Vec<(usize, T, u16)> = Vec::new();
     let mut cluster_end: Option<T> = None;
     for index in order {
         let (start, end) = spans[index];
@@ -404,7 +406,7 @@ pub fn lanes<T: Copy + Ord>(spans: &[(T, T)]) -> Vec<(u32, u32)> {
     result
 }
 
-fn flush<T>(cluster: &mut Vec<(usize, T, u32)>, result: &mut [(u32, u32)]) {
+fn flush<T>(cluster: &mut Vec<(usize, T, u16)>, result: &mut [(u16, u16)]) {
     let count = cluster.iter().map(|(_, _, lane)| lane + 1).max().unwrap_or(1);
     for (index, _, lane) in cluster.drain(..) {
         result[index] = (lane, count);
@@ -419,7 +421,7 @@ fn flush<T>(cluster: &mut Vec<(usize, T, u32)>, result: &mut [(u32, u32)]) {
 /// assert_eq!((bx.base()[0].get(), bx.offset()[0].get()), (3.5, 0.5));
 /// assert_eq!((bx.base()[1].get(), bx.offset()[1].get()), (4.0, 4.0));
 /// ```
-pub fn lane_box(logical: &BBox<2>, lane: u32, count: u32) -> BBox<2> {
+pub fn lane_box(logical: &BBox<2>, lane: u16, count: u16) -> BBox<2> {
     let width = logical.offset()[0].get() / count as f64;
     BBox::new(
         [Unit::new(logical.base()[0].get() + lane as f64 * width), logical.base()[1]],
@@ -434,11 +436,11 @@ mod tests {
 
     use super::*;
 
-    fn grid(days: u32) -> Grid {
+    fn grid(days: u16) -> Grid {
         Grid::new(days, 4, CLOCK)
     }
 
-    fn at(minutes: u32) -> Length {
+    fn at(minutes: u16) -> Length {
         time_of(i64::from(minutes))
     }
 
@@ -462,13 +464,13 @@ mod tests {
     fn flat_and_locate_extend_the_axis_beyond_the_view() {
         let axis = grid(3);
         for day in -3..10 {
-            for resource in 0..4 {
-                assert_eq!(axis.locate(axis.flat(day, resource)), (day, resource));
+            for spatial_coverage in 0..4 {
+                assert_eq!(axis.locate(axis.flat(day, spatial_coverage)), (day, spatial_coverage));
             }
         }
         for unit in 0..axis.columns() {
             let cell = axis.cell(unit).unwrap();
-            assert_eq!(axis.flat(cell.day as i32, cell.resource), unit as i32);
+            assert_eq!(axis.flat(cell.day as i32, cell.spatial_coverage), unit as i32);
         }
         assert_eq!(axis.locate(axis.flat(2, 3) + 1), (3, 0));
         assert_eq!(axis.locate(axis.flat(0, 0) - 1), (-1, 3));
@@ -478,17 +480,17 @@ mod tests {
     fn the_same_unit_resolves_differently_per_view() {
         let week = grid(7);
         let day = grid(1);
-        assert_eq!(week.cell(5), Some(Cell { day: 1, resource: 1 }));
+        assert_eq!(week.cell(5), Some(Cell { day: 1, spatial_coverage: 1 }));
         assert_eq!(day.cell(5), None);
-        assert_eq!(week.unit(Cell { day: 1, resource: 1 }), Some(5));
-        assert_eq!(day.unit(Cell { day: 1, resource: 1 }), None);
+        assert_eq!(week.unit(Cell { day: 1, spatial_coverage: 1 }), Some(5));
+        assert_eq!(day.unit(Cell { day: 1, spatial_coverage: 1 }), None);
     }
 
     #[test]
-    fn spans_resolve_across_resource_and_day_boundaries() {
+    fn spans_resolve_across_location_and_day_boundaries() {
         let week = grid(7);
-        let cells = |first, length| -> Vec<(u32, u32)> {
-            week.cells(first, length).into_iter().map(|c| (c.day, c.resource)).collect()
+        let cells = |first, length| -> Vec<(u16, u16)> {
+            week.cells(first, length).into_iter().map(|c| (c.day, c.spatial_coverage)).collect()
         };
         assert_eq!(cells(1, 2), [(0, 1), (0, 2)]);
         assert_eq!(cells(3, 2), [(0, 3), (1, 0)]);
@@ -536,7 +538,7 @@ mod tests {
     fn a_fractional_lane_box_resolves_to_its_own_column() {
         let grid = grid(7);
         let resolved = grid.resolve(&bx(5.5, 4.0, 0.5, 4.0)).unwrap();
-        assert_eq!(resolved.cells, [Cell { day: 1, resource: 1 }]);
+        assert_eq!(resolved.cells, [Cell { day: 1, spatial_coverage: 1 }]);
         assert_eq!((resolved.start, resolved.end), (at(600), at(660)));
     }
 
@@ -544,7 +546,10 @@ mod tests {
     fn a_box_over_units_one_and_two_resolves_to_both_columns() {
         let grid = grid(7);
         let resolved = grid.resolve(&bx(1.0, 0.0, 2.0, 2.0)).unwrap();
-        assert_eq!(resolved.cells, [Cell { day: 0, resource: 1 }, Cell { day: 0, resource: 2 }]);
+        assert_eq!(
+            resolved.cells,
+            [Cell { day: 0, spatial_coverage: 1 }, Cell { day: 0, spatial_coverage: 2 }]
+        );
         let straddling = grid.resolve(&bx(1.5, 0.0, 1.0, 1.0)).unwrap();
         assert_eq!(straddling.cells.len(), 2);
     }
@@ -562,15 +567,15 @@ mod tests {
     fn resolve_clips_a_box_that_runs_past_the_edges() {
         let grid = grid(1);
         let resolved = grid.resolve(&bx(3.0, 42.0, 3.0, 5.0)).unwrap();
-        assert_eq!(resolved.cells, [Cell { day: 0, resource: 3 }]);
+        assert_eq!(resolved.cells, [Cell { day: 0, spatial_coverage: 3 }]);
         assert_eq!((resolved.start, resolved.end), (at(540 + 42 * 15), at(1200)));
     }
 
     #[test]
     fn bbox_of_an_out_of_range_cell_or_time_is_none() {
         let grid = grid(1);
-        assert!(grid.bbox(Cell { day: 1, resource: 0 }, at(600), at(660)).is_none());
-        assert!(grid.bbox(Cell { day: 0, resource: 0 }, at(1300), at(1400)).is_none());
+        assert!(grid.bbox(Cell { day: 1, spatial_coverage: 0 }, at(600), at(660)).is_none());
+        assert!(grid.bbox(Cell { day: 0, spatial_coverage: 0 }, at(1300), at(1400)).is_none());
     }
 
     #[test]
@@ -593,16 +598,16 @@ mod tests {
         assert_eq!(resolved.cells.len(), 1);
     }
 
-    fn overlap(a: (u32, u32), b: (u32, u32)) -> bool {
+    fn overlap(a: (u16, u16), b: (u16, u16)) -> bool {
         a.0 < b.1 && b.0 < a.1
     }
 
-    fn deepest_overlap(spans: &[(u32, u32)], members: &[usize]) -> u32 {
+    fn deepest_overlap(spans: &[(u16, u16)], members: &[usize]) -> u16 {
         members
             .iter()
             .map(|&i| {
                 let at = spans[i].0;
-                members.iter().filter(|&&j| (spans[j].0..spans[j].1).contains(&at)).count() as u32
+                members.iter().filter(|&&j| (spans[j].0..spans[j].1).contains(&at)).count() as u16
             })
             .max()
             .unwrap_or(1)
@@ -613,10 +618,10 @@ mod tests {
         use crate::Rng;
         for seed in 0..3000 {
             let mut rng = Rng::new(seed);
-            let mut spans: Vec<(u32, u32)> = Vec::new();
+            let mut spans: Vec<(u16, u16)> = Vec::new();
             for _ in 0..rng.below(12) {
-                let start = rng.below(30) as u32;
-                let span = (start, start + 1 + rng.below(12) as u32);
+                let start = rng.below(30) as u16;
+                let span = (start, start + 1 + rng.below(12) as u16);
                 if !spans.contains(&span) {
                     spans.push(span);
                 }
@@ -654,7 +659,7 @@ mod tests {
             for index in (1..order.len()).rev() {
                 order.swap(index, rng.below(index + 1));
             }
-            let shuffled: Vec<(u32, u32)> = order.iter().map(|&i| spans[i]).collect();
+            let shuffled: Vec<(u16, u16)> = order.iter().map(|&i| spans[i]).collect();
             let reassigned = lanes(&shuffled);
             for (position, &original) in order.iter().enumerate() {
                 assert_eq!(reassigned[position], assigned[original], "seed {seed} shuffled");

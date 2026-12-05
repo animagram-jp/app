@@ -1,7 +1,6 @@
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use core::{
     cell::RefCell,
-    mem,
     option::Option::{self, None, Some},
     primitive::{f64, i32, i64, u32, u64, usize},
     result::Result::Ok,
@@ -16,12 +15,12 @@ use crate::{
     ColorScheme, Decimal, Error, Language,
     bit::Zero,
     calendar::{
-        self, Appointment, CalendarError, HOUR_MINUTE, MONTH_DAY, Parent, Place, Tag, YEAR_DAY,
-        grid::{AXES, Axis, CLOCK, Cell, Clock, Day, Grid, Month, lane_box, lanes, span},
+        self, Appointment, CalendarError, Cell, Entry, HOUR_MINUTE, MONTH_DAY, Parent,
+        SpatialCoverage, Tag, YEAR_DAY,
+        grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, lane_box, lanes, span},
         parse_date, parse_time,
-        target::{CardPart, Dialog, EditField, HeaderInput, StepButton, Submit, Target},
+        target::{CardPart, Dialog, Field, Header, StepButton, Target},
     },
-    credential::{self, Field},
     event::{
         self, Event, Handler as _, Keyring, Opened, Response,
         gesture::{Gesture, Pointer},
@@ -32,7 +31,7 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{self, List, Preservation, Record, Toast, ToastPart},
+    object::{self, Authentication, Form, List, Preservation, Record, Toast, ToastPart},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -40,10 +39,10 @@ use crate::{
     },
 };
 
-const AXIS_ELEMENT_MAX_COUNTS: [u32; 2] = [7, 4];
+const AXIS_ELEMENT_MAX_COUNTS: [u16; 2] = [7, 4];
 const DAY_LIST: List = List::new(|n| Target::Day(n).to_dom(), AXIS_ELEMENT_MAX_COUNTS[0]);
-const RESOURCE_LIST: List = List::new(
-    |n| Target::Resource(n).to_dom(),
+const LOCATION_LIST: List = List::new(
+    |n| Target::Location(n).to_dom(),
     AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1],
 );
 const CARD_POOL: usize = 380;
@@ -82,8 +81,8 @@ enum DragKind {
 }
 
 struct Drag {
-    n:       u32,
-    key:     u32,
+    n:       u16,
+    id:      u32,
     cell:    usize,
     offset:  [f64; 2],
     pointer: [f64; 2],
@@ -93,12 +92,12 @@ struct Drag {
 
 #[derive(Clone, Copy)]
 struct Placed {
-    key:   u32,
+    id:    u32,
     cell:  usize,
     base:  [f64; 2],
     bx:    BBox<2>,
-    lane:  u32,
-    lanes: u32,
+    lane:  u16,
+    lanes: u16,
     outer: [bool; 2],
 }
 
@@ -113,12 +112,6 @@ pub struct Band {
     pub bx:   BBox<2>,
 }
 
-#[derive(Clone)]
-enum Editing {
-    Existing(u32),
-    New(Vec<Place>),
-}
-
 struct CreateDrag {
     anchor:  [i32; 2],
     current: [i32; 2],
@@ -126,31 +119,36 @@ struct CreateDrag {
 }
 
 struct Card {
-    key:   u32,
+    id:    u32,
     cell:  usize,
     bx:    BBox<2>,
-    lane:  u32,
-    lanes: u32,
+    lane:  u16,
+    lanes: u16,
     outer: [bool; 2],
 }
 
 pub struct Handler<S: FileStore> {
     axis:                 Axis,
     clock:                Clock,
-    resources:            u32,
+    locations:            u16,
     pub now_in_ms:        u64,
     today:                Stamp,
     base:                 Stamp,
     placed:               RefCell<Vec<Placed>>,
     bands:                RefCell<Vec<Band>>,
-    dialog:               Dialog,
-    editing:              Option<Editing>,
+    dialog: Option<
+        object::Dialog<
+            Entry,
+            { Dialog::Authentication.number()[0] },
+            { Dialog::Submit.number()[0] },
+        >,
+    >,
     keyring:              Keyring,
     pending_tap:          Option<[f64; 2]>,
     create:               Option<CreateDrag>,
     row_in_rem:           f64,
     drag:                 Option<Drag>,
-    preservation:         Preservation<{ HeaderInput::Preservation as u32 }>,
+    preservation:         Preservation<{ Header::Preservation.number()[0] }>,
     store:                Option<S>,
     attached:             bool,
     lost:                 Vec<(u32, Option<Vec<u8>>)>,
@@ -172,7 +170,7 @@ impl<S: FileStore> Handler<S> {
         }
         self.store = Some(store);
         self.attached = true;
-        self.resources = self.count_resources();
+        self.locations = self.count_locations();
         self.fit_rectgrid();
     }
 
@@ -180,12 +178,15 @@ impl<S: FileStore> Handler<S> {
         if self.loaded() { self.loaded_commands() } else { vec![] }
     }
 
-    pub(crate) fn appointments(&self) -> Vec<Record<Appointment>> {
-        self.store.as_ref().and_then(|store| object::list(store).ok()).unwrap_or_default()
+    pub(crate) fn appointment_ids(&self) -> Vec<u32> {
+        self.store
+            .as_ref()
+            .map(|store| object::ids::<Appointment>(store).collect())
+            .unwrap_or_default()
     }
 
-    fn appointment(&self, key: u32) -> Option<Record<Appointment>> {
-        object::get(self.store.as_ref()?, key)
+    fn appointment(&self, id: u32) -> Option<Record<Appointment>> {
+        self.store.as_ref()?.decode(id)
     }
 
     fn tags(&self, parent: Parent) -> Vec<Record<Tag>> {
@@ -202,14 +203,13 @@ impl<S: FileStore> Handler<S> {
         Self {
             axis,
             clock: CLOCK,
-            resources: 0,
+            locations: 0,
             now_in_ms: 0,
             today,
             base: today,
             placed: RefCell::new(Vec::new()),
             bands: RefCell::new(Vec::new()),
-            dialog: Dialog::None,
-            editing: None,
+            dialog: None,
             keyring: Keyring::LOCKED,
             pending_tap: None,
             create: None,
@@ -292,7 +292,7 @@ impl<S: FileStore> Handler<S> {
         }
         self.drag = Some(Drag {
             n,
-            key: placed.key,
+            id: placed.id,
             cell: placed.cell,
             offset: [offset[0].get(), offset[1].get()],
             pointer: [event.client_x, event.client_y],
@@ -327,7 +327,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn resize_kind(&self, placed: &Placed, pointer: [Px; 2], corner: Corner) -> Option<DragKind> {
-        let bx = self.appointment_box(placed.key)?;
+        let bx = self.appointment_box(placed.id)?;
         let resolved = self.rectgrid.box_as_px(&[bx]);
         let [Ok((base_x, size_x)), Ok((base_y, size_y))] = resolved.first()? else {
             return None;
@@ -342,14 +342,14 @@ impl<S: FileStore> Handler<S> {
         Some(DragKind::Resize { corner, bx, edge_offset })
     }
 
-    fn appointment_box(&self, key: u32) -> Option<BBox<2>> {
-        let entry = self.appointment(key)?;
-        let resources = self.tags(Parent::Resource);
+    fn appointment_box(&self, id: u32) -> Option<BBox<2>> {
+        let entry = self.appointment(id)?;
+        let locations = self.tags(Parent::Location);
         let grid = self.grid();
         let (start, end) = (entry.start, entry.end);
-        let flats = entry.places.iter().filter_map(|place| {
-            let resource = column_of(&resources, place.resource)?;
-            Some(grid.flat(self.day_offset(place.day), resource as u32))
+        let flats = entry.cells.iter().filter_map(|cell| {
+            let location = column_of(&locations, cell.spatial_coverage)?;
+            Some(grid.flat(self.day_offset(cell.day), location as u16))
         });
         let (first, last) = flats.fold(None, |range: Option<(i32, i32)>, flat| match range {
             Some((low, high)) => Some((low.min(flat), high.max(flat))),
@@ -402,7 +402,7 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn preview_commands(&self, n: u32, bx: &BBox<2>) -> Vec<Command> {
+    fn preview_commands(&self, n: u16, bx: &BBox<2>) -> Vec<Command> {
         let resolved = self.rectgrid.box_as_px(&[*bx]);
         let Some([Ok((x, width)), Ok((y, height))]) = resolved.first() else {
             return vec![];
@@ -450,13 +450,13 @@ impl<S: FileStore> Handler<S> {
             DragKind::Move if self.month() => self.move_in_month(&drag),
             DragKind::Move => self
                 .drop_target(&drag)
-                .and_then(|(cell, start)| self.move_appointment(drag.key, drag.cell, cell, start)),
+                .and_then(|(cell, start)| self.move_appointment(drag.id, drag.cell, cell, start)),
             DragKind::Resize { corner, .. } => self
                 .resized_box(&drag)
-                .and_then(|resized| self.resize_appointment(drag.key, *corner, &resized)),
+                .and_then(|resized| self.resize_appointment(drag.id, *corner, &resized)),
         };
         if let Some(appointment) = changed {
-            self.persist(appointment);
+            self.persist(drag.id, appointment);
             commands.extend(self.mark_dirty());
         }
         commands.extend(self.card_commands());
@@ -471,82 +471,58 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         }
         let mut commands = self.release_commands(&drag);
-        commands.extend(self.edit_commands(drag.key, drag.cell));
+        commands.extend(self.edit_commands(drag.id, drag.cell));
         commands
     }
 
     fn form_commands(
         &mut self,
-        editing: Editing,
+        entry: Entry,
         heading: String,
-        draft: &Record<Appointment>,
-        place: Place,
+        draft: &Appointment,
+        cell: Cell,
     ) -> Vec<Command> {
         if !self.loaded() {
             return vec![];
         }
         let (start, end) = (draft.start, draft.end);
         let values = [
-            (EditField::Title, draft.title.clone()),
+            (Field::Title, draft.title.clone()),
             (
-                EditField::Category,
+                Field::Category,
                 option_value(&self.tags(Parent::Category), |c| c.code == draft.category),
             ),
+            (Field::Status, option_value(&self.tags(Parent::Status), |s| s.code == draft.status)),
+            (Field::Date, display(cell.day, self.language, YEAR_DAY, Format::Iso)),
             (
-                EditField::Status,
-                option_value(&self.tags(Parent::Status), |s| s.code == draft.status),
+                Field::SpatialCoverage,
+                option_value(&self.tags(Parent::Location), |r| {
+                    SpatialCoverage(r.head.get()) == cell.spatial_coverage
+                }),
             ),
-            (EditField::Date, display(place.day, self.language, YEAR_DAY, Format::Iso)),
             (
-                EditField::Resource,
-                option_value(&self.tags(Parent::Resource), |r| r.uid == place.resource),
-            ),
-            (
-                EditField::Start,
-                add(place.day, start).map_or_else(String::new, |stamp| {
+                Field::Start,
+                add(cell.day, start).map_or_else(String::new, |stamp| {
                     display(stamp, self.language, HOUR_MINUTE, Format::Iso)
                 }),
             ),
             (
-                EditField::End,
-                add(place.day, end).map_or_else(String::new, |stamp| {
+                Field::End,
+                add(cell.day, end).map_or_else(String::new, |stamp| {
                     display(stamp, self.language, HOUR_MINUTE, Format::Iso)
                 }),
             ),
-            (EditField::Note, draft.note.clone()),
+            (Field::Note, draft.note.clone()),
         ];
         let mut commands = vec![
-            Command::SetText { id: Target::EditHeading.to_dom(), value: heading },
-            Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
-            Command::SetText {
-                id:    Target::Submit(Submit).to_dom(),
-                value: Submit.display(Dialog::Edit, self.language).into(),
-            },
+            Command::SetText { id: Target::Heading.to_dom(), value: heading },
+            Command::SetText { id: Target::Message.to_dom(), value: String::new() },
         ];
         commands
             .extend(values.into_iter().flat_map(|(field, value)| value_commands(field, &value)));
-        commands.push(hidden(Target::EditList.to_dom(), false));
-        commands.extend(
-            EditField::list()
-                .iter()
-                .flat_map(|&field| field.controls())
-                .map(|target| toggle(target.to_dom(), Attribute::Disabled, false)),
-        );
-        commands.push(hidden(Target::Delete.to_dom(), matches!(editing, Editing::New(_))));
-        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, false));
-        for &field in Field::list() {
-            commands.push(hidden(Target::Credential(field).to_dom(), true));
-            commands.push(toggle(
-                Target::CredentialInput(field).to_dom(),
-                Attribute::Disabled,
-                true,
-            ));
-        }
-        commands.push(hidden(Target::Create.to_dom(), true));
-        commands.push(toggle(Target::CreateInput.to_dom(), Attribute::Disabled, true));
-        commands.push(Command::ShowModal { id: Target::Modal.to_dom() });
-        self.dialog = Dialog::Edit;
-        self.editing = Some(editing);
+        let dialog = object::Dialog::Entry(entry);
+        commands.extend(dialog.show(self.language));
+        self.dialog = Some(dialog);
         commands
     }
 
@@ -607,7 +583,10 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         };
         vec![
-            hidden(Target::Preview.to_dom(), false),
+            Command::RemoveAttribute {
+                id:        Target::Preview.to_dom(),
+                attribute: Attribute::Hidden,
+            },
             style(
                 Target::Preview.to_dom(),
                 StyleProperty::Translate,
@@ -629,7 +608,11 @@ impl<S: FileStore> Handler<S> {
         let Some(create) = self.create.take() else {
             return vec![];
         };
-        let mut commands = vec![hidden(Target::Preview.to_dom(), true)];
+        let mut commands = vec![Command::SetAttribute {
+            id:        Target::Preview.to_dom(),
+            attribute: Attribute::Hidden,
+            value:     String::new(),
+        }];
         if !create.moved || create.anchor == create.current {
             commands.extend(self.create_commands());
             return commands;
@@ -640,15 +623,18 @@ impl<S: FileStore> Handler<S> {
         let Some(resolved) = self.grid().resolve(&Self::create_box(&create)) else {
             return commands;
         };
-        let resources = self.tags(Parent::Resource);
-        let cells: Option<Vec<Place>> = resolved
+        let locations = self.tags(Parent::Location);
+        let cells: Option<Vec<Cell>> = resolved
             .cells
             .iter()
             .map(|cell| {
-                let resource = resources.get(cell.resource as usize)?;
-                Some(Place {
-                    day:      add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day)))?,
-                    resource: resource.uid,
+                let location = locations.get(cell.spatial_coverage as usize)?;
+                Some(Cell {
+                    day:              add(
+                        self.base,
+                        Length::new(TimeUnit::Day, u64::from(cell.day)),
+                    )?,
+                    spatial_coverage: SpatialCoverage(location.head.get()),
                 })
             })
             .collect();
@@ -658,17 +644,16 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn new_form(&mut self, cells: Vec<Place>, start: Length, end: Length) -> Vec<Command> {
+    fn new_form(&mut self, cells: Vec<Cell>, start: Length, end: Length) -> Vec<Command> {
         let Some(first) = cells.first() else {
             return vec![];
         };
-        let place = *first;
+        let cell = *first;
         let (categories, statuses) = (self.tags(Parent::Category), self.tags(Parent::Status));
         let category = categories.first().map(|t| t.code.clone()).unwrap_or_default();
         let status = statuses.first().map(|t| t.code.clone()).unwrap_or_default();
-        let draft =
-            Record::new(0, Appointment::new(&[place], start, end, "", &category, &status, ""));
-        self.form_commands(Editing::New(cells), String::from("新規"), &draft, place)
+        let draft = Appointment::new(&[cell], start, end, "", &category, &status, "");
+        self.form_commands(Entry::New(cells), String::from("新規"), &draft, cell)
     }
 
     fn create_commands(&mut self) -> Vec<Command> {
@@ -678,7 +663,7 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return vec![];
         }
-        let resources = self.tags(Parent::Resource);
+        let locations = self.tags(Parent::Location);
         if self.month() {
             if let Some(BandKind::Date(day)) =
                 self.band_hit([Px::new(pointer[0]), Px::new(pointer[1])])
@@ -689,7 +674,7 @@ impl<S: FileStore> Handler<S> {
             let Some((day, _)) = self.unit_at(pointer).and_then(Month::locate) else {
                 return vec![];
             };
-            let Some(resource) = resources.first() else {
+            let Some(location) = locations.first() else {
                 return vec![];
             };
             let start = self.clock.clamp_start(Length::ZERO, NEW_UNITS);
@@ -701,8 +686,8 @@ impl<S: FileStore> Handler<S> {
             else {
                 return vec![];
             };
-            let place = Place { day, resource: resource.uid };
-            return self.new_form(vec![place], start, end);
+            let cell = Cell { day, spatial_coverage: SpatialCoverage(location.head.get()) };
+            return self.new_form(vec![cell], start, end);
         }
         let [Ok(column), Ok(row)] =
             self.rectgrid.point_to_unit([Px::new(pointer[0]), Px::new(pointer[1])])
@@ -713,13 +698,13 @@ impl<S: FileStore> Handler<S> {
         if column.get() < 0.0 || !grid.clock.contains(row.get()) {
             return vec![];
         }
-        let Some(cell) = grid.cell(libm::floor(column.get()) as u32) else {
+        let Some(cell) = grid.cell(libm::floor(column.get()) as u16) else {
             return vec![];
         };
         let Some(time) = grid.clock.time(libm::floor(row.get())) else {
             return vec![];
         };
-        let Some(resource) = resources.get(cell.resource as usize) else {
+        let Some(location) = locations.get(cell.spatial_coverage as usize) else {
             return vec![];
         };
         let start = grid.clock.clamp_start(time, NEW_UNITS);
@@ -727,101 +712,60 @@ impl<S: FileStore> Handler<S> {
         let Some(day) = add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day))) else {
             return vec![];
         };
-        let place = Place { day, resource: resource.uid };
-        self.new_form(vec![place], start, end)
+        let cell = Cell { day, spatial_coverage: SpatialCoverage(location.head.get()) };
+        self.new_form(vec![cell], start, end)
     }
 
-    fn edit_commands(&mut self, key: u32, cell: usize) -> Vec<Command> {
-        let Some(entry) = self.appointment(key) else {
+    fn edit_commands(&mut self, id: u32, cell: usize) -> Vec<Command> {
+        let Some(entry) = self.appointment(id) else {
             return vec![];
         };
-        let Some(place) = entry.places.get(cell).or_else(|| entry.places.first()) else {
+        let Some(cell) = entry.cells.get(cell).or_else(|| entry.cells.first()) else {
             return vec![];
         };
-        let place = *place;
-        let heading = format!("#{}", entry.id);
-        self.form_commands(Editing::Existing(key), heading, &entry, place)
+        let cell = *cell;
+        self.form_commands(Entry::Existing(id), String::new(), &entry, cell)
     }
 
     fn delete_commands(&mut self) -> Vec<Command> {
-        let Some(Editing::Existing(key)) = self.editing.clone() else {
+        let Some(object::Dialog::Entry(Entry::Existing(id))) = self.dialog else {
             return vec![];
         };
-        if self.appointment(key).is_none() {
+        if self.appointment(id).is_none() {
             return vec![];
         }
         let Some(store) = self.store.as_mut() else {
             return vec![];
         };
-        store.delete(key);
-        self.dialog = Dialog::None;
-        self.editing = None;
+        store.delete(id);
         let mut commands = Vec::new();
         commands.extend(self.mark_dirty());
-        commands.push(Command::Close { id: Target::Modal.to_dom() });
+        commands.extend(self.close_dialog());
         commands.extend(self.card_commands());
         commands
     }
 
     fn unlock_commands(&mut self) -> Vec<Command> {
-        let mut commands = vec![
-            Command::SetText { id: Target::EditHeading.to_dom(), value: String::new() },
-            Command::SetText { id: Target::EditMessage.to_dom(), value: String::new() },
-            Command::SetText {
-                id:    Target::Submit(Submit).to_dom(),
-                value: Submit.display(Dialog::Unlock, self.language).into(),
-            },
-            hidden(Target::EditList.to_dom(), true),
-        ];
-        commands.extend(
-            EditField::list()
-                .iter()
-                .flat_map(|&field| field.controls())
-                .map(|target| toggle(target.to_dom(), Attribute::Disabled, true)),
-        );
-        commands.push(hidden(Target::Delete.to_dom(), true));
-        commands.push(toggle(Target::Delete.to_dom(), Attribute::Disabled, true));
-        for &field in Field::list() {
-            commands.push(hidden(Target::Credential(field).to_dom(), false));
-            commands.push(toggle(
-                Target::CredentialInput(field).to_dom(),
-                Attribute::Disabled,
-                false,
-            ));
-        }
-        commands.push(hidden(Target::Create.to_dom(), false));
-        commands.push(toggle(Target::CreateInput.to_dom(), Attribute::Disabled, false));
-        commands.push(Command::ShowModal { id: Target::Modal.to_dom() });
-        self.dialog = Dialog::Unlock;
+        let dialog = object::Dialog::Authentication;
+        let commands = dialog.show(self.language);
+        self.dialog = Some(dialog);
         commands
     }
 
     fn close_dialog(&mut self) -> Vec<Command> {
-        self.editing = None;
-        match mem::replace(&mut self.dialog, Dialog::None) {
-            Dialog::Unlock => {
-                let mut commands = vec![
-                    Command::SetValue {
-                        id:    Target::CredentialInput(Field::Password).to_dom(),
-                        value: String::new(),
-                    },
-                    toggle(Target::CreateInput.to_dom(), Attribute::Checked, false),
-                ];
-                if !self.keyring.is_unlocked() {
-                    commands.push(toggle(Target::Unlock.to_dom(), Attribute::Checked, false));
-                }
-                commands
-            }
-            _ => vec![],
-        }
+        self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default()
+    }
+
+    fn reset_dialog(&mut self) -> Vec<Command> {
+        self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default()
     }
 
     fn reject(message: &str) -> Vec<Command> {
-        vec![Command::SetText { id: Target::EditMessage.to_dom(), value: String::from(message) }]
+        vec![Command::SetText { id: Target::Message.to_dom(), value: String::from(message) }]
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
-        let Some(editing) = self.editing.clone() else {
+        let Some(object::Dialog::Entry(entry)) = self.dialog.clone() else {
             return vec![];
         };
         if !self.loaded() {
@@ -830,21 +774,19 @@ impl<S: FileStore> Handler<S> {
         let draft = match decode_form(
             value,
             &self.clock,
-            &self.tags(Parent::Resource),
+            &self.tags(Parent::Location),
             &self.tags(Parent::Status),
             &self.tags(Parent::Category),
         ) {
             Ok(draft) => draft,
             Err(message) => return Self::reject(message),
         };
-        match self.apply_form(editing, draft) {
-            Ok(entry) => {
-                self.dialog = Dialog::None;
-                self.editing = None;
-                self.persist(entry);
+        match self.apply_form(entry, draft) {
+            Ok((id, appointment)) => {
+                self.persist(id, appointment);
                 let mut commands = Vec::new();
                 commands.extend(self.mark_dirty());
-                commands.push(Command::Close { id: Target::Modal.to_dom() });
+                commands.extend(self.close_dialog());
                 commands.extend(self.loaded_commands());
                 commands
             }
@@ -854,43 +796,40 @@ impl<S: FileStore> Handler<S> {
 
     fn apply_form(
         &mut self,
-        editing: Editing,
-        draft: Record<Appointment>,
-    ) -> Result<Record<Appointment>, &'static str> {
-        let resources = self.tags(Parent::Resource);
-        let place = *draft.places.first().ok_or("入力を読み取れません")?;
-        let resource = column_of(&resources, place.resource).ok_or("資源が不正です")?;
+        entry: Entry,
+        draft: Appointment,
+    ) -> Result<(u32, Record<Appointment>), &'static str> {
+        let locations = self.tags(Parent::Location);
+        let cell = *draft.cells.first().ok_or("入力を読み取れません")?;
+        let location = column_of(&locations, cell.spatial_coverage).ok_or("場所が不正です")?;
         let range = (draft.start, draft.end);
-        match editing {
-            Editing::New(pending) => {
-                let cells = shift_cells(&resources, &pending, place.day, resource)?;
+        match entry {
+            Entry::New(pending) => {
+                let cells = shift_cells(&locations, &pending, cell.day, location)?;
                 let store = self.store.as_mut().ok_or("データがありません")?;
-                let mut entry = Record::new(
-                    store.issue_id(),
-                    Appointment::new(
-                        &cells,
-                        range.0,
-                        range.1,
-                        &draft.title,
-                        &draft.category,
-                        &draft.status,
-                        &draft.note,
-                    ),
-                );
-                entry.uid = object::new_uid(self.now_in_ms);
+                let id = store.issue_id();
+                let mut entry = Record::new(Appointment::new(
+                    &cells,
+                    range.0,
+                    range.1,
+                    &draft.title,
+                    &draft.category,
+                    &draft.status,
+                    &draft.note,
+                ));
                 entry.head.stamp(self.now_in_ms);
-                Ok(entry)
+                Ok((id, entry))
             }
-            Editing::Existing(key) => {
-                let mut entry = self.appointment(key).ok_or("予約がありません")?;
-                let cells = shift_cells(&resources, &entry.places, place.day, resource)?;
-                entry.places = cells;
+            Entry::Existing(id) => {
+                let mut entry = self.appointment(id).ok_or("予約がありません")?;
+                let cells = shift_cells(&locations, &entry.cells, cell.day, location)?;
+                entry.cells = cells;
                 (entry.start, entry.end) = range;
-                entry.title = draft.body.title;
-                entry.category = draft.body.category;
-                entry.status = draft.body.status;
-                entry.note = draft.body.note;
-                Ok(entry)
+                entry.title = draft.title;
+                entry.category = draft.category;
+                entry.status = draft.status;
+                entry.note = draft.note;
+                Ok((id, entry))
             }
         }
     }
@@ -899,7 +838,11 @@ impl<S: FileStore> Handler<S> {
         let Some(drag) = self.drag.take() else {
             self.create = None;
             self.pending_tap = None;
-            return vec![hidden(Target::Preview.to_dom(), true)];
+            return vec![Command::SetAttribute {
+                id:        Target::Preview.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            }];
         };
         let mut commands = self.release_commands(&drag);
         commands.extend(self.card_commands());
@@ -922,22 +865,25 @@ impl<S: FileStore> Handler<S> {
 
     fn resize_appointment(
         &self,
-        key: u32,
+        id: u32,
         corner: Corner,
         bx: &BBox<2>,
     ) -> Option<Record<Appointment>> {
         let base = self.base;
         let grid = self.grid();
-        let resources = self.tags(Parent::Resource);
+        let locations = self.tags(Parent::Location);
         let cells = (corner[0].is_some()).then(|| {
             let (first, last) = span(bx.base()[0].get(), bx.offset()[0].get());
             (first..last)
                 .map(|flat| {
-                    let (day, resource) = grid.locate(flat);
-                    let resource = resources.get(resource as usize)?.uid;
-                    Some(Place { day: shift(base, TimeUnit::Day, i64::from(day))?, resource })
+                    let (day, location) = grid.locate(flat);
+                    let location = locations.get(location as usize)?.head.get();
+                    Some(Cell {
+                        day:              shift(base, TimeUnit::Day, i64::from(day))?,
+                        spatial_coverage: SpatialCoverage(location),
+                    })
                 })
-                .collect::<Option<Vec<Place>>>()
+                .collect::<Option<Vec<Cell>>>()
         });
         let time = (corner[1].is_some()).then(|| {
             let (first, last) = span(bx.base()[1].get(), bx.offset()[1].get());
@@ -946,26 +892,26 @@ impl<S: FileStore> Handler<S> {
                 grid.clock.time(f64::from(last.max(0)))?,
             ))
         });
-        let mut entry = self.appointment(key)?;
+        let mut entry = self.appointment(id)?;
         let new_cells = match cells {
             Some(Some(cells)) => cells,
-            _ => entry.places.clone(),
+            _ => entry.cells.clone(),
         };
         let new_range = match time {
             Some(Some((start, end))) if end > start => (start, end),
             _ => (entry.start, entry.end),
         };
-        let changed = new_cells != entry.places || new_range != (entry.start, entry.end);
+        let changed = new_cells != entry.cells || new_range != (entry.start, entry.end);
         if !changed {
             return None;
         }
-        entry.places = new_cells;
+        entry.cells = new_cells;
         (entry.start, entry.end) = new_range;
         Some(entry)
     }
 
-    fn drop_target(&self, drag: &Drag) -> Option<(Cell, Length)> {
-        let entry = self.appointment(drag.key)?;
+    fn drop_target(&self, drag: &Drag) -> Option<(grid::Cell, Length)> {
+        let entry = self.appointment(drag.id)?;
         let grid = self.grid();
         let pointer = [Px::new(drag.pointer[0]), Px::new(drag.pointer[1])];
         let [Ok(column), Ok(row)] = self.rectgrid.point_to_unit(pointer) else {
@@ -978,7 +924,7 @@ impl<S: FileStore> Handler<S> {
         let [_, Ok(top)] = self.rectgrid.point_to_unit(top) else {
             return None;
         };
-        let slot = (libm::floor(top.get() + 0.5).max(0.0) as u32).min(grid.clock.count() - 1);
+        let slot = (libm::floor(top.get() + 0.5).max(0.0) as u16).min(grid.clock.count() - 1);
         let (start, end) = (entry.start, entry.end);
         let units = grid.clock.unit(end) - grid.clock.unit(start);
         let logical = BBox::new(
@@ -993,66 +939,69 @@ impl<S: FileStore> Handler<S> {
     fn move_in_month(&self, drag: &Drag) -> Option<Record<Appointment>> {
         let first = self.first_day()?;
         let (target, _) = self.unit_at(drag.pointer).and_then(Month::locate)?;
-        let mut entry = self.appointment(drag.key)?;
-        let pressed = entry.places.get(drag.cell)?;
+        let mut entry = self.appointment(drag.id)?;
+        let pressed = entry.cells.get(drag.cell)?;
         let delta = i64::from(target) - diff(first, pressed.day, TimeUnit::Day);
         if delta == 0 {
             return None;
         }
-        let moved: Vec<Place> = entry
-            .places
+        let moved: Vec<Cell> = entry
+            .cells
             .iter()
-            .map(|place| {
-                Some(Place {
-                    day:      shift(place.day, TimeUnit::Day, delta)?,
-                    resource: place.resource,
+            .map(|cell| {
+                Some(Cell {
+                    day:              shift(cell.day, TimeUnit::Day, delta)?,
+                    spatial_coverage: cell.spatial_coverage,
                 })
             })
             .collect::<Option<_>>()?;
-        entry.places = moved;
+        entry.cells = moved;
         Some(entry)
     }
 
     fn move_appointment(
         &self,
-        key: u32,
+        id: u32,
         pressed: usize,
-        target: Cell,
+        target: grid::Cell,
         start: Length,
     ) -> Option<Record<Appointment>> {
         let base = self.base;
         let axis = self.grid();
-        let resources = self.tags(Parent::Resource);
-        let mut entry = self.appointment(key)?;
-        let flat = |place: &Place| {
-            column_of(&resources, place.resource).map(|position| {
-                axis.flat(diff(base, place.day, TimeUnit::Day) as i32, position as u32)
+        let locations = self.tags(Parent::Location);
+        let mut entry = self.appointment(id)?;
+        let flat = |cell: &Cell| {
+            column_of(&locations, cell.spatial_coverage).map(|position| {
+                axis.flat(diff(base, cell.day, TimeUnit::Day) as i32, position as u16)
             })
         };
-        let from = entry.places.get(pressed).and_then(flat)?;
-        let delta = axis.flat(target.day as i32, target.resource) - from;
-        let moved: Vec<Place> = entry
-            .places
+        let from = entry.cells.get(pressed).and_then(flat)?;
+        let delta = axis.flat(target.day as i32, target.spatial_coverage) - from;
+        let moved: Vec<Cell> = entry
+            .cells
             .iter()
-            .map(|place| {
-                let (day, resource) = axis.locate(flat(place)? + delta);
-                let resource = resources.get(resource as usize)?.uid;
-                Some(Place { day: shift(base, TimeUnit::Day, i64::from(day))?, resource })
+            .map(|cell| {
+                let (day, location) = axis.locate(flat(cell)? + delta);
+                let location = locations.get(location as usize)?.head.get();
+                Some(Cell {
+                    day:              shift(base, TimeUnit::Day, i64::from(day))?,
+                    spatial_coverage: SpatialCoverage(location),
+                })
             })
             .collect::<Option<_>>()?;
         let current = (entry.start, entry.end);
         let units = axis.clock.unit(current.1) - axis.clock.unit(current.0);
         let range = (start, axis.clock.time(axis.clock.unit(start) + units)?);
-        let changed = entry.places != moved || current.0 != start;
+        let changed = entry.cells != moved || current.0 != start;
         if !changed {
             return None;
         }
-        entry.places = moved;
+        entry.cells = moved;
         (entry.start, entry.end) = range;
         Some(entry)
     }
 
-    pub fn cell_at(&mut self, root_origin: (f64, f64), x: f64, y: f64) -> Option<(u32, u32, u32)> {
+    pub fn cell_at(&mut self, root_origin: (f64, f64), x: f64, y: f64) -> Option<(u16, u16, u16)> {
         self.set_origin(root_origin);
         let grid = self.grid();
         let [Ok(column), Ok(slot)] = self.rectgrid.point_to_unit([Px::new(x), Px::new(y)]) else {
@@ -1062,8 +1011,8 @@ impl<S: FileStore> Handler<S> {
         if column < 0.0 || !grid.clock.contains(slot) {
             return None;
         }
-        let cell = grid.cell(column as u32)?;
-        Some((cell.day, cell.resource, slot as u32))
+        let cell = grid.cell(column as u16)?;
+        Some((cell.day, cell.spatial_coverage, slot as u16))
     }
 
     pub fn base(&self) -> Stamp {
@@ -1086,14 +1035,13 @@ impl<S: FileStore> Handler<S> {
                 self.language = l;
                 let mut commands = self.date_commands();
                 commands.extend(self.header_commands());
-                commands.extend(language_commands(l));
+                commands.push(object::Language::<
+                    { Header::Language.number()[0] },
+                    { Header::Language.number()[1] },
+                >::draw(l));
                 (vec![], commands)
             }
-            Target::Modal => {
-                let mut commands = vec![Command::Close { id: Target::Modal.to_dom() }];
-                commands.extend(self.close_dialog());
-                (vec![], commands)
-            }
+            Target::Dialog => (vec![], self.close_dialog()),
             Target::Delete => (vec![], self.delete_commands()),
             Target::Reload => self.discard_commands(),
             _ => (vec![], vec![]),
@@ -1115,14 +1063,14 @@ impl<S: FileStore> Handler<S> {
         }
     }
 
-    fn resource_text(&self, resources: &[Record<Tag>], n: u32) -> Command {
+    fn location_text(&self, locations: &[Record<Tag>], n: u16) -> Command {
         let value = self
             .heading()
             .cell(n - 1)
-            .and_then(|cell| resources.get(cell.resource as usize))
+            .and_then(|cell| locations.get(cell.spatial_coverage as usize))
             .map(|t| t.label.clone())
             .unwrap_or_default();
-        Command::SetText { id: Target::ResourceName(n).to_dom(), value }
+        Command::SetText { id: Target::LocationName(n).to_dom(), value }
     }
 
     fn loaded_commands(&self) -> Vec<Command> {
@@ -1136,10 +1084,10 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return vec![];
         }
-        let (statuses, categories, resources) =
-            (self.tags(Parent::Status), self.tags(Parent::Category), self.tags(Parent::Resource));
+        let (statuses, categories, locations) =
+            (self.tags(Parent::Status), self.tags(Parent::Category), self.tags(Parent::Location));
         let mut commands = Vec::new();
-        let number = |index: usize| index as u32 + 1;
+        let number = |index: usize| index as u16 + 1;
         let options = statuses
             .iter()
             .enumerate()
@@ -1151,48 +1099,50 @@ impl<S: FileStore> Handler<S> {
                     .map(|(index, tag)| (Target::CategoryOption(number(index)), tag)),
             )
             .chain(
-                resources
+                locations
                     .iter()
                     .take(AXIS_ELEMENT_MAX_COUNTS[1] as usize)
                     .enumerate()
-                    .map(|(index, tag)| (Target::ResourceOption(number(index)), tag)),
+                    .map(|(index, tag)| (Target::SpatialCoverageOption(number(index)), tag)),
             );
         for (target, tag) in options {
             commands.push(Command::SetText { id: target.to_dom(), value: tag.label.clone() });
-            commands.push(hidden(target.to_dom(), false));
+            commands.push(Command::RemoveAttribute {
+                id:        target.to_dom(),
+                attribute: Attribute::Hidden,
+            });
         }
         commands
     }
 
-    fn visible_cards(
-        &self,
-        appointments: &[Record<Appointment>],
-        resources: &[Record<Tag>],
-    ) -> Vec<Card> {
+    fn visible_cards(&self, ids: &[u32], locations: &[Record<Tag>]) -> Vec<Card> {
         let grid = self.grid();
-        let mut columns: BTreeMap<u32, Vec<(u32, usize, Length, Length)>> = BTreeMap::new();
+        let mut columns: BTreeMap<u16, Vec<(u32, usize, Length, Length)>> = BTreeMap::new();
         let mut extent: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
-        for entry in appointments {
-            let key = entry.id;
+        for &id in ids {
+            let Some(entry) = self.appointment(id) else {
+                continue;
+            };
             let (start, end) = (entry.start, entry.end);
             let Some((start, end)) = grid.clock.clip(start, end) else {
                 continue;
             };
-            for (cell_index, place) in entry.places.iter().enumerate() {
-                let Some(resource) = column_of(resources, place.resource) else {
+            for (cell_index, cell) in entry.cells.iter().enumerate() {
+                let Some(location) = column_of(locations, cell.spatial_coverage) else {
                     continue;
                 };
-                let offset = self.day_offset(place.day);
-                let flat = grid.flat(offset, resource as u32);
-                let range = extent.entry(key).or_insert((flat, flat));
+                let offset = self.day_offset(cell.day);
+                let flat = grid.flat(offset, location as u16);
+                let range = extent.entry(id).or_insert((flat, flat));
                 *range = (range.0.min(flat), range.1.max(flat));
-                let Ok(day) = u32::try_from(offset) else {
+                let Ok(day) = u16::try_from(offset) else {
                     continue;
                 };
-                let Some(unit) = grid.unit(Cell { day, resource: resource as u32 }) else {
+                let Some(unit) = grid.unit(grid::Cell { day, spatial_coverage: location as u16 })
+                else {
                     continue;
                 };
-                columns.entry(unit).or_default().push((key, cell_index, start, end));
+                columns.entry(unit).or_default().push((id, cell_index, start, end));
             }
         }
         let mut cards = Vec::new();
@@ -1202,15 +1152,15 @@ impl<S: FileStore> Handler<S> {
             };
             let spans: Vec<(Length, Length)> =
                 items.iter().map(|(_, _, start, end)| (*start, *end)).collect();
-            for ((key, cell_index, start, end), (lane, lanes)) in
+            for ((id, cell_index, start, end), (lane, lanes)) in
                 items.into_iter().zip(lanes(&spans))
             {
                 let Some(logical) = grid.bbox(cell, start, end) else {
                     continue;
                 };
-                let (first, last) = extent[&key];
+                let (first, last) = extent[&id];
                 cards.push(Card {
-                    key,
+                    id,
                     cell: cell_index,
                     bx: lane_box(&logical, lane, lanes),
                     lane,
@@ -1223,34 +1173,36 @@ impl<S: FileStore> Handler<S> {
         cards
     }
 
-    fn month_cards(&self, appointments: &[Record<Appointment>]) -> Vec<Card> {
+    fn month_cards(&self, ids: &[u32]) -> Vec<Card> {
         let Some(first) = self.first_day() else {
             return Vec::new();
         };
-        let mut days: BTreeMap<u32, Vec<(u32, usize)>> = BTreeMap::new();
-        for entry in appointments {
-            let key = entry.id;
-            for (cell, place) in entry.places.iter().enumerate() {
-                let Ok(day) = u32::try_from(diff(first, place.day, TimeUnit::Day)) else {
+        let mut days: BTreeMap<u16, Vec<(u32, usize)>> = BTreeMap::new();
+        for &id in ids {
+            let Some(entry) = self.appointment(id) else {
+                continue;
+            };
+            for (cell_index, cell) in entry.cells.iter().enumerate() {
+                let Ok(day) = u16::try_from(diff(first, cell.day, TimeUnit::Day)) else {
                     continue;
                 };
                 if day >= Month::days() {
                     continue;
                 }
                 let items = days.entry(day).or_default();
-                if !items.iter().any(|(other, _)| *other == key) {
-                    items.push((key, cell));
+                if !items.iter().any(|(other, _)| *other == id) {
+                    items.push((id, cell_index));
                 }
             }
         }
         let mut cards = Vec::new();
         for (day, mut items) in days {
-            items.sort_unstable_by_key(|(key, _)| *key);
-            for (row, (key, cell)) in (0..Month::ROWS).zip(items) {
+            items.sort_unstable_by_key(|(id, _)| *id);
+            for (row, (id, cell)) in (0..Month::ROWS).zip(items) {
                 let Some(bx) = Month::bbox(day, Some(row)) else {
                     continue;
                 };
-                cards.push(Card { key, cell, bx, lane: 0, lanes: 1, outer: [false; 2] });
+                cards.push(Card { id, cell, bx, lane: 0, lanes: 1, outer: [false; 2] });
             }
         }
         cards.truncate(CARD_POOL);
@@ -1284,12 +1236,15 @@ impl<S: FileStore> Handler<S> {
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
         let mut placed = Vec::new();
-        for ((band, px), n) in bands.iter().zip(resolved).zip(1u32..) {
+        for ((band, px), n) in bands.iter().zip(resolved).zip(1u16..) {
             let [Ok((x, width)), Ok((y, height))] = px else {
                 continue;
             };
             placed.push(*band);
-            commands.push(hidden(Target::Band(n).to_dom(), false));
+            commands.push(Command::RemoveAttribute {
+                id:        Target::Band(n).to_dom(),
+                attribute: Attribute::Hidden,
+            });
             commands.push(style(
                 Target::Band(n).to_dom(),
                 StyleProperty::Translate,
@@ -1327,9 +1282,13 @@ impl<S: FileStore> Handler<S> {
                 }
             });
         }
-        let shown = self.bands.borrow().len() as u32;
-        for n in placed.len() as u32 + 1..=shown {
-            commands.push(hidden(Target::Band(n).to_dom(), true));
+        let shown = self.bands.borrow().len() as u16;
+        for n in placed.len() as u16 + 1..=shown {
+            commands.push(Command::SetAttribute {
+                id:        Target::Band(n).to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            });
         }
         *self.bands.borrow_mut() = placed;
         commands
@@ -1346,25 +1305,23 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return vec![];
         }
-        let appointments = self.appointments();
+        let ids = self.appointment_ids();
         let (statuses, categories) = (self.tags(Parent::Status), self.tags(Parent::Category));
         let cards = if self.month() {
-            self.month_cards(&appointments)
+            self.month_cards(&ids)
         } else {
-            self.visible_cards(&appointments, &self.tags(Parent::Resource))
+            self.visible_cards(&ids, &self.tags(Parent::Location))
         };
-        let by_key: BTreeMap<u32, &Record<Appointment>> =
-            appointments.iter().map(|entry| (entry.id, entry)).collect();
         let boxes: Vec<BBox<2>> = cards.iter().map(|card| card.bx).collect();
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
         let mut placed: Vec<Placed> = Vec::new();
-        for ((card, px), n) in cards.iter().zip(resolved).zip(1u32..) {
+        for ((card, px), n) in cards.iter().zip(resolved).zip(1u16..) {
             let [Ok((x, width)), Ok((y, height))] = px else {
                 continue;
             };
             placed.push(Placed {
-                key:   card.key,
+                id:    card.id,
                 cell:  card.cell,
                 base:  [x.get(), y.get()],
                 bx:    card.bx,
@@ -1372,7 +1329,9 @@ impl<S: FileStore> Handler<S> {
                 lanes: card.lanes,
                 outer: card.outer,
             });
-            let entry = by_key[&card.key];
+            let Some(entry) = self.appointment(card.id) else {
+                continue;
+            };
             let (start, end) = (entry.start, entry.end);
             let status = statuses
                 .iter()
@@ -1430,9 +1389,13 @@ impl<S: FileStore> Handler<S> {
                 commands.push(Command::SetText { id, value });
             }
         }
-        let shown = self.placed.borrow().len() as u32;
-        for n in placed.len() as u32 + 1..=shown {
-            commands.push(hidden(Target::Card(n).to_dom(), true));
+        let shown = self.placed.borrow().len() as u16;
+        for n in placed.len() as u16 + 1..=shown {
+            commands.push(Command::SetAttribute {
+                id:        Target::Card(n).to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            });
         }
         *self.placed.borrow_mut() = placed;
         commands
@@ -1454,10 +1417,10 @@ impl<S: FileStore> Handler<S> {
         Ok(vec![self.preservation.mark(Persistence::Unsaved)])
     }
 
-    fn persist(&mut self, mut entry: Record<Appointment>) {
+    fn persist(&mut self, id: u32, mut entry: Record<Appointment>) {
         if let Some(store) = self.store.as_mut() {
             entry.head.touch(self.now_in_ms);
-            object::set(store, &entry);
+            store.encode(id, &entry);
         }
     }
 
@@ -1480,10 +1443,10 @@ impl<S: FileStore> Handler<S> {
         if let Err(error) = store.discard() {
             return store::failed(STORE, error);
         }
-        let resources = self.count_resources();
+        let locations = self.count_locations();
         let mut commands = Vec::new();
-        if resources != self.resources {
-            self.resources = resources;
+        if locations != self.locations {
+            self.locations = locations;
             self.fit_rectgrid();
             commands.extend(self.view_commands());
         }
@@ -1504,17 +1467,16 @@ impl<S: FileStore> Handler<S> {
                 value: axis.display(self.language).into(),
             })
             .collect();
+        let today = Target::Step(StepButton::Today);
         commands.extend(
-            [Target::Step(StepButton::Today), Target::UnlockName, Target::CreateName]
-                .into_iter()
-                .chain(Field::list().iter().copied().map(Target::CredentialName))
-                .filter_map(|target| {
-                    Some(Command::SetText {
-                        id:    target.to_dom(),
-                        value: target.display(self.language)?.into(),
-                    })
-                }),
+            today
+                .display(self.language)
+                .map(|value| Command::SetText { id: today.to_dom(), value: value.into() }),
         );
+        commands.extend(Authentication::list().iter().map(|&authentication| Command::SetText {
+            id:    authentication.to_name::<{ Dialog::Authentication.number()[0] }>(),
+            value: authentication.display(self.language).into(),
+        }));
         commands
     }
 
@@ -1550,22 +1512,22 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn grid(&self) -> Grid {
-        Grid::new(self.axis.days(), self.resources, self.clock)
+        Grid::new(self.axis.days(), self.locations, self.clock)
     }
 
     fn heading(&self) -> Grid {
-        Grid::new(Day::Week.days(), self.resources, self.clock)
+        Grid::new(Day::Week.days(), self.locations, self.clock)
     }
 
-    fn count_resources(&self) -> u32 {
-        (self.tags(Parent::Resource).len() as u32).min(AXIS_ELEMENT_MAX_COUNTS[1])
+    fn count_locations(&self) -> u16 {
+        (self.tags(Parent::Location).len() as u16).min(AXIS_ELEMENT_MAX_COUNTS[1])
     }
 
     fn day_offset(&self, day: Stamp) -> i32 {
         diff(self.base, day, TimeUnit::Day) as i32
     }
 
-    fn columns(&self) -> u32 {
+    fn columns(&self) -> u16 {
         if self.month() { Day::Week.days() } else { self.grid().columns() }
     }
 
@@ -1627,7 +1589,7 @@ impl<S: FileStore> Handler<S> {
                 Target::Surface.to_dom(),
                 StyleProperty::GridTemplateRows,
                 StyleValue::Text(format!(
-                    "var(--head-title) var(--head-resource) calc({rem}rem * {count})"
+                    "var(--head-title) var(--head-location) calc({rem}rem * {count})"
                 )),
             ),
         ]
@@ -1682,17 +1644,24 @@ impl<S: FileStore> Handler<S> {
         ];
         commands.extend(DAY_LIST.show(days));
         commands.extend(self.date_commands());
-        let resources = self.tags(Parent::Resource);
-        commands.extend(RESOURCE_LIST.show(if self.month() { 0 } else { columns }));
+        let locations = self.tags(Parent::Location);
+        commands.extend(LOCATION_LIST.show(if self.month() { 0 } else { columns }));
         for n in 1..=AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1] {
-            commands.push(self.resource_text(&resources, n));
+            commands.push(self.location_text(&locations, n));
         }
         for axis in AXES {
-            commands.push(toggle(
-                Target::Axis(axis).to_dom(),
-                Attribute::Checked,
-                axis == self.axis,
-            ));
+            commands.push(if axis == self.axis {
+                Command::SetAttribute {
+                    id:        Target::Axis(axis).to_dom(),
+                    attribute: Attribute::Checked,
+                    value:     String::new(),
+                }
+            } else {
+                Command::RemoveAttribute {
+                    id:        Target::Axis(axis).to_dom(),
+                    attribute: Attribute::Checked,
+                }
+            });
         }
         if !self.month() {
             commands.extend(self.axis_commands());
@@ -1704,19 +1673,33 @@ impl<S: FileStore> Handler<S> {
 
 impl<S: Mount> Handler<S> {
     fn toggle_lock(&mut self) -> Vec<Command> {
-        if self.keyring.is_unlocked() { self.lock() } else { self.unlock_commands() }
+        if self.keyring.is_unlocked() {
+            let mut commands = self.lock();
+            commands.push(self.draw_lock());
+            commands
+        } else {
+            let mut commands = vec![self.draw_lock()];
+            commands.extend(self.unlock_commands());
+            commands
+        }
+    }
+
+    fn draw_lock(&self) -> Command {
+        let id = Target::Unlock.to_dom();
+        if self.keyring.is_unlocked() {
+            Command::SetAttribute { id, attribute: Attribute::Checked, value: String::new() }
+        } else {
+            Command::RemoveAttribute { id, attribute: Attribute::Checked }
+        }
     }
 
     fn submit_unlock(&mut self, value: &str) -> Vec<Command> {
-        let form = match credential::read_form(value) {
-            Ok(form) => form,
-            Err(error) => return vec![Command::Error { error: Error::Credential(error) }],
-        };
+        let form = Form::from(value);
         if let Err(error) = self.unlock(&form) {
             return vec![Command::Error { error }];
         }
-        let mut commands = vec![Command::Close { id: Target::Modal.to_dom() }];
-        commands.extend(self.close_dialog());
+        let mut commands = self.close_dialog();
+        commands.push(self.draw_lock());
         commands.extend(if form.create { self.register() } else { self.login() });
         commands
     }
@@ -1766,9 +1749,21 @@ impl<S: Mount> event::Handler for Handler<S> {
         let mut commands = self.view_commands();
         commands.extend(self.header_commands());
         commands.push(self.preservation.draw());
-        commands.extend(appearance_commands(self.color_scheme));
-        commands.extend(language_commands(self.language));
-        commands.extend(Language::list().iter().flat_map(|&l| option_commands(l)));
+        commands.push(self.draw_lock());
+        commands.extend(object::Appearance::<
+            { Header::Appearance.number()[0] },
+            { Header::Appearance.number()[1] },
+        >::draw(self.color_scheme));
+        commands.push(
+            object::Language::<
+                { Header::Language.number()[0] },
+                { Header::Language.number()[1] },
+            >::draw(self.language),
+        );
+        commands.extend(object::Language::<
+            { Header::Language.number()[0] },
+            { Header::Language.number()[1] },
+        >::draw_options());
         let events = store::startup(STORE, &self.startup);
         let failed = !self.startup.is_empty() || self.damaged.is_some();
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
@@ -1776,7 +1771,10 @@ impl<S: Mount> event::Handler for Handler<S> {
         if !failed {
             commands.extend(self.load_commands());
         }
-        commands.push(hidden(Target::Body.to_dom(), false));
+        commands.push(Command::RemoveAttribute {
+            id:        Target::Body.to_dom(),
+            attribute: Attribute::Hidden,
+        });
         (events, commands)
     }
 
@@ -1791,7 +1789,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             Ok(commands) => commands,
             Err(error) => return (vec![], self.toast.show(notice(&error))),
         };
-        self.resources = self.count_resources();
+        self.locations = self.count_locations();
         self.fit_rectgrid();
         commands.extend(self.view_commands());
         commands.extend(self.option_commands());
@@ -1810,9 +1808,13 @@ impl<S: Mount> event::Handler for Handler<S> {
             }
             EventType::ContextMenu => (vec![], vec![]),
             EventType::Input if target == Some(Target::Zoom) => (vec![], self.zoom(&event.value)),
+            EventType::Change
+                if event.id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
+            {
+                self.save_commands()
+            }
             EventType::Change => match target {
                 Some(Target::Axis(axis)) => (vec![], self.change_axis(axis)),
-                Some(Target::Preservation) => self.save_commands(),
                 Some(Target::Import) => (
                     vec![],
                     vec![Command::ReadFile {
@@ -1823,14 +1825,20 @@ impl<S: Mount> event::Handler for Handler<S> {
                 Some(Target::Unlock) => (vec![], self.toggle_lock()),
                 Some(Target::AppearanceOption(c)) => {
                     self.color_scheme = c;
-                    (vec![], appearance_commands(c))
+                    (
+                        vec![],
+                        object::Appearance::<
+                            { Header::Appearance.number()[0] },
+                            { Header::Appearance.number()[1] },
+                        >::draw(c),
+                    )
                 }
                 _ => (vec![], vec![]),
             },
             EventType::PointerDown => (vec![], self.press(event, target)),
-            EventType::Close if target == Some(Target::Modal) => (vec![], self.close_dialog()),
+            EventType::Close if target == Some(Target::Dialog) => (vec![], self.reset_dialog()),
             EventType::Submit if target == Some(Target::Form) => match self.dialog {
-                Dialog::Unlock => (vec![], self.submit_unlock(&event.value)),
+                Some(object::Dialog::Authentication) => (vec![], self.submit_unlock(&event.value)),
                 _ => (vec![], self.submit(&event.value)),
             },
             EventType::Scroll => {
@@ -1893,54 +1901,32 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 }
 
-fn language_commands(language: Language) -> [Command; 1] {
-    let (tag, _) = language.display();
-    [Command::SetAttribute {
-        id:        Target::Html.to_dom(),
-        attribute: Attribute::Lang,
-        value:     tag.into(),
-    }]
-}
-
-fn option_commands(language: Language) -> [Command; 2] {
-    let (tag, label) = language.display();
-    let id = Target::LanguageOption(language).to_dom();
-    [
-        Command::SetAttribute {
-            id:        id.clone(),
-            attribute: Attribute::Lang,
-            value:     tag.into(),
-        },
-        Command::SetText { id, value: label.into() },
-    ]
-}
-
-fn column_of(resources: &[Record<Tag>], uid: u128) -> Option<usize> {
-    resources.iter().position(|resource| resource.uid == uid)
+fn column_of(locations: &[Record<Tag>], spatial_coverage: SpatialCoverage) -> Option<usize> {
+    locations.iter().position(|location| SpatialCoverage(location.head.get()) == spatial_coverage)
 }
 
 fn shift_cells(
-    resources: &[Record<Tag>],
-    cells: &[Place],
+    locations: &[Record<Tag>],
+    cells: &[Cell],
     day: Stamp,
-    resource: usize,
-) -> Result<Vec<Place>, &'static str> {
+    location: usize,
+) -> Result<Vec<Cell>, &'static str> {
     let first = cells.first().ok_or("予約がありません")?;
-    let target = resources.get(resource).ok_or("資源が不正です")?.uid;
-    let Some(origin) = column_of(resources, first.resource) else {
-        return Ok(vec![Place { day, resource: target }]);
+    let target = locations.get(location).ok_or("場所が不正です")?.head.get();
+    let Some(origin) = column_of(locations, first.spatial_coverage) else {
+        return Ok(vec![Cell { day, spatial_coverage: SpatialCoverage(target) }]);
     };
     let day_delta = diff(first.day, day, TimeUnit::Day);
-    let resource_delta = resource as i32 - origin as i32;
+    let location_delta = location as i32 - origin as i32;
     cells
         .iter()
-        .map(|place| {
-            let position = column_of(resources, place.resource).ok_or("資源が不正です")?;
+        .map(|cell| {
+            let position = column_of(locations, cell.spatial_coverage).ok_or("場所が不正です")?;
             let index =
-                usize::try_from(position as i32 + resource_delta).map_err(|_| "範囲外です")?;
-            let moved = resources.get(index).ok_or("範囲外です")?.uid;
-            let day = shift(place.day, TimeUnit::Day, day_delta).ok_or("範囲外です")?;
-            Ok(Place { day, resource: moved })
+                usize::try_from(position as i32 + location_delta).map_err(|_| "範囲外です")?;
+            let moved = locations.get(index).ok_or("範囲外です")?.head.get();
+            let day = shift(cell.day, TimeUnit::Day, day_delta).ok_or("範囲外です")?;
+            Ok(Cell { day, spatial_coverage: SpatialCoverage(moved) })
         })
         .collect()
 }
@@ -1948,10 +1934,10 @@ fn shift_cells(
 fn decode_form(
     value: &str,
     clock: &Clock,
-    resources: &[Record<Tag>],
+    locations: &[Record<Tag>],
     statuses: &[Record<Tag>],
     categories: &[Record<Tag>],
-) -> Result<Record<Appointment>, &'static str> {
+) -> Result<Appointment, &'static str> {
     let pairs = parse_url_search_params(value);
     let read = |name: String| {
         pairs
@@ -1960,7 +1946,7 @@ fn decode_form(
             .map(|(_, value)| value.clone())
             .ok_or("入力を読み取れません")
     };
-    let field = |field: EditField| match field.separator() {
+    let field = |field: Field| match field.separator() {
         None => read(format!("{}", field.number())),
         Some(separator) => field
             .parts()
@@ -1969,35 +1955,35 @@ fn decode_form(
             .collect::<Result<Vec<_>, _>>()
             .map(|texts| texts.join(&String::from(separator))),
     };
-    let [title, category, status, date, resource, start, end, note] = [
-        EditField::Title,
-        EditField::Category,
-        EditField::Status,
-        EditField::Date,
-        EditField::Resource,
-        EditField::Start,
-        EditField::End,
-        EditField::Note,
+    let [title, category, status, date, location, start, end, note] = [
+        Field::Title,
+        Field::Category,
+        Field::Status,
+        Field::Date,
+        Field::SpatialCoverage,
+        Field::Start,
+        Field::End,
+        Field::Note,
     ]
     .map(field);
     let (title, category, status, date) = (title?, category?, status?, date?);
-    let (resource, start, end, note) = (resource?, start?, end?, note?);
+    let (location, start, end, note) = (location?, start?, end?, note?);
     let day = parse_date(&date).map_err(|_| "日付が不正です")?;
     let start = parse_time(&start).map_err(|_| "開始時刻が不正です")?;
     let end = parse_time(&end).map_err(|_| "終了時刻が不正です")?;
     if start >= end || start < clock.start() || end > clock.end() {
         return Err("時間帯が不正です");
     }
-    let resource = option_position(resources, &resource).ok_or("資源が不正です")?;
+    let location = option_position(locations, &location).ok_or("場所が不正です")?;
     let status = option_position(statuses, &status).ok_or("状態が不正です")?;
     let category = option_position(categories, &category).ok_or("カテゴリが不正です")?;
-    let place = Place { day, resource: resources[resource].uid };
+    let cell = Cell { day, spatial_coverage: SpatialCoverage(locations[location].head.get()) };
     let category = categories[category].code.clone();
     let status = statuses[status].code.clone();
-    Ok(Record::new(0, Appointment::new(&[place], start, end, &title, &category, &status, &note)))
+    Ok(Appointment::new(&[cell], start, end, &title, &category, &status, &note))
 }
 
-fn value_commands(field: EditField, value: &str) -> Vec<Command> {
+fn value_commands(field: Field, value: &str) -> Vec<Command> {
     let texts: Vec<&str> = match field.separator() {
         None => Vec::from([value]),
         Some(separator) => value.split(separator).collect(),
@@ -2022,7 +2008,7 @@ fn option_position<T>(items: &[T], value: &str) -> Option<usize> {
     (index < items.len()).then_some(index)
 }
 
-fn column_in_px(viewport_width_in_px: f64, columns: u32, rem_in_px: f64) -> f64 {
+fn column_in_px(viewport_width_in_px: f64, columns: u16, rem_in_px: f64) -> f64 {
     let visible = viewport_width_in_px - 2.0 * AXIS_IN_REM * rem_in_px;
     (visible / f64::from(columns.max(1))).max(COLUMN_MIN_IN_REM * rem_in_px)
 }
@@ -2033,29 +2019,6 @@ fn rem(length_in_px: f64, rem_in_px: f64) -> StyleValue {
 
 fn style(id: Id, property: StyleProperty, value: StyleValue) -> Command {
     Command::SetStyle { id, property, value }
-}
-
-fn hidden(id: Id, on: bool) -> Command {
-    toggle(id, Attribute::Hidden, on)
-}
-
-fn appearance_commands(color_scheme: ColorScheme) -> Vec<Command> {
-    vec![
-        toggle(Target::AppearanceOption(color_scheme).to_dom(), Attribute::Checked, true),
-        Command::SetAttribute {
-            id:        Target::Html.to_dom(),
-            attribute: Attribute::DataColorScheme,
-            value:     String::from(color_scheme.name()),
-        },
-    ]
-}
-
-fn toggle(id: Id, attribute: Attribute, on: bool) -> Command {
-    if on {
-        Command::SetAttribute { id, attribute, value: String::new() }
-    } else {
-        Command::RemoveAttribute { id, attribute }
-    }
 }
 
 fn corner_cursor(corner: Corner) -> Option<Keyword> {
@@ -2086,7 +2049,7 @@ fn notice(error: &CalendarError) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
+    use alloc::{format, vec::Vec};
     use std::fs;
 
     use super::*;
@@ -2094,6 +2057,7 @@ mod tests {
         En, Rng, block_on,
         file_store::{FileStoreError, MemoryHandles, MemoryStore, cases::FaultInjector},
         host::{Flags, FnName, KeyName},
+        object::Identifier,
         time::pack,
     };
 
@@ -2453,22 +2417,22 @@ mod tests {
     }
 
     #[test]
-    fn an_imported_calendar_names_the_resources() {
+    fn an_imported_calendar_names_the_locations() {
         let (mut handler, _) = with_store();
         assert!(!handler.loaded());
         let (_, commands) = handler.process_response(&sample_response(1, 200));
         assert_eq!(appointments(&handler).len(), 1116);
-        assert_eq!(text_of(&commands, &Target::ResourceName(1).to_dom()).unwrap(), "Studio 1");
-        assert_eq!(text_of(&commands, &Target::ResourceName(6).to_dom()).unwrap(), "Studio 2");
-        assert_eq!(text_of(&commands, &Target::ResourceName(28).to_dom()).unwrap(), "Studio 4");
+        assert_eq!(text_of(&commands, &Target::LocationName(1).to_dom()).unwrap(), "Studio 1");
+        assert_eq!(text_of(&commands, &Target::LocationName(6).to_dom()).unwrap(), "Studio 2");
+        assert_eq!(text_of(&commands, &Target::LocationName(28).to_dom()).unwrap(), "Studio 4");
     }
 
     #[test]
-    fn view_change_keeps_loaded_resource_names() {
+    fn view_change_keeps_loaded_location_names() {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
         let commands = choose(&mut handler, Axis::Day(Day::Day));
-        assert_eq!(text_of(&commands, &Target::ResourceName(2).to_dom()).unwrap(), "Studio 2");
+        assert_eq!(text_of(&commands, &Target::LocationName(2).to_dom()).unwrap(), "Studio 2");
     }
 
     #[test]
@@ -2495,19 +2459,23 @@ mod tests {
         assert!(!handler.loaded());
     }
 
-    fn entry(id: u32, day: Stamp, resource: u128, start: u32, end: u32) -> Record<Appointment> {
-        Record::new(
-            id,
-            Appointment::new(
-                &[Place { day, resource }],
-                at(start),
-                at(end),
-                &format!("t{id}"),
-                CATEGORY_CODE,
-                STATUS_CODE,
-                "",
-            ),
-        )
+    fn entry(
+        id: u32,
+        day: Stamp,
+        location: u128,
+        start: u32,
+        end: u32,
+    ) -> (u32, Record<Appointment>) {
+        let appointment = Appointment::new(
+            &[Cell { day, spatial_coverage: SpatialCoverage(identifier(location)) }],
+            at(start),
+            at(end),
+            &format!("t{id}"),
+            CATEGORY_CODE,
+            STATUS_CODE,
+            "",
+        );
+        (id, Record::new(appointment))
     }
 
     const STATUS_KEY: u32 = 900;
@@ -2516,36 +2484,36 @@ mod tests {
     const CATEGORY_CODE: &str = "c";
 
     fn appointments<S: Mount>(handler: &Handler<S>) -> Vec<Record<Appointment>> {
-        handler.appointments()
+        handler.store.as_ref().and_then(|store| object::list(store).ok()).unwrap_or_default()
     }
 
-    fn load(handler: &mut Handler<MemoryStore>, appointments: Vec<Record<Appointment>>) {
+    fn identifier(value: u128) -> Identifier {
+        Identifier::from(value.to_le_bytes())
+    }
+
+    fn location(id: u32, label: &str) -> Record<Tag> {
+        let mut record = Record::new(Tag::new(Parent::Location, "", label));
+        record.head.set(identifier(u128::from(id)));
+        record
+    }
+
+    fn load(handler: &mut Handler<MemoryStore>, appointments: Vec<(u32, Record<Appointment>)>) {
         let mut backend =
             handler.store.take().unwrap_or_else(|| MemoryStore::new(MemoryHandles::new()).unwrap());
         let store = &mut backend;
         for id in 101..105u32 {
-            let uid = u128::from(id);
-            object::set(
-                store,
-                &Record::new(
-                    id,
-                    Tag::new(Parent::Resource, uid, "", &format!("Studio {}", id - 100)),
-                ),
-            );
+            store.encode(id, &location(id, &format!("Studio {}", id - 100)));
         }
-        object::set(store, &Record::new(STATUS_KEY, Tag::new(Parent::Status, 0, STATUS_CODE, "D")));
-        object::set(
-            store,
-            &Record::new(CATEGORY_KEY, Tag::new(Parent::Category, 0, CATEGORY_CODE, "C")),
-        );
-        for entry in &appointments {
-            object::set(store, entry);
+        store.encode(STATUS_KEY, &Record::new(Tag::new(Parent::Status, STATUS_CODE, "D")));
+        store.encode(CATEGORY_KEY, &Record::new(Tag::new(Parent::Category, CATEGORY_CODE, "C")));
+        for (id, entry) in &appointments {
+            store.encode(*id, entry);
         }
         store.save().unwrap();
         handler.attach(backend);
     }
 
-    fn card_box(commands: &[Command], n: u32) -> Option<(f32, f32, f32, f32)> {
+    fn card_box(commands: &[Command], n: u16) -> Option<(f32, f32, f32, f32)> {
         let length = |property: StyleProperty| {
             commands.iter().find_map(|command| match command {
                 Command::SetStyle { id, property: p, value }
@@ -2575,7 +2543,7 @@ mod tests {
             .iter()
             .filter(|command| {
                 matches!(command, Command::RemoveAttribute { id, attribute: Attribute::Hidden }
-                    if id.0.len() == 4 && id.0[2].n == Some(4))
+                    if id.0.len() == 4 && id.0[2].n == 4)
             })
             .count()
     }
@@ -2630,13 +2598,13 @@ mod tests {
         assert_eq!(shown_count(&handler.card_commands()), 3);
         let commands = choose(&mut handler, Axis::Day(Day::Day));
         assert_eq!(shown_count(&commands), 1);
-        let hidden_cards: Vec<u32> = commands
+        let hidden_cards: Vec<u16> = commands
             .iter()
             .filter_map(|command| match command {
                 Command::SetAttribute { id, attribute: Attribute::Hidden, .. }
-                    if id.0.len() == 4 && id.0[2].n == Some(4) =>
+                    if id.0.len() == 4 && id.0[2].n == 4 =>
                 {
-                    id.0[3].n
+                    Some(id.0[3].n)
                 }
                 _ => None,
             })
@@ -2669,7 +2637,7 @@ mod tests {
         let (_, commands) = handler.process_response(&sample_response(1, 200));
         let expected = appointments(&handler)
             .iter()
-            .flat_map(|a| a.places.iter())
+            .flat_map(|a| a.cells.iter())
             .filter(|cell| (0..7).contains(&diff(today(), cell.day, TimeUnit::Day)))
             .count();
         assert!(expected > 0);
@@ -2689,15 +2657,12 @@ mod tests {
     }
 
     #[test]
-    fn the_column_axis_follows_the_resources_in_the_store() {
+    fn the_column_axis_follows_the_locations_in_the_store() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         assert_eq!(handler.columns(), 0);
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         for id in 1..=2u32 {
-            object::set(
-                &mut store,
-                &Record::new(id, Tag::new(Parent::Resource, u128::from(id), "", "r")),
-            );
+            store.encode(id, &location(id, "r"));
         }
         store.save().unwrap();
         handler.attach(store);
@@ -2710,7 +2675,7 @@ mod tests {
             commands.iter().any(|command| {
                 matches!(command,
                 Command::RemoveAttribute { id, attribute: Attribute::Hidden }
-                    if *id == Target::Resource(n).to_dom())
+                    if *id == Target::Location(n).to_dom())
             })
         };
         assert!(shown(14) && !shown(15));
@@ -2719,10 +2684,7 @@ mod tests {
 
         let store = handler.store.as_mut().unwrap();
         for id in 3..=9u32 {
-            object::set(
-                store,
-                &Record::new(id, Tag::new(Parent::Resource, u128::from(id), "", "r")),
-            );
+            store.encode(id, &location(id, "r"));
         }
         let store = handler.store.take().unwrap();
         handler.attach(store);
@@ -2740,13 +2702,13 @@ mod tests {
             ))
         );
         assert!(html.contains(&format!(
-            "var(--head-title) var(--head-resource) calc({ROW_IN_REM}rem * {})",
+            "var(--head-title) var(--head-location) calc({ROW_IN_REM}rem * {})",
             CLOCK.count()
         )));
         assert!(css.contains(&format!("--column-width:  {COLUMN_MIN_IN_REM}rem")));
         assert!(css.contains(&format!("--axis-width:    {AXIS_IN_REM}rem")));
         assert!(css.contains("--head-title:    2rem"));
-        assert!(css.contains("--head-resource: 3rem"));
+        assert!(css.contains("--head-location: 3rem"));
         assert_eq!(HEAD_IN_REM, 2.0 + 3.0);
     }
 
@@ -2779,7 +2741,7 @@ mod tests {
         (handler, base)
     }
 
-    fn grab<S: Mount>(handler: &mut Handler<S>, n: u32) -> (f64, f64) {
+    fn grab<S: Mount>(handler: &mut Handler<S>, n: u16) -> (f64, f64) {
         let (ox, oy) = grid_origin();
         let (x, y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
         handler.process_canvas(
@@ -2797,7 +2759,7 @@ mod tests {
         handler.process_gesture(&Gesture::DragEnd, &pointer(), None).1
     }
 
-    fn translate_of(commands: &[Command], n: u32) -> Option<(f32, f32)> {
+    fn translate_of(commands: &[Command], n: u16) -> Option<(f32, f32)> {
         commands.iter().find_map(|command| match command {
             Command::SetStyle { id, property: StyleProperty::Translate, value }
                 if *id == Target::Card(n).to_dom() =>
@@ -2850,8 +2812,8 @@ mod tests {
         drag_to(&mut handler, pointer_x, pointer_y);
         let commands = end(&mut handler);
         let moved = &appointments(&handler)[0];
-        assert_eq!(moved.places[0].day, after(base, 2));
-        assert_eq!(moved.places[0].resource, 103);
+        assert_eq!(moved.cells[0].day, after(base, 2));
+        assert_eq!(moved.cells[0].spatial_coverage, SpatialCoverage(identifier(103)));
         assert_eq!((moved.start, moved.end), (at(540 + 150), at(540 + 210)));
         assert_eq!(shown_count(&commands), 2);
         assert!(matches!(
@@ -2905,8 +2867,8 @@ mod tests {
             let commands = end(&mut handler);
             let unchanged = &appointments(&handler)[0];
             assert_eq!(
-                (unchanged.places[0].day, unchanged.places[0].resource, unchanged.start),
-                (base, 101, at(600))
+                (unchanged.cells[0].day, unchanged.cells[0].spatial_coverage, unchanged.start),
+                (base, SpatialCoverage(identifier(101)), at(600))
             );
             assert_eq!(translate_of(&commands, 1), Some((0.0, 112.0)));
             grab(&mut handler, 1);
@@ -2922,7 +2884,7 @@ mod tests {
         assert!(handler.drag.is_none());
         assert_eq!(translate_of(&commands, 1), Some((0.0, 112.0)));
         let unchanged = &appointments(&handler)[0];
-        assert_eq!((unchanged.places[0].day, unchanged.start), (base, at(600)));
+        assert_eq!((unchanged.cells[0].day, unchanged.start), (base, at(600)));
     }
 
     #[test]
@@ -2950,19 +2912,22 @@ mod tests {
         drag_to(&mut handler, ox + column_in_px * 3.0 + 5.0, oy + 4.0 * ROW_PX + GRAB_Y);
         end(&mut handler);
         let moved = &appointments(&handler)[0];
-        assert_eq!((moved.places[0].day, moved.places[0].resource), (base, 104));
+        assert_eq!(
+            (moved.cells[0].day, moved.cells[0].spatial_coverage),
+            (base, SpatialCoverage(identifier(104)))
+        );
     }
 
     #[test]
     fn dropping_on_every_unit_of_every_view_resolves_like_the_column_axis() {
         for (view, days) in
-            [(Axis::Day(Day::Day), 1u32), (Axis::Day(Day::ThreeDays), 3), (Axis::Day(Day::Week), 7)]
+            [(Axis::Day(Day::Day), 1u16), (Axis::Day(Day::ThreeDays), 3), (Axis::Day(Day::Week), 7)]
         {
             let base = today();
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
             load(&mut handler, vec![entry(1, base, 101, 600, 660)]);
             choose(&mut handler, view);
-            let axis = Grid::new(days, handler.resources, handler.clock);
+            let axis = Grid::new(days, handler.locations, handler.clock);
             let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
             let (ox, oy) = grid_origin();
             for unit in 0..axis.columns() {
@@ -2977,13 +2942,13 @@ mod tests {
                 let moved = &appointments(&handler)[0];
                 let cell = axis.cell(unit).unwrap();
                 assert_eq!(
-                    moved.places[0].day,
+                    moved.cells[0].day,
                     after(base, i64::from(cell.day)),
                     "view {days} unit {unit}"
                 );
                 assert_eq!(
-                    moved.places[0].resource,
-                    101 + u128::from(cell.resource),
+                    moved.cells[0].spatial_coverage,
+                    SpatialCoverage(identifier(101 + u128::from(cell.spatial_coverage))),
                     "view {days} unit {unit}"
                 );
                 assert_eq!(moved.start, at(600));
@@ -2997,28 +2962,34 @@ mod tests {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![]);
         let week = handler.grid();
-        let bx = week.bbox(Cell { day: 1, resource: 1 }, at(600), at(660)).unwrap();
-        assert_eq!(week.resolve(&bx).unwrap().cells, [Cell { day: 1, resource: 1 }]);
+        let bx = week.bbox(grid::Cell { day: 1, spatial_coverage: 1 }, at(600), at(660)).unwrap();
+        assert_eq!(week.resolve(&bx).unwrap().cells, [grid::Cell { day: 1, spatial_coverage: 1 }]);
         choose(&mut handler, Axis::Day(Day::Day));
         assert!(handler.grid().resolve(&bx).is_none());
         choose(&mut handler, Axis::Day(Day::Week));
-        assert_eq!(handler.grid().resolve(&bx).unwrap().cells, [Cell { day: 1, resource: 1 }]);
+        assert_eq!(
+            handler.grid().resolve(&bx).unwrap().cells,
+            [grid::Cell { day: 1, spatial_coverage: 1 }]
+        );
     }
 
     fn multi_fixture(view: Axis) -> (Handler<MemoryStore>, Stamp) {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
-        let mut spanning = entry(1, base, 102, 600, 660);
-        let mut cells = spanning.places.clone();
-        cells.push(Place { day: base, resource: 103 });
-        spanning.places = cells;
-        load(&mut handler, vec![spanning]);
+        let (id, mut spanning) = entry(1, base, 102, 600, 660);
+        let mut cells = spanning.cells.clone();
+        cells.push(Cell {
+            day:              base,
+            spatial_coverage: SpatialCoverage(identifier(103)),
+        });
+        spanning.cells = cells;
+        load(&mut handler, vec![(id, spanning)]);
         choose(&mut handler, view);
         handler.card_commands();
         (handler, base)
     }
 
-    fn drag_piece<S: Mount>(handler: &mut Handler<S>, n: u32, from_unit: u32, to_unit: u32) {
+    fn drag_piece<S: Mount>(handler: &mut Handler<S>, n: u16, from_unit: u16, to_unit: u16) {
         let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
         let (ox, oy) = grid_origin();
         let y = oy + 4.0 * ROW_PX + GRAB_Y;
@@ -3034,12 +3005,12 @@ mod tests {
         end(handler);
     }
 
-    fn places<S: Mount>(handler: &Handler<S>) -> Vec<(Stamp, u128)> {
+    fn cells_of<S: Mount>(handler: &Handler<S>) -> Vec<(Stamp, u128)> {
         appointments(handler)[0]
-            .places
+            .cells
             .clone()
             .iter()
-            .map(|place| (place.day, place.resource))
+            .map(|cell| (cell.day, u128::from_le_bytes(cell.spatial_coverage.0.into())))
             .collect()
     }
 
@@ -3062,19 +3033,19 @@ mod tests {
         let base = today();
         let (mut handler, _) = multi_fixture(Axis::Day(Day::Week));
         drag_piece(&mut handler, 2, 2, 3);
-        assert_eq!(places(&handler), [(base, 103), (base, 104)]);
+        assert_eq!(cells_of(&handler), [(base, 103), (base, 104)]);
 
         let (mut handler, _) = multi_fixture(Axis::Day(Day::Week));
         drag_piece(&mut handler, 1, 1, 0);
-        assert_eq!(places(&handler), [(base, 101), (base, 102)]);
+        assert_eq!(cells_of(&handler), [(base, 101), (base, 102)]);
     }
 
     #[test]
-    fn a_shift_past_the_last_resource_continues_into_the_next_day() {
+    fn a_shift_past_the_last_location_continues_into_the_next_day() {
         let base = today();
         let (mut handler, _) = multi_fixture(Axis::Day(Day::Week));
         drag_piece(&mut handler, 1, 1, 3);
-        assert_eq!(places(&handler), [(base, 104), (after(base, 1), 101)]);
+        assert_eq!(cells_of(&handler), [(base, 104), (after(base, 1), 101)]);
         let commands = handler.card_commands();
         assert_eq!(shown_count(&commands), 2);
     }
@@ -3083,35 +3054,38 @@ mod tests {
     fn a_cell_outside_the_view_still_moves_with_the_others() {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
-        let mut crossing = entry(1, base, 104, 600, 660);
-        let mut cells = crossing.places.clone();
-        cells.push(Place { day: after(base, 1), resource: 101 });
-        crossing.places = cells;
-        load(&mut handler, vec![crossing]);
+        let (id, mut crossing) = entry(1, base, 104, 600, 660);
+        let mut cells = crossing.cells.clone();
+        cells.push(Cell {
+            day:              after(base, 1),
+            spatial_coverage: SpatialCoverage(identifier(101)),
+        });
+        crossing.cells = cells;
+        load(&mut handler, vec![(id, crossing)]);
         choose(&mut handler, Axis::Day(Day::Day));
         let commands = handler.card_commands();
         assert_eq!(shown_count(&commands), 1);
         drag_piece(&mut handler, 1, 3, 0);
-        assert_eq!(places(&handler), [(base, 101), (base, 102)]);
+        assert_eq!(cells_of(&handler), [(base, 101), (base, 102)]);
     }
 
     #[test]
     fn dragging_a_multi_cell_card_back_to_its_own_cell_changes_nothing() {
         let (mut handler, _) = multi_fixture(Axis::Day(Day::Week));
-        let before = places(&handler);
+        let before = cells_of(&handler);
         drag_piece(&mut handler, 2, 2, 2);
-        assert_eq!(places(&handler), before);
+        assert_eq!(cells_of(&handler), before);
     }
 
-    fn lone(unit_resource: u32) -> Handler<MemoryStore> {
+    fn lone(unit_location: u32) -> Handler<MemoryStore> {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
-        load(&mut handler, vec![entry(1, base, u128::from(unit_resource), 600, 660)]);
+        load(&mut handler, vec![entry(1, base, u128::from(unit_location), 600, 660)]);
         handler.card_commands();
         handler
     }
 
-    fn press_local<S: Mount>(handler: &mut Handler<S>, n: u32, x: f64, y: f64) -> Vec<Command> {
+    fn press_local<S: Mount>(handler: &mut Handler<S>, n: u16, x: f64, y: f64) -> Vec<Command> {
         let (ox, oy) = grid_origin();
         handler
             .process_canvas(
@@ -3181,7 +3155,7 @@ mod tests {
         drag_by(&mut handler, 0.0, 2.0 * ROW_PX);
         end(&mut handler);
         assert_eq!(times(&handler), (600, 690));
-        assert_eq!(places(&handler), [(today(), 102)]);
+        assert_eq!(cells_of(&handler), [(today(), 102)]);
     }
 
     #[test]
@@ -3253,7 +3227,7 @@ mod tests {
         press_local(&mut handler, 1, 157.0, 168.0);
         drag_by(&mut handler, 2.0 * COLUMN_MIN_PX, 0.0);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 102), (base, 103), (base, 104)]);
+        assert_eq!(cells_of(&handler), [(base, 102), (base, 103), (base, 104)]);
         assert_eq!(times(&handler), (600, 660));
     }
 
@@ -3265,7 +3239,7 @@ mod tests {
         drag_by(&mut handler, 4.0 * COLUMN_MIN_PX, 0.0);
         end(&mut handler);
         assert_eq!(
-            places(&handler),
+            cells_of(&handler),
             [(base, 102), (base, 103), (base, 104), (after(base, 1), 101), (after(base, 1), 102)]
         );
     }
@@ -3277,7 +3251,7 @@ mod tests {
         press_local(&mut handler, 1, 83.0, 168.0);
         drag_by(&mut handler, -COLUMN_MIN_PX, 0.0);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 101), (base, 102)]);
+        assert_eq!(cells_of(&handler), [(base, 101), (base, 102)]);
     }
 
     #[test]
@@ -3288,7 +3262,7 @@ mod tests {
         assert_eq!(resize_corner(&handler), Some([Some(false), None]));
         drag_by(&mut handler, -COLUMN_MIN_PX, 0.0);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 102)]);
+        assert_eq!(cells_of(&handler), [(base, 102)]);
     }
 
     #[test]
@@ -3298,7 +3272,7 @@ mod tests {
         press_local(&mut handler, 1, 157.0, 221.0);
         drag_by(&mut handler, COLUMN_MIN_PX, 2.0 * ROW_PX);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 102), (base, 103)]);
+        assert_eq!(cells_of(&handler), [(base, 102), (base, 103)]);
         assert_eq!(times(&handler), (600, 690));
     }
 
@@ -3336,11 +3310,14 @@ mod tests {
         let base = today();
         let make = || {
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
-            let mut crossing = entry(1, base, 104, 600, 660);
-            let mut cells = crossing.places.clone();
-            cells.push(Place { day: after(base, 1), resource: 101 });
-            crossing.places = cells;
-            load(&mut handler, vec![crossing]);
+            let (id, mut crossing) = entry(1, base, 104, 600, 660);
+            let mut cells = crossing.cells.clone();
+            cells.push(Cell {
+                day:              after(base, 1),
+                spatial_coverage: SpatialCoverage(identifier(101)),
+            });
+            crossing.cells = cells;
+            load(&mut handler, vec![(id, crossing)]);
             choose(&mut handler, Axis::Day(Day::Day));
             handler.card_commands();
             handler
@@ -3350,7 +3327,7 @@ mod tests {
         press_local(&mut handler, 1, 3.0 * column_in_px + 100.0, 221.0);
         drag_by(&mut handler, 0.0, ROW_PX);
         end(&mut handler);
-        assert_eq!(places(&handler), [(base, 104), (after(base, 1), 101)]);
+        assert_eq!(cells_of(&handler), [(base, 104), (after(base, 1), 101)]);
         assert_eq!(times(&handler), (600, 675));
 
         let mut handler = make();
@@ -3359,7 +3336,7 @@ mod tests {
         drag_by(&mut handler, -2.0 * column_in_px, 0.0);
         end(&mut handler);
         assert_eq!(
-            places(&handler),
+            cells_of(&handler),
             [(base, 102), (base, 103), (base, 104), (after(base, 1), 101)]
         );
     }
@@ -3401,7 +3378,7 @@ mod tests {
         drag_by(&mut handler, COLUMN_MIN_PX, 3.0 * ROW_PX);
         let commands = handler.process_gesture(&Gesture::DragCancel, &pointer(), None).1;
         assert_eq!(times(&handler), (600, 660));
-        assert_eq!(places(&handler), [(today(), 102)]);
+        assert_eq!(cells_of(&handler), [(today(), 102)]);
         assert_eq!(translate_of(&commands, 1), Some((COLUMN_MIN_PX as f32, 112.0)));
         assert!(commands.iter().any(|command| matches!(
             command,
@@ -3424,17 +3401,39 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn the_preservation_checkbox_is_the_sync_facet_in_the_html() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/calendar/index.html"
+        ))
+        .unwrap();
+        let name = Preservation::<{ Header::Preservation.number()[0] }>::to_dom()
+            .0
+            .iter()
+            .map(|segment| {
+                let tag = format!("{:?}", segment.tag).to_lowercase();
+                if segment.n == 0 { tag } else { format!("{tag}-{}", segment.n) }
+            })
+            .collect::<Vec<String>>()
+            .join("_");
+        let at = html.find(&format!("id=\"{name}\"")).expect(&name);
+        let start = html[..at].rfind('<').unwrap();
+        let tag = &html[start..at + html[at..].find('>').unwrap()];
+        assert!(tag.contains("data-facet=\"sync\""), "{tag}");
+    }
+
     fn sync_checks(commands: &[Command]) -> Vec<bool> {
         commands
             .iter()
             .filter_map(|command| match command {
                 Command::SetAttribute { id, attribute: Attribute::Checked, .. }
-                    if *id == Target::Preservation.to_dom() =>
+                    if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
                 {
                     Some(true)
                 }
                 Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                    if *id == Target::Preservation.to_dom() =>
+                    if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
                 {
                     Some(false)
                 }
@@ -3503,11 +3502,11 @@ mod tests {
 
     fn drag_first_card_by<S: Mount>(handler: &mut Handler<S>, dy: f64) -> (u32, Length) {
         handler.card_commands();
-        let (index, base) = {
+        let (id, base) = {
             let placed = handler.placed.borrow();
-            (placed[0].key, placed[0].base)
+            (placed[0].id, placed[0].base)
         };
-        let before = appointment_of(handler, index).start;
+        let before = appointment_of(handler, id).start;
         let (ox, oy) = grid_origin();
         handler.process_canvas(
             &pointer_down(
@@ -3519,19 +3518,19 @@ mod tests {
         );
         drag_by(handler, 0.0, dy);
         end(handler);
-        (index, before)
+        (id, before)
     }
 
     fn committed_appointments(disk: &MemoryHandles) -> Vec<Record<Appointment>> {
         object::list::<Appointment>(&MemoryStore::new(disk.clone()).unwrap()).unwrap()
     }
 
-    fn committed(disk: &MemoryHandles, key: u32) -> Record<Appointment> {
-        object::get::<Appointment>(&MemoryStore::new(disk.clone()).unwrap(), key).unwrap()
+    fn committed(disk: &MemoryHandles, id: u32) -> Record<Appointment> {
+        MemoryStore::new(disk.clone()).unwrap().decode(id).unwrap()
     }
 
-    fn appointment_of<S: Mount>(handler: &Handler<S>, key: u32) -> Record<Appointment> {
-        handler.appointment(key).unwrap()
+    fn appointment_of<S: Mount>(handler: &Handler<S>, id: u32) -> Record<Appointment> {
+        handler.appointment(id).unwrap()
     }
 
     #[test]
@@ -3556,7 +3555,7 @@ mod tests {
         assert_eq!(appointments(&second).len(), 1116);
         let (_, commands) = second.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(text_of(&commands, &Target::ResourceName(1).to_dom()).unwrap(), "Studio 1");
+        assert_eq!(text_of(&commands, &Target::LocationName(1).to_dom()).unwrap(), "Studio 1");
         assert!(shown_count(&commands) > 0);
     }
 
@@ -3564,40 +3563,40 @@ mod tests {
     fn an_edit_is_pending_until_save_and_survives_a_reload_only_after_it() {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
-        let (index, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
-        let after = appointment_of(&handler, index).start;
+        let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let after = appointment_of(&handler, id).start;
         assert_eq!(minutes(after), minutes(before) + 30);
         assert!(handler.dirty());
         assert_eq!(pending(&handler), 1);
-        assert_eq!(committed(&disk, index).start, before);
+        assert_eq!(committed(&disk, id).start, before);
 
         save_pressed(&mut handler);
         assert!(!handler.dirty());
         assert_eq!(pending(&handler), 0);
-        assert_eq!(committed(&disk, index).start, after);
+        assert_eq!(committed(&disk, id).start, after);
 
         let mut reloaded = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         reloaded.attach(MemoryStore::new(disk).unwrap());
-        assert_eq!(appointment_of(&reloaded, index).start, after);
+        assert_eq!(appointment_of(&reloaded, id).start, after);
     }
 
     #[test]
     fn an_unsaved_edit_is_gone_after_a_reload() {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
-        let (index, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
         let mut reloaded = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         reloaded.attach(MemoryStore::new(disk).unwrap());
-        assert_eq!(appointment_of(&reloaded, index).start, before);
+        assert_eq!(appointment_of(&reloaded, id).start, before);
     }
 
     #[test]
     fn discard_restores_the_saved_state_and_redraws() {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
-        let (index, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
         let commands = handler.discard_commands().1;
-        assert_eq!(appointment_of(&handler, index).start, before);
+        assert_eq!(appointment_of(&handler, id).start, before);
         assert!(!handler.dirty());
         assert_eq!(pending(&handler), 0);
         assert_eq!(sync_checks(&commands), [true]);
@@ -3611,7 +3610,7 @@ mod tests {
         })
     }
 
-    fn field_value(commands: &[Command], field: EditField) -> String {
+    fn field_value(commands: &[Command], field: Field) -> String {
         let texts: Vec<String> = field
             .controls()
             .into_iter()
@@ -3626,15 +3625,15 @@ mod tests {
         grab(&mut handler, 1);
         let (_, commands) = handler.process_gesture(&Gesture::Tap, &pointer(), None);
         let first = appointments(&handler)[0].clone();
-        assert_eq!(field_value(&commands, EditField::Title), first.title.clone());
+        assert_eq!(field_value(&commands, Field::Title), first.title.clone());
         assert_eq!(
-            field_value(&commands, EditField::Date),
+            field_value(&commands, Field::Date),
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
         );
-        assert_eq!(field_value(&commands, EditField::Resource), "1");
-        assert_eq!(field_value(&commands, EditField::Start), "10:00");
+        assert_eq!(field_value(&commands, Field::SpatialCoverage), "1");
+        assert_eq!(field_value(&commands, Field::Start), "10:00");
         assert!(
-            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Modal.to_dom())
+            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Dialog.to_dom())
         );
         assert!(!handler.dirty());
     }
@@ -3649,8 +3648,8 @@ mod tests {
         handler.process_gesture(&Gesture::Tap, &pointer(), None).1
     }
 
-    fn form_query(title: &str, date: &str, resource: u32, start: &str, end: &str) -> String {
-        let parted = |field: EditField, value: &str| {
+    fn form_query(title: &str, date: &str, location: u32, start: &str, end: &str) -> String {
+        let parted = |field: Field, value: &str| {
             let separator = field.separator().unwrap();
             let pairs: Vec<String> = field
                 .parts()
@@ -3660,12 +3659,9 @@ mod tests {
                 .collect();
             pairs.join("&")
         };
-        let (date, start, end) = (
-            parted(EditField::Date, date),
-            parted(EditField::Start, start),
-            parted(EditField::End, end),
-        );
-        format!("1={title}&2=1&3=1&{date}&5={resource}&{start}&{end}&8=n")
+        let (date, start, end) =
+            (parted(Field::Date, date), parted(Field::Start, start), parted(Field::End, end));
+        format!("1={title}&2=1&3=1&{date}&5={location}&{start}&{end}&8=n")
     }
 
     fn submit<S: Mount>(handler: &mut Handler<S>, query: &str) -> Vec<Command> {
@@ -3681,18 +3677,18 @@ mod tests {
     fn tapping_an_empty_cell_opens_a_new_form_at_that_slot() {
         let (mut handler, base) = drag_fixture();
         let commands = tap_empty(&mut handler, 2.0, 4.0);
-        assert_eq!(field_value(&commands, EditField::Title), "");
+        assert_eq!(field_value(&commands, Field::Title), "");
         assert_eq!(
-            field_value(&commands, EditField::Date),
+            field_value(&commands, Field::Date),
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
         );
-        assert_eq!(field_value(&commands, EditField::Resource), "3");
-        assert_eq!(field_value(&commands, EditField::Start), "10:00");
-        assert_eq!(field_value(&commands, EditField::End), "11:00");
+        assert_eq!(field_value(&commands, Field::SpatialCoverage), "3");
+        assert_eq!(field_value(&commands, Field::Start), "10:00");
+        assert_eq!(field_value(&commands, Field::End), "11:00");
         assert!(
-            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Modal.to_dom())
+            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Dialog.to_dom())
         );
-        assert!(matches!(handler.editing, Some(Editing::New(_))));
+        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(Entry::New(_)))));
     }
 
     fn drag_create(
@@ -3719,11 +3715,11 @@ mod tests {
     fn dragging_over_empty_cells_opens_a_form_for_the_range() {
         let (mut handler, base) = drag_fixture();
         let commands = drag_create(&mut handler, (2.0, 8.0), (2.0, 11.0));
-        assert_eq!(field_value(&commands, EditField::Start), "11:00");
-        assert_eq!(field_value(&commands, EditField::End), "12:00");
-        assert_eq!(field_value(&commands, EditField::Resource), "3");
+        assert_eq!(field_value(&commands, Field::Start), "11:00");
+        assert_eq!(field_value(&commands, Field::End), "12:00");
+        assert_eq!(field_value(&commands, Field::SpatialCoverage), "3");
         assert_eq!(
-            field_value(&commands, EditField::Date),
+            field_value(&commands, Field::Date),
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
         );
         assert!(commands.iter().any(|c| matches!(c,
@@ -3735,12 +3731,21 @@ mod tests {
     fn dragging_upward_and_across_columns_makes_a_multi_cell_appointment() {
         let (mut handler, base) = drag_fixture();
         drag_create(&mut handler, (5.0, 14.0), (2.0, 10.0));
-        let Some(Editing::New(cells)) = handler.editing.clone() else {
+        let Some(object::Dialog::Entry(Entry::New(cells))) = handler.dialog.clone() else {
             panic!("no new form");
         };
         assert_eq!(cells.len(), 4);
-        assert_eq!(cells[0], Place { day: base, resource: 103 });
-        assert_eq!(cells[3], Place { day: after(base, 1), resource: 102 });
+        assert_eq!(
+            cells[0],
+            Cell { day: base, spatial_coverage: SpatialCoverage(identifier(103)) }
+        );
+        assert_eq!(
+            cells[3],
+            Cell {
+                day:              after(base, 1),
+                spatial_coverage: SpatialCoverage(identifier(102)),
+            }
+        );
         let query = form_query(
             "Span",
             &display(base, Language::Ja, YEAR_DAY, Format::Iso),
@@ -3751,7 +3756,7 @@ mod tests {
         submit(&mut handler, &query);
         let all = appointments(&handler);
         let added = all.last().unwrap();
-        assert_eq!(added.places.len(), 4);
+        assert_eq!(added.cells.len(), 4);
         assert_eq!((added.start, added.end), (at(750), at(870)));
     }
 
@@ -3759,7 +3764,7 @@ mod tests {
     fn a_small_drag_in_one_slot_behaves_like_a_tap() {
         let (mut handler, _) = drag_fixture();
         let commands = drag_create(&mut handler, (2.0, 8.0), (2.0, 8.0));
-        assert_eq!(field_value(&commands, EditField::End), "12:00");
+        assert_eq!(field_value(&commands, Field::End), "12:00");
     }
 
     #[test]
@@ -3796,7 +3801,7 @@ mod tests {
                 (Target::TimeAxis.to_dom(), String::from("var(--head-height) repeat(44, 3rem)")),
                 (
                     Target::Surface.to_dom(),
-                    String::from("var(--head-title) var(--head-resource) calc(3rem * 44)")
+                    String::from("var(--head-title) var(--head-location) calc(3rem * 44)")
                 ),
             ]
         );
@@ -3821,8 +3826,8 @@ mod tests {
         );
         drag_to(&mut handler, ox + 10.0, oy + 7.0 * slot + 3.0);
         let commands = end(&mut handler);
-        assert_eq!(field_value(&commands, EditField::Start), "10:15");
-        assert_eq!(field_value(&commands, EditField::End), "11:00");
+        assert_eq!(field_value(&commands, Field::Start), "10:15");
+        assert_eq!(field_value(&commands, Field::End), "11:00");
     }
 
     #[test]
@@ -3855,6 +3860,7 @@ mod tests {
         let all = appointments(&handler);
         assert_eq!(all.len(), before + 1);
         let added = all.last().unwrap();
+        let id = *handler.appointment_ids().last().unwrap();
         assert_eq!((added.title.as_str(), added.start, added.end), ("Neo", open, close));
         assert_eq!(
             (added.category.clone(), added.status.clone()),
@@ -3863,20 +3869,19 @@ mod tests {
                 handler.tags(Parent::Status)[0].code.clone()
             )
         );
-        assert_ne!(added.uid, 0);
+        assert_ne!(added.head.get::<Identifier>(), Identifier::ZERO);
         assert_eq!(
-            added.head.created,
+            added.head.get::<object::Created>().0,
             from_unix_timestamp_in_ms(handler.now_in_ms as i64, Zone::ZERO),
             "a new record is created now"
         );
         assert!(handler.dirty());
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert!(pending(&handler) == 1);
-        assert!(matches!(handler.dialog, Dialog::None));
-        let key = added.id;
-        let saved = object::get::<Appointment>(handler.store.as_ref().unwrap(), key).unwrap();
+        assert!(handler.dialog.is_none());
+        let saved: Record<Appointment> = handler.store.as_ref().unwrap().decode(id).unwrap();
         assert_eq!(
-            saved.head.modified,
+            saved.head.get::<object::Modified>().0,
             from_unix_timestamp_in_ms(handler.now_in_ms as i64, Zone::ZERO)
         );
     }
@@ -3894,26 +3899,25 @@ mod tests {
         );
         let missing = query.replace("&8=n", "");
         let commands = submit(&mut handler, &missing);
-        assert_eq!(
-            text_of(&commands, &Target::EditMessage.to_dom()).unwrap(),
-            "入力を読み取れません"
-        );
+        assert_eq!(text_of(&commands, &Target::Message.to_dom()).unwrap(), "入力を読み取れません");
         assert_eq!(appointments(&handler).len(), 2);
-        assert!(matches!(handler.dialog, Dialog::Edit));
+        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
     }
 
     #[test]
     fn clicking_the_backdrop_closes_the_modal() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
-        let commands = press(&mut handler, Target::Modal.to_dom());
+        let commands = press(&mut handler, Target::Dialog.to_dom());
         assert!(matches!(commands.as_slice(), [Command::Close { .. }]));
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
     }
 
     fn modal_closed<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
-        let event =
-            CanvasEvent { event_type: EventType::Close, ..click(Target::Modal.to_dom(), 0.0, 0.0) };
+        let event = CanvasEvent {
+            event_type: EventType::Close,
+            ..click(Target::Dialog.to_dom(), 0.0, 0.0)
+        };
         handler.process_canvas(&event, &pointer()).1
     }
 
@@ -3921,30 +3925,33 @@ mod tests {
     fn closing_the_dialog_natively_clears_the_editing_state() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
-        assert!(matches!(handler.dialog, Dialog::Edit));
+        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
         assert!(modal_closed(&mut handler).is_empty());
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
     }
 
     #[test]
     fn the_close_echo_of_an_app_closed_dialog_changes_nothing() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
-        press(&mut handler, Target::Modal.to_dom());
-        assert!(matches!(handler.dialog, Dialog::None));
+        press(&mut handler, Target::Dialog.to_dom());
+        assert!(handler.dialog.is_none());
         assert!(modal_closed(&mut handler).is_empty());
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
     }
 
     #[test]
     fn the_dialog_follows_its_opener_and_each_form_reads_only_its_own_fields() {
-        let credentials: Vec<(Id, Id)> = Field::list()
+        let credentials: Vec<(Id, Id)> = Authentication::list()
             .iter()
-            .map(|&field| {
-                (Target::Credential(field).to_dom(), Target::CredentialInput(field).to_dom())
+            .map(|&authentication| {
+                (
+                    authentication.to_dom::<{ Dialog::Authentication.number()[0] }>(),
+                    authentication.to_input::<{ Dialog::Authentication.number()[0] }>(),
+                )
             })
             .collect();
-        let edits: Vec<Id> = EditField::list()
+        let edits: Vec<Id> = Field::list()
             .iter()
             .flat_map(|&field| field.controls())
             .map(|target| target.to_dom())
@@ -3961,9 +3968,7 @@ mod tests {
             for id in &edits {
                 dom.push((id.clone(), Attribute::Disabled, true));
             }
-            dom.push((Target::Create.to_dom(), Attribute::Hidden, true));
-            dom.push((Target::CreateInput.to_dom(), Attribute::Disabled, true));
-            dom.push((Target::EditList.to_dom(), Attribute::Hidden, true));
+            dom.push((Target::List.to_dom(), Attribute::Hidden, true));
             dom.push((Target::Delete.to_dom(), Attribute::Hidden, true));
             dom.push((Target::Delete.to_dom(), Attribute::Disabled, true));
             let lookup = |dom: &[(Id, Attribute, bool)], id: &Id, attribute: Attribute| {
@@ -3978,7 +3983,6 @@ mod tests {
                 let action = rng.below(6);
                 let commands = match (action, model) {
                     (0, 0) => {
-                        checked = !checked;
                         let event = CanvasEvent {
                             event_type: EventType::Change,
                             ..click(Target::Unlock.to_dom(), 0.0, 0.0)
@@ -3999,7 +4003,7 @@ mod tests {
                     }
                     (2, _) => {
                         model = 0;
-                        press(&mut handler, Target::Modal.to_dom())
+                        press(&mut handler, Target::Dialog.to_dom())
                     }
                     (3, _) => {
                         model = 0;
@@ -4016,7 +4020,7 @@ mod tests {
                                 unlocked = true;
                             }
                             1 => {
-                                assert!(text_of(&commands, &Target::EditMessage.to_dom()).is_some())
+                                assert!(text_of(&commands, &Target::Message.to_dom()).is_some())
                             }
                             _ => assert!(commands.is_empty()),
                         }
@@ -4039,8 +4043,9 @@ mod tests {
                 assert_eq!(pending(&handler), before, "{seed} {step}");
                 for command in &commands {
                     match command {
-                        Command::SetAttribute { id, attribute: Attribute::Checked, .. } => {
-                            assert_eq!(*id, Target::Unlock.to_dom());
+                        Command::SetAttribute { id, attribute: Attribute::Checked, .. }
+                            if *id == Target::Unlock.to_dom() =>
+                        {
                             checked = true;
                         }
                         Command::RemoveAttribute { id, attribute: Attribute::Checked }
@@ -4048,9 +4053,7 @@ mod tests {
                         {
                             checked = false;
                         }
-                        Command::SetText { id, value }
-                            if *id == Target::Submit(Submit).to_dom() =>
-                        {
+                        Command::SetText { id, value } if *id == Target::Submit.to_dom() => {
                             submit_text = value.clone();
                         }
                         Command::SetAttribute { id, attribute, .. } => {
@@ -4063,13 +4066,13 @@ mod tests {
                     }
                 }
                 let state = match handler.dialog {
-                    Dialog::None => 0,
-                    Dialog::Edit => 1,
-                    Dialog::Unlock => 2,
+                    None => 0,
+                    Some(object::Dialog::Entry(_)) => 1,
+                    Some(object::Dialog::Authentication) => 2,
                 };
                 assert_eq!(state, model, "{seed} {step}");
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
-                assert_eq!(checked, model == 2 || unlocked, "{seed} {step}");
+                assert_eq!(checked, unlocked, "{seed} {step}");
                 if model == 0 {
                     continue;
                 }
@@ -4082,10 +4085,7 @@ mod tests {
                 for id in &edits {
                     assert_eq!(lookup(&dom, id, Attribute::Disabled), unlock, "{seed} {step}");
                 }
-                let create = [Target::Create.to_dom(), Target::CreateInput.to_dom()];
-                assert_eq!(lookup(&dom, &create[0], Attribute::Hidden), !unlock, "{seed} {step}");
-                assert_eq!(lookup(&dom, &create[1], Attribute::Disabled), !unlock, "{seed} {step}");
-                let list = Target::EditList.to_dom();
+                let list = Target::List.to_dom();
                 assert_eq!(lookup(&dom, &list, Attribute::Hidden), unlock, "{seed} {step}");
                 let delete = Target::Delete.to_dom();
                 assert_eq!(lookup(&dom, &delete, Attribute::Disabled), unlock, "{seed} {step}");
@@ -4100,9 +4100,9 @@ mod tests {
     fn reload_button_discards_pending_edits() {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
-        let (index, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
         let commands = press(&mut handler, Target::Reload.to_dom());
-        assert_eq!(appointment_of(&handler, index).start, before);
+        assert_eq!(appointment_of(&handler, id).start, before);
         assert_eq!(pending(&handler), 0);
         assert_eq!(sync_checks(&commands), [true]);
     }
@@ -4195,7 +4195,7 @@ mod tests {
     fn save_pressed<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
         let event = CanvasEvent {
             event_type: EventType::Change,
-            ..click(Target::Preservation.to_dom(), 10.0, 10.0)
+            ..click(Preservation::<{ Header::Preservation.number()[0] }>::to_dom(), 10.0, 10.0)
         };
         handler.process_canvas(&event, &pointer())
     }
@@ -4204,8 +4204,8 @@ mod tests {
     fn a_lost_store_is_replaced_and_the_pending_edit_survives() {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
-        let (index, _) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
-        let after = appointment_of(&handler, index).start;
+        let (id, _) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
+        let after = appointment_of(&handler, id).start;
 
         handler.close();
         let (events, _) = save_pressed(&mut handler);
@@ -4218,7 +4218,7 @@ mod tests {
         assert!(handler.dirty());
         save_pressed(&mut handler);
         assert!(!handler.dirty());
-        assert_eq!(committed(&disk, index).start, after);
+        assert_eq!(committed(&disk, id).start, after);
     }
 
     #[test]
@@ -4240,7 +4240,7 @@ mod tests {
         let (mut seeding, disk) = with_store();
         import_saved(&mut seeding);
         let mut corrupting = MemoryStore::new(disk.clone()).unwrap();
-        corrupting.set(appointments(&seeding)[0].id, b"{".to_vec());
+        corrupting.set(seeding.appointment_ids()[0], b"{".to_vec());
         corrupting.save().unwrap();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         handler.attach(MemoryStore::new(disk).unwrap());
@@ -4260,7 +4260,7 @@ mod tests {
         assert!(handler.discard_commands().1.is_empty());
     }
 
-    fn month_fixture(appointments: Vec<Record<Appointment>>) -> Handler<MemoryStore> {
+    fn month_fixture(appointments: Vec<(u32, Record<Appointment>)>) -> Handler<MemoryStore> {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         load(&mut handler, appointments);
         choose(&mut handler, Axis::Month);
@@ -4271,7 +4271,7 @@ mod tests {
         pack(0, 0, 0, 0, 28, 9, 2026, 0, 0)
     }
 
-    fn month_point(day: u32, row: Option<u32>) -> (f64, f64) {
+    fn month_point(day: u16, row: Option<u16>) -> (f64, f64) {
         let bx = Month::bbox(day, row).unwrap();
         let (ox, oy) = grid_origin();
         (
@@ -4287,18 +4287,22 @@ mod tests {
             .iter()
             .map(|placed| {
                 let base = [placed.bx.base()[0].get(), placed.bx.base()[1].get()];
-                (placed.key, base)
+                (placed.id, base)
             })
             .collect()
     }
 
-    fn multi(id: u32, places: &[(Stamp, u128)]) -> Record<Appointment> {
-        let places: Vec<Place> =
-            places.iter().map(|(day, resource)| Place { day: *day, resource: *resource }).collect();
-        Record::new(
-            id,
-            Appointment::new(&places, at(600), at(660), "m", CATEGORY_CODE, STATUS_CODE, ""),
-        )
+    fn multi(id: u32, cells: &[(Stamp, u128)]) -> (u32, Record<Appointment>) {
+        let cells: Vec<Cell> = cells
+            .iter()
+            .map(|(day, location)| Cell {
+                day:              *day,
+                spatial_coverage: SpatialCoverage(identifier(*location)),
+            })
+            .collect();
+        let appointment =
+            Appointment::new(&cells, at(600), at(660), "m", CATEGORY_CODE, STATUS_CODE, "");
+        (id, Record::new(appointment))
     }
 
     fn rule_of(commands: &[Command]) -> Option<String> {
@@ -4341,7 +4345,7 @@ mod tests {
                 (
                     Target::Surface.to_dom(),
                     format!(
-                        "var(--head-title) var(--head-resource) calc({ROW_IN_REM}rem * {count})"
+                        "var(--head-title) var(--head-location) calc({ROW_IN_REM}rem * {count})"
                     )
                 ),
             ]
@@ -4389,7 +4393,7 @@ mod tests {
     }
 
     #[test]
-    fn dragging_a_month_card_shifts_its_days_and_keeps_the_time_and_resources() {
+    fn dragging_a_month_card_shifts_its_days_and_keeps_the_time_and_locations() {
         let base = today();
         let mut handler = month_fixture(vec![multi(1, &[(base, 101), (after(base, 1), 102)])]);
         let (x, y) = month_point(4, Some(0));
@@ -4402,10 +4406,16 @@ mod tests {
         end(&mut handler);
         let moved = &appointments(&handler)[0];
         assert_eq!(
-            moved.places.clone(),
+            moved.cells.clone(),
             [
-                Place { day: after(base, 9), resource: 101 },
-                Place { day: after(base, 10), resource: 102 },
+                Cell {
+                    day:              after(base, 9),
+                    spatial_coverage: SpatialCoverage(identifier(101)),
+                },
+                Cell {
+                    day:              after(base, 10),
+                    spatial_coverage: SpatialCoverage(identifier(102)),
+                },
             ]
         );
         assert_eq!((moved.start, moved.end), (at(600), at(660)));
@@ -4420,10 +4430,10 @@ mod tests {
         handler.process_canvas(&pointer_down(Target::Surface.to_dom(), x, y), &pointer());
         let commands = handler.process_gesture(&Gesture::Tap, &pointer(), None).1;
         let value = |field| field_value(&commands, field);
-        assert_eq!(value(EditField::Date), "2026-10-08");
-        assert_eq!(value(EditField::Resource), "1");
-        assert_eq!(value(EditField::Start), "09:00");
-        assert_eq!(value(EditField::End), "10:00");
+        assert_eq!(value(Field::Date), "2026-10-08");
+        assert_eq!(value(Field::SpatialCoverage), "1");
+        assert_eq!(value(Field::Start), "09:00");
+        assert_eq!(value(Field::End), "10:00");
     }
 
     #[test]
@@ -4439,7 +4449,7 @@ mod tests {
         assert!(commands.iter().any(|command| matches!(command,
             Command::SetAttribute { id, attribute: Attribute::Hidden, .. }
                 if *id == Target::Band(4).to_dom())));
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
     }
 
     #[test]
@@ -4454,7 +4464,7 @@ mod tests {
                 (Target::TimeAxis.to_dom(), format!("var(--head-height) repeat({count}, 3rem)")),
                 (
                     Target::Surface.to_dom(),
-                    format!("var(--head-title) var(--head-resource) calc(3rem * {count})")
+                    format!("var(--head-title) var(--head-location) calc(3rem * {count})")
                 ),
             ]
         );
@@ -4467,7 +4477,7 @@ mod tests {
         let y = oy + (bx.base()[1].get() + 0.5) * 3.0 * REM;
         handler.process_canvas(&pointer_down(Target::Surface.to_dom(), x, y), &pointer());
         let commands = handler.process_gesture(&Gesture::Tap, &pointer(), None).1;
-        assert_eq!(field_value(&commands, EditField::Date), "2026-10-08");
+        assert_eq!(field_value(&commands, Field::Date), "2026-10-08");
     }
 
     #[test]
@@ -4499,11 +4509,14 @@ mod tests {
     }
 
     #[test]
-    fn options_follow_the_loaded_statuses_and_resources() {
+    fn options_follow_the_loaded_statuses_and_locations() {
         let (mut handler, _) = with_store();
         let commands = handler.process_response(&sample_response(1, 200)).1;
         assert_eq!(text_of(&commands, &Target::StatusOption(2).to_dom()).unwrap(), "C");
-        assert_eq!(text_of(&commands, &Target::ResourceOption(4).to_dom()).unwrap(), "Studio 4");
+        assert_eq!(
+            text_of(&commands, &Target::SpatialCoverageOption(4).to_dom()).unwrap(),
+            "Studio 4"
+        );
         assert_eq!(text_of(&commands, &Target::CategoryOption(2).to_dom()).unwrap(), "Follow-up");
 
         let (handler, _) = drag_fixture();
@@ -4521,7 +4534,7 @@ mod tests {
             .collect();
         let present = [Target::StatusOption(1), Target::CategoryOption(1)]
             .into_iter()
-            .chain((1..=4).map(Target::ResourceOption));
+            .chain((1..=4).map(Target::SpatialCoverageOption));
         assert_eq!(shown, present.map(Target::to_dom).collect::<Vec<_>>());
     }
 
@@ -4531,12 +4544,12 @@ mod tests {
         let date = display(base, Language::Ja, YEAR_DAY, Format::Iso);
         for (query, message) in [
             (form_query("x", &date, 1, "10:00", "11:00").replace("&3=1", "&3=2"), "状態が不正です"),
-            (form_query("x", &date, 5, "10:00", "11:00"), "資源が不正です"),
-            (form_query("x", &date, 0, "10:00", "11:00"), "資源が不正です"),
+            (form_query("x", &date, 5, "10:00", "11:00"), "場所が不正です"),
+            (form_query("x", &date, 0, "10:00", "11:00"), "場所が不正です"),
         ] {
             tap_empty(&mut handler, 0.0, 6.0);
             let commands = submit(&mut handler, &query);
-            assert_eq!(text_of(&commands, &Target::EditMessage.to_dom()).unwrap(), message);
+            assert_eq!(text_of(&commands, &Target::Message.to_dom()).unwrap(), message);
         }
         assert_eq!(appointments(&handler).len(), 2);
     }
@@ -4566,7 +4579,7 @@ mod tests {
                     2..5 => {
                         let count = handler.placed.borrow().len();
                         if count > 0 {
-                            let (x, y) = grab(&mut handler, 1 + rng.below(count) as u32);
+                            let (x, y) = grab(&mut handler, 1 + rng.below(count) as u16);
                             let dx = rng.below(801) as f64 - 400.0;
                             let dy = rng.below(801) as f64 - 400.0;
                             drag_to(&mut handler, x + dx, y + dy);
@@ -4632,7 +4645,7 @@ mod tests {
                         if count > 0 {
                             press_local(
                                 &mut handler,
-                                1 + rng.below(count) as u32,
+                                1 + rng.below(count) as u16,
                                 rng.below(160) as f64,
                                 rng.below(120) as f64,
                             );
@@ -4679,9 +4692,9 @@ mod tests {
 
     fn open_first_card<S: Mount>(handler: &mut Handler<S>) -> (u32, Vec<Command>) {
         handler.card_commands();
-        let (key, base) = {
+        let (id, base) = {
             let placed = handler.placed.borrow();
-            (placed[0].key, placed[0].base)
+            (placed[0].id, placed[0].base)
         };
         let (ox, oy) = grid_origin();
         handler.process_canvas(
@@ -4693,7 +4706,7 @@ mod tests {
             &pointer(),
         );
         let commands = handler.process_gesture(&Gesture::Tap, &pointer(), None).1;
-        (key, commands)
+        (id, commands)
     }
 
     #[test]
@@ -4705,14 +4718,17 @@ mod tests {
         handler.process_canvas(
             &CanvasEvent {
                 event_type: EventType::Close,
-                ..click(Target::Modal.to_dom(), 0.0, 0.0)
+                ..click(Target::Dialog.to_dom(), 0.0, 0.0)
             },
             &pointer(),
         );
         let commands = tap_empty(&mut handler, 0.0, 0.0);
         assert_eq!(delete_hidden(&commands), Some(true));
         assert!(press(&mut handler, Target::Delete.to_dom()).is_empty());
-        assert!(matches!(handler.dialog, Dialog::Edit), "a new form has nothing to delete");
+        assert!(
+            matches!(handler.dialog, Some(object::Dialog::Entry(_))),
+            "a new form has nothing to delete"
+        );
         assert!(!handler.dirty());
     }
 
@@ -4721,24 +4737,24 @@ mod tests {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
         let before = appointments(&handler).len();
-        let (key, _) = open_first_card(&mut handler);
+        let (id, _) = open_first_card(&mut handler);
         let commands = press(&mut handler, Target::Delete.to_dom());
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert_eq!(sync_checks(&commands), [false]);
-        assert!(matches!(handler.dialog, Dialog::None));
+        assert!(handler.dialog.is_none());
         assert!(handler.dirty());
         assert_eq!(appointments(&handler).len(), before - 1);
-        assert!(handler.appointment(key).is_none());
+        assert!(handler.appointment(id).is_none());
         assert_eq!(pending(&handler), 1);
         assert!(
-            object::get::<Appointment>(&MemoryStore::new(disk.clone()).unwrap(), key).is_some()
+            MemoryStore::new(disk.clone()).unwrap().decode::<Record<Appointment>>(id).is_some()
         );
 
         save_pressed(&mut handler);
         assert!(!handler.dirty());
         assert_eq!(pending(&handler), 0);
         assert!(
-            object::get::<Appointment>(&MemoryStore::new(disk.clone()).unwrap(), key).is_none()
+            MemoryStore::new(disk.clone()).unwrap().decode::<Record<Appointment>>(id).is_none()
         );
         let mut reloaded = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         reloaded.attach(MemoryStore::new(disk).unwrap());
@@ -4750,14 +4766,14 @@ mod tests {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
         let before = appointments(&handler).len();
-        let (key, _) = open_first_card(&mut handler);
+        let (id, _) = open_first_card(&mut handler);
         press(&mut handler, Target::Delete.to_dom());
         let commands = press(&mut handler, Target::Reload.to_dom());
-        assert!(handler.appointment(key).is_some());
+        assert!(handler.appointment(id).is_some());
         assert_eq!(appointments(&handler).len(), before);
         assert!(!handler.dirty());
         assert_eq!(sync_checks(&commands), [true]);
-        assert!(object::get::<Appointment>(&MemoryStore::new(disk).unwrap(), key).is_some());
+        assert!(MemoryStore::new(disk).unwrap().decode::<Record<Appointment>>(id).is_some());
     }
 
     #[test]
@@ -4777,10 +4793,10 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_resource_leaves_its_appointments_as_they_were_and_they_read_as_unassigned() {
+    fn deleting_a_location_leaves_its_appointments_as_they_were_and_they_read_as_unassigned() {
         let (mut handler, _) = drag_fixture();
-        let stored = |handler: &Handler<MemoryStore>, key| {
-            handler.store.as_ref().unwrap().get(key).map(<[u8]>::to_vec)
+        let stored = |handler: &Handler<MemoryStore>, id| {
+            handler.store.as_ref().unwrap().get(id).map(<[u8]>::to_vec)
         };
         let appointment_1 = stored(&handler, 1);
         handler.store.as_mut().unwrap().delete(101);
@@ -4795,7 +4811,7 @@ mod tests {
         handler.edit_commands(1, 0);
         let commands = handler.edit_commands(1, 0);
         assert_eq!(
-            value_of(&commands, &Target::EditField(EditField::Resource).to_dom()),
+            value_of(&commands, &Target::Field(Field::SpatialCoverage).to_dom()),
             Some(String::new())
         );
         let query = form_query(
@@ -4807,8 +4823,14 @@ mod tests {
         );
         let commands = submit(&mut handler, &query);
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
-        let cells = appointment_of(&handler, 1).body.places;
-        assert_eq!(cells, [Place { day: today(), resource: 103 }]);
+        let cells = appointment_of(&handler, 1).body.cells;
+        assert_eq!(
+            cells,
+            [Cell {
+                day:              today(),
+                spatial_coverage: SpatialCoverage(identifier(103)),
+            }]
+        );
     }
 
     #[test]
@@ -4829,11 +4851,11 @@ mod tests {
         assert_eq!(handler.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec), stored);
         let commands = handler.edit_commands(1, 0);
         assert_eq!(
-            value_of(&commands, &Target::EditField(EditField::Status).to_dom()),
+            value_of(&commands, &Target::Field(Field::Status).to_dom()),
             Some(String::new())
         );
         assert_eq!(
-            value_of(&commands, &Target::EditField(EditField::Category).to_dom()),
+            value_of(&commands, &Target::Field(Field::Category).to_dom()),
             Some(String::new())
         );
     }

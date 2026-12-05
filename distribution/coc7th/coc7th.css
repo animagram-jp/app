@@ -204,6 +204,10 @@ body > * {
     width: 100%;
 }
 
+#header_input-1:not(:checked) {
+    color: var(--color-ink-mix);
+}
+
 [data-sign="pentagon-eye"] {
     color: var(--color-emphasis-ink);
     display: inline flow-root;

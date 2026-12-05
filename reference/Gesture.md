@@ -5,7 +5,7 @@ translations: none
 
 Reference data for `gesture::Pointer::track()`.
 
-## References
+# References
 
 - [hammerjs](https://github.com/hammerjs/hammer.js/)
 - [use-gesture](https://github.com/pmndrs/use-gesture)
@@ -15,7 +15,7 @@ Reference data for `gesture::Pointer::track()`.
 `Pointer::track` は `Pointer` の状態と `Event` 1 個だけから `Gesture` を導出する。
 実時間情報`Event` (タイマー)には依存せず実装する。
 
-## Hammer.js, use-gesture 共通の関数
+# Hammer.js, use-gesture 共通の関数
 
 - Hammer.js: `src/inputjs/get-distance.js`
 - use-gesture: `packages/core/src/utils/maths.ts`, etc.
@@ -28,7 +28,7 @@ direction(dx, dy) = abs(dx) > abs(dy)
                        : (dy > 0 ? DOWN  : UP)
 ```
 
-## 状態遷移（`Pointer::track`）
+# 状態遷移（`Pointer::track`）
 
 `pointer_id` 単位で `TwoPointerState`（`primary` / `secondary` / `mode`）を管理し、
 単指判定用の状態（`start`, `current`, `last_move`, フラグ群）は `primary` に対してのみ更新する。
@@ -49,7 +49,7 @@ direction(dx, dy) = abs(dx) > abs(dy)
 
 `last_move`は直近の`PointerMove`の座標・時刻（無ければ`PointerDown`のそれ）。`move_velocity`は直近の`PointerMove`区間（1つ前の`last_move` → 今の`last_move`）の速度（無ければ0）。どちらもswipeの速度計算に使う。
 
-## 単指の判定順
+# 単指の判定順
 
 1. 終了イベント (`PointerUp` / `PointerCancel`) → `detect_release`
    1. `is_dragging` → `DragEnd` / `DragCancel`
@@ -67,7 +67,7 @@ direction(dx, dy) = abs(dx) > abs(dy)
 
 `LongPress` はタイマー駆動ではないため、指を完全に静止させたまま保持し続けた場合、発火は次の `PointerMove` か `PointerUp` まで遅延する。
 
-### velocity の計算窓
+## velocity の計算窓
 
 `detect_release`のswipe判定では、`distance`/方向は`start` → `current`から計算する。`velocity`は、`last_move`から離すまでの時間`rest_dt`によって次のように決める。
 
@@ -86,7 +86,7 @@ velocity = rest_dt <= swipe_rest_max_ms
 
 `detect_move`側の保留判定（2.4）は`start`からの平均速度を使い、距離は問わない。表示のフレーム間隔で`PointerMove`が来る環境では、`drag_start_px`を超えた最初の`PointerMove`の時点で`swipe_min_px`に届いていないことが多いため。保留している間は`Drag`を発火しないので、速く動かし始めた`Drag`の開始は最大`swipe_max_ms`遅れる。
 
-## 2 本指の判定（`TwoPointerState::fold`）
+# 2 本指の判定（`TwoPointerState::fold`）
 
 `secondary` が存在する間の `PointerMove` ごとに、両指の `start` → `current` 変位から `mode` を確定し、確定後はラッチする。
 
@@ -103,7 +103,7 @@ velocity = rest_dt <= swipe_rest_max_ms
 | Pinch | `PinchEnd` |
 | Pan | `panning` なら中点座標で `detect_release`（`DragEnd` / `DragCancel`）、`panning = false` |
 
-## 閾値（`Thresholds`）
+# 閾値（`Thresholds`）
 
 表中の名称は `_in_` を省いた略記で、実装では `tap_max_in_ms` のように単位の前に `_in_` が入る。`pinch_dot_max` は無次元（px²）で、変位ベクトルの内積がこれ未満なら `Pinch`。
 

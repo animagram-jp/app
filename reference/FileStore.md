@@ -15,8 +15,10 @@ translations: none
 | pending | &self | `Vec<(u32, Option<Vec<u8>>)>` | 未保存の差分（`Some` は set、`None` は delete）を取り出す。ハンドルの失効で開き直すとき、旧ストアから差分を持ち出すために使う。デフォルト実装 |
 | replay  | &mut self, diff: Vec<(u32, Option<Vec<u8>>)> | | 差分を `set` / `delete` として積み直す。デフォルト実装 |
 | get    | &self, id: u32 | `Option<&[u8]>` | id に対応する現在値を返す（memory 参照のみ）。デフォルト実装 |
+| decode | &self, id: u32 | `Option<T>`（`T: Input`） | id に対応する現在値を `T` として読む。値が無い、または読み切れなければ `None`。デフォルト実装 |
 | range  | &self, from: u32, to: u32 | `impl Iterator<Item = (u32, &[u8])>` | `from <= id < to` の現在値を id 順に返す。デフォルト実装 |
 | set    | &mut self, id: u32, bytes: Vec<u8> | | memory を更新し `unsaved` に積む。ディスクには一切触れない。デフォルト実装 |
+| encode | &mut self, id: u32, value: &T（`T: Output`） | | `value` をバイト列にして `set` する。デフォルト実装 |
 | delete | &mut self, id: u32 | | memory から取り除き `deleted` に積む。ディスクには一切触れない（`set` と対称な予約操作）。デフォルト実装 |
 
 - FileStoreに追加で必要な関数
@@ -60,9 +62,13 @@ pub trait FileStore: Sized {
 
     fn new(handle: Self::Handle) -> Result<Self, FileStoreError> { /* デフォルト実装 */ }
     fn issue_id(&mut self) -> u32 { /* 同上 */ }
+    fn pending(&self) -> Vec<(u32, Option<Vec<u8>>)> { /* 同上 */ }
+    fn replay(&mut self, diff: Vec<(u32, Option<Vec<u8>>)>) { /* 同上 */ }
     fn get(&self, id: u32) -> Option<&[u8]> { /* 同上 */ }
+    fn decode<'a, T: Input<'a>>(&'a self, id: u32) -> Option<T> { /* 同上 */ }
     fn range(&self, from: u32, to: u32) -> impl Iterator<Item = (u32, &[u8])> { /* 同上 */ }
     fn set(&mut self, id: u32, bytes: Vec<u8>) { /* 同上 */ }
+    fn encode<T: Output>(&mut self, id: u32, value: &T) { /* 同上 */ }
     fn delete(&mut self, id: u32) { /* 同上 */ }
     fn save(&mut self) -> Result<(), FileStoreError> { /* 同上 */ }
     fn discard(&mut self) -> Result<(), FileStoreError> { /* 同上 */ }
@@ -89,9 +95,7 @@ pub struct OpfsHandles {
 
 `Mount::open` は非同期、`new` は同期。`Handler::ready` が `open(..).await` のあと `new(..)` を呼ぶ。`std::fs` 実装の `FsStore` は `Mount` を実装せず、同期の固有メソッド `FsStore::open(root, id, create)` で `FsHandles` を返す。`Handle` は実装ごとに決まる、`open` の出力と `new` の入力を結ぶ関連型で、`OpfsStore` では snapshot と log の2つのハンドルを束ねた `OpfsHandles` になる。トレイトは静的ディスパッチ（`dyn` は使わない）で使い、本番とテストの切り替えは `cfg` で行う。
 
----
-
-## Specification
+# Specification
 
 - Store には対象を 丸ごと立てさせる。丸ごとメモリに載る粒度でインスタンスを切る前提。
 - トランザクション境界は呼び出し者（caller）が握る。複数ルートモデル跨ぎの整合は caller 任せで、Store は2相コミットのような仕組みを持たない。
@@ -120,9 +124,7 @@ pub struct OpfsHandles {
     - 削除済み最大 id の watermark 永続化は不要で、再利用禁止に伴う u32 発行回数の生涯上限（2^32-1）も生じない。
     - `save()` が set 済み id で `next_id` を押し上げるのは、caller が `issue_id()` を経由せず任意の id で `set()` した場合にもプロセス内単調性を守るための防御で、この仕様と両立する。
 
----
-
-## 容量と compact の負荷
+# 容量と compact の負荷
 
 前提は、1ファイル（snapshot / log）で全件がメモリに載ること。上限は次で決まる。
 
@@ -153,9 +155,7 @@ Web の応答性の目安（[RAIL](https://web.dev/rail): 入力への応答は 
 
 `compact` は dedicated worker の同期処理で、実行中は app のイベント処理も止まる（UI のメインスレッドは止まらない）。いつ呼ぶかは caller が決める。
 
----
-
-## Opfs implement
+# Opfs implement
 
 ```rust
 // https://wasm-bindgen.github.io/wasm-bindgen/api/web_sys/struct.FileSystemSyncAccessHandle.html
@@ -181,7 +181,7 @@ short read / short write: `read_all` / `append` が、返り値（実際に読�
 - `write` は書けたバイト数を返す。バイト数が不明な失敗は `Err` になり、`Ok(0)` は通常想定されない（`append` が `w == 0` を保険で打ち切る）。
 - `truncate` でサイズを増やすと、増えた部分は 0 で埋まる。`size` を超えた位置への `write` も、間をゼロ埋めする。このため、`log_end` が物理サイズより大きいときに「修復」で伸ばしてはいけない（Specification 参照）。
 
-### Error
+## Error
 
 whatwg/fs spec によれば、`FileSystemSyncAccessHandle` 系メソッドが投げるのは `DOMException`（`.name()` で種別が取れる）または `TypeError` のいずれか。`classify()` はこれを決め打ちで `FileStoreError` に分類し、分類できないものは `Unknown` にフォールバックする。「実測」は実 OPFS（Chromium 141）で確かめたもの。
 
@@ -228,9 +228,7 @@ whatwg/fs spec によれば、`FileSystemSyncAccessHandle` 系メソッドが投
 | `append`（helper） | `write_at` 失敗 / `flush` 失敗 / write が進捗ゼロ（`w == 0`）で継続 | `Err(FileStoreError)` を返す。呼び出し側（`save` / `compact`）が結果を見て `unsaved` / `deleted` / `log_end` の更新可否を判断 | `classify()` により `InvalidState` / `QuotaExceeded` / `Unsupported` / `Unknown` に分類される。`w == 0` は通常想定されないが、保険として `Unknown` で打ち切る（無限ループ回避） |
 | `open`（helper） | `getFileHandleWithOptions` 失敗（不正なファイル名で`TypeError`、または`NotAllowedError`/`NotFoundError`/`TypeMismatchError`） / `createSyncAccessHandle` 失敗（`NotAllowedError`/`InvalidStateError`/`NotFoundError`/`NoModificationAllowedError`、既に他ハンドルが排他ロック中など） | `Err(FileStoreError)` として`classify()`/`classify_get_file_handle()`済みの詳細メッセージ付きで返る | `OpfsStore::open` がそのまま `?` で伝播。`getFileHandle`は`classify_get_file_handle()`経由で`TypeError`を`InvalidName`に分類、`createSyncAccessHandle`は`TypeError`を投げないため`classify()`の一般分類で問題ない |
 
----
-
-## Vfs implement
+# Vfs implement
 
 | 操作 | 呼び出し | 正常系で保証されること | 注意点 |
 |-|-|-|-|
@@ -245,7 +243,7 @@ whatwg/fs spec によれば、`FileSystemSyncAccessHandle` 系メソッドが投
 
 - 置換の定石(write→fsync→rename→dir fsync): 旧か新かの二択 (壊れた中間が無い)。rename前にtmpをfsync
 
-### 未達成 (VFS実装: どこまでOPFS実装とスクリプトを共有できるか)
+## 未達成 (VFS実装: どこまでOPFS実装とスクリプトを共有できるか)
 
 | 優先度 | 対象 | 見通し | 根拠 / 残る差分 |
 |-|-|-|-|
@@ -279,9 +277,7 @@ whatwg/fs spec によれば、`FileSystemSyncAccessHandle` 系メソッドが投
 | 親 dir fsync（存在固定） | ファイル作成・rename 後は親 dir を fsync しないと名前が永続しない | `open`（create 時）と rename 戦略採用時のみ関係。OPFS に対応概念が無いため、共通化しない `open` 実体の差分に閉じる |
 | flock の明示取得 | 排他が open と別操作 | OPFS は `createSyncAccessHandle` が排他を内蔵。POSIX は取り忘れると単一 writer 前提が破れるため `open` 実体で必ず取得 |
 
----
-
-## Internal ports
+# Internal ports
 
 | Item | Port | Parameter | Return | Description |
 |-|-|-|-|-|
@@ -299,7 +295,7 @@ whatwg/fs spec によれば、`FileSystemSyncAccessHandle` 系メソッドが投
 | - | `classify` | `context: &str, error: JsValue` | `FileStoreError` | JsValue（DOMException / TypeError 想定）を FileStoreError に決め打ち分類する |
 | - | `classify_get_file_handle` | `context: &str, error: JsValue, create: bool` | `FileStoreError` | `getFileHandle` 専用の分類。`DomException` にキャストできなければ（TypeError）`classify()`のUnsupportedではなく`InvalidName`に分類する。`create: false` の `NotFoundError` は `NotFound` に分類する |
 
-## Test
+# Test
 
 テストは、入力と出力の範囲の広いものを上位に置き、その上位で足りる個別の例示テストは持たない。乱数は
 seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列になる。
@@ -317,7 +313,7 @@ seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列�
 - Fs integration test（`cargo test`、unix）: 一時ディレクトリの実ファイル上で、host と同じシナリオテスト本体を `FsStore` で実行する。
     torn 断片は、store を close した上でテストが log ファイルの末尾に直接追記して再現する。
 
-### テストマップ
+## テストマップ
 
 メソッドごとに同じ種類の検査を並べ、空欄を見える形にする。`src/file_store.rs` の `cases` モジュール（バックエンド非依存の本体）と、`memory_tests`（host / MemoryStore）・`opfs_tests`（実 OPFS）・`fs_tests`（実ファイル / FsStore）の並びはこの表の順。
 
@@ -336,7 +332,7 @@ seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列�
 | `new`（replay） | wire format・replay の純関数テスト、未保存の差分を reopen した store に積み直す。torn な尾を持つ log の replay と、次の save による切除（Fs） | 空欄（読むだけで disk を変えない。`read_all` を `discard` と共有） | ○ torn 注入 | |
 | I/O ヘルパー（`read_all` / `append`） | 1回を3バイトに制限した read / write（trickle）、進捗 0 の read / write（stall） | 全探索の中で通る | | |
 | 単一 writer 前提の破れ（log が `log_end` より縮む） | log を縮める（shrink）。`save` / `discard` / `compact` が対象 | | | |
-| `issue_id` / `get` / `range` / `set` / `delete` | 空欄（RAM のみ。個別テストは持たない） | 対象外（I/O なし） | ○ | |
+| `issue_id` / `get` / `decode` / `range` / `set` / `encode` / `delete` | 空欄（RAM のみ。個別テストは持たない） | 対象外（I/O なし） | ○ | |
 | `save` | 空欄（全探索とシナリオで足りる） | ○ `save` への sweep | ○（log の write / flush 失敗） | |
 | `discard` | 空欄（全探索とシナリオで足りる） | ○ `discard` への sweep | ○ | |
 | `compact` | 空欄 | ○ `compact` への sweep | ○（snapshot の write 失敗を含む） | compact が触れていない snapshot を書き直すこと（pin） |
@@ -377,7 +373,7 @@ seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列�
 | `separate` | snapshot と log を重ねず別々に読む |
 | `count` | 確定済み / 未保存のレコード数を数える |
 
-#### 全探索
+### 全探索
 
 `cases::sweep` は、`FaultInjector<S>`（`FileStore` を包み、`size` / `read_at` / `write_at` / `flush` / `truncate` の全呼び出しを記録する）で次を行う。
 
@@ -396,7 +392,7 @@ seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列�
 
 さらに `save` と `compact` は、未確認の尾（失敗した flush が残した、整形済みの6レコード）がある状態からも同じ探索を行う。尾の一部だけを上書きしても、残りが整列した有効レコードとして見えてしまう場合を検出する。全探索は、呼び出し列そのものについて「相手のファイルに未 flush の書き込みがある間は truncate しない」ことも検査する（Memory の `flush` は挙動に現れないため）。
 
-#### 欠陥が見つかったときのテスト追加順
+### 欠陥が見つかったときのテスト追加順
 
 1. 読んで理解できる再現テストを書き、落ちることを確認する。直って全探索が同じ欠陥を捕まえられるようになったら、重複するので消す。
 2. 全探索がなぜ見逃したかを考える。見逃した場合は、`FaultInjector` の故障種別、`enumerate_sites`、`Layout` の初期状態を広げて、全探索自体が落ちるようにする。これが再発防止の本体。
@@ -406,7 +402,7 @@ seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列�
 
 全探索が既に落としていた欠陥は 1 だけで足りる（2 以降は不要）。
 
-### Host unit tests
+## Host unit tests
 
 | Test | Target |
 |-|-|
@@ -433,7 +429,7 @@ seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列�
 - `discard` は `next_id` を巻き戻さない。`save` は、caller が直接 `set` した id で `next_id` を押し上げる。
 - `compact` は未保存の差分に触れない。
 
-### Opfs integration tests
+## Opfs integration tests
 
 `cases` の本体を `OpfsStore` で実行する。`opfs_tests` の関数は `memory_tests` と同じ名前で、`cases` の同じ本体（`walk`、`sweep`、`pin_compact_rewrite`、`trickle_io`、`stall_io`、`shrink_log`）を呼ぶ。故障注入は `FaultInjector` が trait の層で行うので、全探索もシナリオも実 OPFS で行える。torn 断片は、store を close した上でテストが raw SyncAccessHandle を開いて log 末尾に注入する。`cases` を通らないテストは次の2つ。
 
@@ -442,7 +438,7 @@ seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列�
 | `open_creates_a_missing_store_only_when_asked` | `create = false` で存在しない store は `NotFound` |
 | `a_reopened_store_inherits_the_pending_diff_of_a_closed_one` | close 済みの store は `InvalidState` で失敗し、再オープンした store が未保存の差分を引き継いで save できる |
 
-### Fs integration tests
+## Fs integration tests
 
 `cases` の本体を `FsStore` で実行する。`fs_tests` の関数は `memory_tests` と同じ名前で、`cases` の同じ本体を呼ぶ。各テストは一時ディレクトリを root にして、終わると消す。`cases` を通らないテストは次の3つ。
 

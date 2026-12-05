@@ -179,7 +179,7 @@ impl<S: FileStore> Account<S> {
             last_device: 0,
         };
         let user = self.store.issue_id();
-        self.store.set(user, account.to_bytes());
+        self.store.encode(user, &account);
         self.by_email.insert(email, user);
         Ok(user)
     }
@@ -201,7 +201,7 @@ impl<S: FileStore> Account<S> {
         match found {
             Some((user, mut account)) if matched && account.protocol == protocol => {
                 account.last_device = account.last_device.wrapping_add(1).max(1);
-                self.store.set(user, account.to_bytes());
+                self.store.encode(user, &account);
                 Ok((Principal { user, device: account.last_device }, account.wrapped_root))
             }
             _ => Err(AccountError::Unauthorized),
@@ -225,7 +225,7 @@ impl<S: FileStore> Account<S> {
         account.verifier = credential::verifier(pepper, next_key);
         account.wrapped_root = wrapped_root.to_vec();
         account.changed = now;
-        self.store.set(user, account.to_bytes());
+        self.store.encode(user, &account);
         Ok(())
     }
 

@@ -1112,7 +1112,7 @@ function set_id(frame, offset, value) {
         const number = dash < 0 ? NaN : Number(segment.slice(dash + 1));
         const tag = Number.isInteger(number) ? segment.slice(0, dash) : segment;
         offset = set_u8(frame, offset, Math.max(0, TAGS.indexOf(tag)));
-        offset = set_u32(frame, offset, Number.isInteger(number) ? number : 0xFFFFFFFF);
+        offset = set_u16(frame, offset, Number.isInteger(number) ? number : 0);
     }
     return offset;
 }
@@ -1205,10 +1205,10 @@ function get_id(frame, offset) {
     for (let i = 0; i < count; i++) {
         let tag, number;
         [tag, next] = get_u8(frame, next);
-        [number, next] = get_u32(frame, next);
+        [number, next] = get_u16(frame, next);
         if (number === undefined) return ["", offset];
         const name = TAGS[tag] ?? "";
-        segments.push(number === 0xFFFFFFFF ? name : `${name}-${number}`);
+        segments.push(number === 0 ? name : `${name}-${number}`);
     }
     return [segments.join("_"), next];
 }

@@ -1179,7 +1179,7 @@ mod tests {
     use alloc::format;
 
     use super::*;
-    use crate::{En, Rng};
+    use crate::{En, Rng, bit::Composite};
 
     fn integer(stamp: Stamp) -> u64 {
         u64::from_le_bytes(stamp.to_le_bytes())
@@ -1339,7 +1339,7 @@ mod tests {
     fn layout_widths_do_not_overlap_and_leave_padding_zero() {
         let all = pack(127, 63, 63, 31, 31, 15, 8191, 1, 1023);
         assert_eq!(integer(all), !0u64 >> 7);
-        assert_eq!(Stamp::BITS, 57);
+        assert_eq!(<Stamp as Composite<Zone>>::RANGE.end, 57);
     }
 
     #[test]
