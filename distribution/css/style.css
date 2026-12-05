@@ -31,7 +31,8 @@
 
 body > header {
     margin-block-start: 1rem;
-
+    margin-inline-start: 0.25rem;
+    
     & > * {
         vertical-align: middle;
     }

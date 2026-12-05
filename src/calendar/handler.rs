@@ -750,30 +750,11 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn close_dialog(&mut self) -> Vec<Command> {
-        let Some(dialog) = self.dialog.take() else {
-            return vec![];
-        };
-        let mut commands = dialog.hide();
-        commands.extend(self.release(&dialog));
-        commands
+        self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default()
     }
 
     fn reset_dialog(&mut self) -> Vec<Command> {
-        let Some(dialog) = self.dialog.take() else {
-            return vec![];
-        };
-        let mut commands = dialog.reset();
-        commands.extend(self.release(&dialog));
-        commands
-    }
-
-    fn release(&self, dialog: &Dialog) -> Option<Command> {
-        (matches!(dialog, Dialog::Authentication) && !self.keyring.is_unlocked()).then(|| {
-            Command::RemoveAttribute {
-                id:        Target::Unlock.to_dom(),
-                attribute: Attribute::Checked,
-            }
-        })
+        self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default()
     }
 
     fn reject(message: &str) -> Vec<Command> {
@@ -1480,15 +1461,11 @@ impl<S: FileStore> Handler<S> {
                 value: axis.display(self.language).into(),
             })
             .collect();
+        let today = Target::Step(StepButton::Today);
         commands.extend(
-            [Target::Step(StepButton::Today), Target::UnlockName].into_iter().filter_map(
-                |target| {
-                    Some(Command::SetText {
-                        id:    target.to_dom(),
-                        value: target.display(self.language)?.into(),
-                    })
-                },
-            ),
+            today
+                .display(self.language)
+                .map(|value| Command::SetText { id: today.to_dom(), value: value.into() }),
         );
         commands.extend(Authentication::list().iter().map(|&authentication| Command::SetText {
             id:    authentication.to_name(),
@@ -1690,7 +1667,24 @@ impl<S: FileStore> Handler<S> {
 
 impl<S: Mount> Handler<S> {
     fn toggle_lock(&mut self) -> Vec<Command> {
-        if self.keyring.is_unlocked() { self.lock() } else { self.unlock_commands() }
+        if self.keyring.is_unlocked() {
+            let mut commands = self.lock();
+            commands.push(self.draw_lock());
+            commands
+        } else {
+            let mut commands = vec![self.draw_lock()];
+            commands.extend(self.unlock_commands());
+            commands
+        }
+    }
+
+    fn draw_lock(&self) -> Command {
+        let id = Target::Unlock.to_dom();
+        if self.keyring.is_unlocked() {
+            Command::SetAttribute { id, attribute: Attribute::Checked, value: String::new() }
+        } else {
+            Command::RemoveAttribute { id, attribute: Attribute::Checked }
+        }
     }
 
     fn submit_unlock(&mut self, value: &str) -> Vec<Command> {
@@ -1699,6 +1693,7 @@ impl<S: Mount> Handler<S> {
             return vec![Command::Error { error }];
         }
         let mut commands = self.close_dialog();
+        commands.push(self.draw_lock());
         commands.extend(if form.create { self.register() } else { self.login() });
         commands
     }
@@ -1748,6 +1743,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         let mut commands = self.view_commands();
         commands.extend(self.header_commands());
         commands.push(self.preservation.draw());
+        commands.push(self.draw_lock());
         commands.extend(appearance_commands(self.color_scheme));
         commands.extend(language_commands(self.language));
         commands.extend(Language::list().iter().flat_map(|&l| option_commands(l)));
@@ -4000,7 +3996,6 @@ mod tests {
                 let action = rng.below(6);
                 let commands = match (action, model) {
                     (0, 0) => {
-                        checked = !checked;
                         let event = CanvasEvent {
                             event_type: EventType::Change,
                             ..click(Target::Unlock.to_dom(), 0.0, 0.0)
@@ -4061,8 +4056,9 @@ mod tests {
                 assert_eq!(pending(&handler), before, "{seed} {step}");
                 for command in &commands {
                     match command {
-                        Command::SetAttribute { id, attribute: Attribute::Checked, .. } => {
-                            assert_eq!(*id, Target::Unlock.to_dom());
+                        Command::SetAttribute { id, attribute: Attribute::Checked, .. }
+                            if *id == Target::Unlock.to_dom() =>
+                        {
                             checked = true;
                         }
                         Command::RemoveAttribute { id, attribute: Attribute::Checked }
@@ -4089,7 +4085,7 @@ mod tests {
                 };
                 assert_eq!(state, model, "{seed} {step}");
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
-                assert_eq!(checked, model == 2 || unlocked, "{seed} {step}");
+                assert_eq!(checked, unlocked, "{seed} {step}");
                 if model == 0 {
                     continue;
                 }

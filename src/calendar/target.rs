@@ -290,7 +290,6 @@ pub enum Target {
     LanguageOption(Language),
     AppearanceOption(ColorScheme),
     Unlock,
-    UnlockName,
     TimeAxis,
     AxisLabel(u16, u16),
     Surface,
@@ -325,7 +324,6 @@ impl Target {
         match (self, language) {
             (Self::Step(StepButton::Today), Language::En(_)) => Some("Today"),
             (Self::Step(StepButton::Today), Language::Ja) => Some("本日"),
-            (Self::UnlockName, _) => Some(Dialog::Authentication.display(language)),
             _ => None,
         }
     }
@@ -355,7 +353,7 @@ impl Target {
         match self {
             Self::Html => Id::new(&[(Tag::Html, 0)]),
             Self::Body => Id::new(&[(Tag::Body, 0)]),
-            Self::Title => Id::new(&[(Tag::Header, 0), (Tag::Span, 0), (Tag::Strong, 0)]),
+            Self::Title => Id::new(&[(Tag::Header, 0), (Tag::Label, 0), (Tag::Strong, 0)]),
             Self::Axis(axis) => axis_tail(axis, Tag::Input),
             Self::AxisName(axis) => axis_tail(axis, Tag::Span),
             Self::Step(button) => join(
@@ -381,7 +379,6 @@ impl Target {
                 ],
             ),
             Self::Unlock => join(header(), &[(Tag::Label, 0), (Tag::Input, 0)]),
-            Self::UnlockName => join(header(), &[(Tag::Label, 0), (Tag::Span, 0)]),
             Self::TimeAxis => Id::new(&[(Tag::Main, 0), (Tag::Ol, 0)]),
             Self::AxisLabel(side, row) => {
                 Id::new(&[(Tag::Main, 0), (Tag::Ol, 0), (Tag::Li, row), (Tag::Span, side)])
@@ -447,7 +444,7 @@ impl Target {
         Some(match path.as_slice() {
             [(Tag::Html, 0)] => Self::Html,
             [(Tag::Body, 0)] => Self::Body,
-            [(Tag::Header, 0), (Tag::Span, 0), (Tag::Strong, 0)] => Self::Title,
+            [(Tag::Header, 0), (Tag::Label, 0), (Tag::Strong, 0)] => Self::Title,
             [(Tag::Header, 0), (Tag::Fieldset, 0), (Tag::Label, n @ 1..), (Tag::Input, 0)] => {
                 Self::Axis(*AXES.get(n.checked_sub(1)? as usize)?)
             }
@@ -474,7 +471,6 @@ impl Target {
                 }
             }
             [(Tag::Header, 0), (Tag::Label, 0), (Tag::Input, 0)] => Self::Unlock,
-            [(Tag::Header, 0), (Tag::Label, 0), (Tag::Span, 0)] => Self::UnlockName,
             [(Tag::Header, 0), (Tag::Button, n @ 1..)] => {
                 match HeaderButton::from(u8::try_from(*n).unwrap()) {
                     HeaderButton::Reload => Self::Reload,
@@ -576,7 +572,6 @@ mod tests {
             Target::Reload,
             Target::Import,
             Target::Unlock,
-            Target::UnlockName,
             Target::LanguageOption(Language::En(En::Gb)),
             Target::LanguageOption(Language::Ja),
             Target::Surface,

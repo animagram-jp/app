@@ -138,7 +138,6 @@ pub enum Label {
     Malfunction,
     ArmorPoints,
     Notes,
-    Login,
 }
 
 impl Label {
@@ -188,7 +187,6 @@ impl Label {
             (Self::ArmorPoints, Language::Ja) => "装甲値",
             (Self::Notes, Language::En(_)) => "Notes",
             (Self::Notes, Language::Ja) => "備考",
-            (Self::Login, _) => Dialog::Authentication.display(language),
         }
     }
 
@@ -312,9 +310,6 @@ impl Label {
                 sheet(Section::Possession.number()),
                 &[(Tag::Table, 2), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, 4)],
             )],
-            Self::Login => {
-                vec![Id::new(&[(Tag::Header, 0), (Tag::Label, 0), (Tag::Span, 0)])]
-            }
         }
     }
 
@@ -342,7 +337,6 @@ impl Label {
             Self::Malfunction,
             Self::ArmorPoints,
             Self::Notes,
-            Self::Login,
         ]
     }
 }
@@ -454,7 +448,7 @@ impl Page {
                 (Tag::Div, HeaderDiv::Language.number().into()),
                 (Tag::Button, l.number()),
             ]),
-            Self::Unlock => header(&[(Tag::Label, 0), (Tag::Input, 0)]),
+            Self::Unlock => header(&[(Tag::Input, 0)]),
             Self::Sheet => main(&[(Tag::Section, MainSection::Sheet.number().into())]),
             Self::ChatLog => main(&[(Tag::Section, MainSection::ChatLog.number().into())]),
             Self::ChatInput => {
@@ -487,7 +481,7 @@ impl Page {
                     HeaderButton::Other => return None,
                 }
             }
-            [(Tag::Header, 0), (Tag::Label, 0), (Tag::Input, 0)] => Self::Unlock,
+            [(Tag::Header, 0), (Tag::Input, 0)] => Self::Unlock,
             [(Tag::Header, 0), (Tag::Div, list @ 1..), (Tag::Input, 0)]
                 if HeaderDiv::from(u8::try_from(*list).unwrap()) == HeaderDiv::Investigator =>
             {
@@ -649,7 +643,7 @@ mod tests {
         ))
         .unwrap();
         let labels = every_label(Language::Ja);
-        assert_eq!(labels.len(), 34);
+        assert_eq!(labels.len(), 33);
         for (id, _) in labels {
             let id = html_id(&id);
             assert!(html.contains(&format!("id=\"{id}\"")), "{id}");

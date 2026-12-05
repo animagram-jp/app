@@ -132,36 +132,34 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn close_dialog(&mut self) -> Vec<Command> {
-        let Some(dialog) = self.dialog.take() else {
-            return vec![];
-        };
-        let mut commands = dialog.hide();
-        commands.extend(self.release(&dialog));
-        commands
+        self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default()
     }
 
     fn reset_dialog(&mut self) -> Vec<Command> {
-        let Some(dialog) = self.dialog.take() else {
-            return vec![];
-        };
-        let mut commands = dialog.reset();
-        commands.extend(self.release(&dialog));
-        commands
-    }
-
-    fn release(&self, dialog: &Dialog) -> Option<Command> {
-        (matches!(dialog, Dialog::Authentication) && !self.keyring.is_unlocked()).then(|| {
-            Command::RemoveAttribute {
-                id:        Page::Unlock.to_dom(),
-                attribute: Attribute::Checked,
-            }
-        })
+        self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default()
     }
 }
 
 impl<S: Mount> Handler<S> {
     fn toggle_lock(&mut self) -> Vec<Command> {
-        if self.keyring.is_unlocked() { self.lock() } else { self.unlock_commands() }
+        if self.keyring.is_unlocked() {
+            let mut commands = self.lock();
+            commands.push(self.draw_lock());
+            commands
+        } else {
+            let mut commands = vec![self.draw_lock()];
+            commands.extend(self.unlock_commands());
+            commands
+        }
+    }
+
+    fn draw_lock(&self) -> Command {
+        let id = Page::Unlock.to_dom();
+        if self.keyring.is_unlocked() {
+            Command::SetAttribute { id, attribute: Attribute::Checked, value: String::new() }
+        } else {
+            Command::RemoveAttribute { id, attribute: Attribute::Checked }
+        }
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
@@ -173,6 +171,7 @@ impl<S: Mount> Handler<S> {
             return vec![Command::Error { error }];
         }
         let mut commands = self.close_dialog();
+        commands.push(self.draw_lock());
         commands.extend(if form.create { self.register() } else { self.login() });
         commands
     }
@@ -239,6 +238,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         commands.extend(appearance_commands(self.color_scheme));
         commands.extend(self.option_commands());
         commands.push(self.preservation.draw());
+        commands.push(self.draw_lock());
         commands.push(Command::RemoveAttribute {
             id:        Page::Body.to_dom(),
             attribute: Attribute::Hidden,
@@ -681,7 +681,8 @@ mod handler_tests {
         ));
         let (events, commands) = handler.initial_draw();
         assert!(events.is_empty());
-        let (texts, reveal) = commands.split_at(commands.len() - 1);
+        let (texts, tail) = commands.split_at(commands.len() - 2);
+        let (lock, reveal) = tail.split_at(1);
         let expected: Vec<_> = tagged(Page::Html, Language::Ja)
             .into_iter()
             .chain(Language::list().iter().flat_map(|&l| labelled(Page::LanguageOption(l), l)))
@@ -718,6 +719,13 @@ mod handler_tests {
             )])
             .collect();
         assert_eq!(store.iter().map(written).collect::<Vec<_>>(), empty);
+        assert_eq!(
+            lock,
+            [Command::RemoveAttribute {
+                id:        Page::Unlock.to_dom(),
+                attribute: Attribute::Checked,
+            }]
+        );
         assert_eq!(
             reveal.iter().map(hidden_change).collect::<Vec<_>>(),
             [(false, Page::Body.to_dom())]
@@ -1070,7 +1078,6 @@ mod handler_tests {
                 };
                 let commands = match rng.below(7) {
                     0 if !open => {
-                        checked = !checked;
                         let commands = send(&mut handler, EventType::Change, Page::Unlock, "on");
                         if unlocked {
                             let expected = if session {
@@ -1171,6 +1178,11 @@ mod handler_tests {
                 };
                 for command in &commands {
                     match command {
+                        Command::SetAttribute { id, attribute: Attribute::Checked, .. }
+                            if *id == Page::Unlock.to_dom() =>
+                        {
+                            checked = true;
+                        }
                         Command::RemoveAttribute { id, attribute: Attribute::Checked }
                             if *id == Page::Unlock.to_dom() =>
                         {
@@ -1191,12 +1203,12 @@ mod handler_tests {
                     "{seed} {step}"
                 );
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
+                assert_eq!(checked, unlocked, "{seed} {step}");
                 assert_eq!(
                     handler.keyring.session().map(|s| (s.user, s.device, s.peer, *s.root())),
                     session.then_some((3, 1, 9, root)),
                     "{seed} {step}"
                 );
-                assert_eq!(checked, unlocked || open, "{seed} {step}");
                 if !open {
                     continue;
                 }

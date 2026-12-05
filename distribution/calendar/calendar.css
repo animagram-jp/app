@@ -102,6 +102,20 @@
     display: none;
 }
 
+#header_label {
+    color:       var(--color-emphasis-ink);
+    display:     inline-grid;
+    place-items: center;
+
+    & > * {
+        grid-area: 1 / 1;
+    }
+}
+
+#header_label_input:not(:checked) {
+    color: var(--color-ink-mix);
+}
+
 [data-sign="ring-arrow"] {
     color: var(--color-emphasis-ink);
     display:       inline-grid;
