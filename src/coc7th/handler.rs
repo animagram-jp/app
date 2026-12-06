@@ -78,7 +78,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn saved_investigators(&self) -> Vec<Record<Investigator>> {
-        self.investigators.as_ref().and_then(|store| object::list(store).ok()).unwrap_or_default()
+        self.investigators.as_ref().and_then(|store| store::list(store).ok()).unwrap_or_default()
     }
 
     fn option_commands(&self) -> Vec<Command> {

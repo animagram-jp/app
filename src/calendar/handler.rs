@@ -184,7 +184,7 @@ impl<S: FileStore> Handler<S> {
     pub(crate) fn appointment_ids(&self) -> Vec<u32> {
         self.store
             .as_ref()
-            .map(|store| object::ids::<Appointment>(store).collect())
+            .map(|store| store::ids::<Appointment>(store).collect())
             .unwrap_or_default()
     }
 
@@ -197,7 +197,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     pub(crate) fn loaded(&self) -> bool {
-        self.store.as_ref().is_some_and(object::exists)
+        self.store.as_ref().is_some_and(|store| store.range(0, u32::MAX).next().is_some())
     }
 
     pub fn new(viewport_width_in_px: f64, today: Stamp, rem_in_px: f64) -> Self {
@@ -2520,7 +2520,7 @@ mod tests {
         );
         assert!(!handler.dirty());
         assert_eq!(
-            object::list::<Appointment>(&MemoryStore::new(disk).unwrap()).unwrap().len(),
+            store::list::<Appointment>(&MemoryStore::new(disk).unwrap()).unwrap().len(),
             1116
         );
     }
@@ -2604,7 +2604,7 @@ mod tests {
     const TYPE_IDENTIFIER: u128 = 901;
 
     fn appointments<S: Mount>(handler: &Handler<S>) -> Vec<Record<Appointment>> {
-        handler.store.as_ref().and_then(|store| object::list(store).ok()).unwrap_or_default()
+        handler.store.as_ref().and_then(|store| store::list(store).ok()).unwrap_or_default()
     }
 
     fn identifier(value: u128) -> Identifier {
@@ -3770,7 +3770,7 @@ mod tests {
     }
 
     fn committed_appointments(disk: &MemoryHandles) -> Vec<Record<Appointment>> {
-        object::list::<Appointment>(&MemoryStore::new(disk.clone()).unwrap()).unwrap()
+        store::list::<Appointment>(&MemoryStore::new(disk.clone()).unwrap()).unwrap()
     }
 
     fn committed(disk: &MemoryHandles, id: u32) -> Record<Appointment> {

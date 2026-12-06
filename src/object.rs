@@ -19,7 +19,6 @@ use crate::{
     ColorScheme, Input, Language as Lang, Output,
     bit::{self, Bits, Zero},
     event::store::Persistence,
-    file_store::FileStore,
     host::{
         Attribute, Command, FnName,
         dom::{Id, Segment, Tag},
@@ -130,13 +129,18 @@ impl<B: Body> Record<B> {
     pub fn new(body: B) -> Self {
         Self { head: Head::ZERO, body }
     }
+
+    pub fn matches(bytes: &[u8]) -> bool {
+        bytes.first().is_some_and(|&kind| B::Kind::from(kind) == B::KIND)
+    }
 }
 
 impl<B: Body> Input<'_> for Record<B> {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        if B::Kind::from(u8::decode(input)?) != B::KIND {
+        if !Self::matches(input) {
             return None;
         }
+        u8::decode(input)?;
         Some(Self { head: Head::decode(input)?, body: B::decode(input)? })
     }
 }
@@ -176,24 +180,6 @@ pub fn new_identifier(now_in_ms: u64) -> Identifier {
         | 2 << 62
         | random_b;
     Identifier::from(value.to_le_bytes())
-}
-
-// --- store ---
-
-pub fn ids<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
-    let kind: u8 = B::KIND.into();
-    store
-        .range(0, u32::MAX)
-        .filter(move |(_, bytes)| bytes.first() == Some(&kind))
-        .map(|(id, _)| id)
-}
-
-pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
-    ids::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
-}
-
-pub fn exists(store: &impl FileStore) -> bool {
-    store.range(0, u32::MAX).next().is_some()
 }
 
 /// ```

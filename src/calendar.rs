@@ -25,8 +25,9 @@ use serde_json::{Value, json};
 use crate::{
     Input, Language, Output,
     bit::Zero,
+    event::store,
     file_store::FileStore,
-    object::{self, Body, Identifier, ObjectError, Record},
+    object::{Body, Identifier, ObjectError, Record},
     parse,
     time::{Day, Format, Length, Month, Stamp, Unit, YEARS, Year, add, days_in_month, display},
 };
@@ -219,7 +220,7 @@ impl Output for Appointment {
 }
 
 pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
-    let mut tags = object::list::<Tag>(store).unwrap_or_default();
+    let mut tags = store::list::<Tag>(store).unwrap_or_default();
     tags.retain(|tag| tag.parent == parent);
     tags.sort_by_key(|tag| tag.position.wrapping_sub(1));
     tags
@@ -335,7 +336,7 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
             })
             .collect::<Vec<_>>()
     };
-    let appointments: Vec<Value> = object::list::<Appointment>(store)?
+    let appointments: Vec<Value> = store::list::<Appointment>(store)?
         .iter()
         .map(|a| {
             let anchor = a.cells.first().map_or(Stamp::ZERO, |c| c.day);
@@ -464,8 +465,8 @@ mod tests {
 
     use super::*;
     use crate::{
+        event::store::{ids, list},
         file_store::{MemoryHandles, MemoryStore},
-        object::{exists, ids, list},
         time::pack,
     };
 
@@ -500,7 +501,10 @@ mod tests {
     fn rejected(text: &str) -> bool {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         let result = import(&mut store, text.as_bytes());
-        assert!(!exists(&store), "a rejected document left records behind");
+        assert!(
+            store.range(0, u32::MAX).next().is_none(),
+            "a rejected document left records behind"
+        );
         result.is_err()
     }
 
@@ -562,7 +566,9 @@ mod tests {
         store.set(1, truncated);
         assert!(matches!(check(&store), Err(CalendarError::Object(ObjectError::Decode(1)))));
         assert!(matches!(list::<Tag>(&store), Err(ObjectError::Decode(1))));
-        assert!(!exists(&MemoryStore::new(MemoryHandles::new()).unwrap()));
+        assert!(
+            MemoryStore::new(MemoryHandles::new()).unwrap().range(0, u32::MAX).next().is_none()
+        );
         assert!(check(&MemoryStore::new(MemoryHandles::new()).unwrap()).is_ok());
     }
 
@@ -582,7 +588,7 @@ mod tests {
             locations.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
             ["Studio 1", "Studio 2", "Studio 3", "Studio 4"]
         );
-        assert_eq!(object::ids::<Tag>(&store).next(), Some(1));
+        assert_eq!(store::ids::<Tag>(&store).next(), Some(1));
         assert!(
             list::<Tag>(&store)
                 .unwrap()
