@@ -188,7 +188,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | vault.rs | `root_key` の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、`identifier` を AAD に束ねる)。 |
 |-|-|
 | coc7th.rs, coc7th/ | CoC7thアプリ。coc7th.rs(`Kind`)、investigator(`object::Body`を実装する`Investigator`。`Score`(能力値)、`Points`(技能の各ポイント、`SkillValue`のbit配置で直列化)、`Specialty` / `Specialization`(専門分野と自由記入の技能)、`Memo`を本体に持つ。`Section`, `Profile`, `Characteristic`, `SecondaryAttribute`, `Skill`, `Backstory`などのenumは、言語別の`display`とDOM id の`number` / `row` / `dom`を定義する。`Dice`と`dice`(表示・ロール)を含む)、import(JSONから`Record<Investigator>`を組む)、handler(canvasを操作する、ドメイン固有のステートを持つHandler定義。`Record<Investigator>`のフィールドとhostのdom::Idを相互にバルクマッピングして、canvasと内部データを相互変換する)、roll(ロール種別と成功度) |
-| calendar.rs, calendar/ | カレンダーアプリ(feature `calendar`)。calendar.rs(`Kind`, `Parent`と、`object::Body`を実装する`Tag` / `Appointment`、`Appointment`が持つ`Cell`(`day`と`SpatialCoverage`)、`tags` / `check`、JSONの`import` / `export`、`parse_time` / `parse_date`。FileStoreのidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所を`identifier`(JSONでは`dcterms:spatial`の`spatial`)、状態・カテゴリを`code`で持つ。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う)、grid / target(座標・レーン・DOM対応)、handler(`Calendar`のような集約を持たず、`object::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断はhandler)。 |
+| calendar.rs, calendar/ | カレンダーアプリ(feature `calendar`)。calendar.rs(`Kind`, `Parent`と、`object::Body`を実装する`Tag` / `Appointment`、`Appointment`が持つ`Cell`(`day`と`SpatialCoverage`)、`tags`(`position`の昇順。0はNoneとして末尾。同値は保存順) / `check`、JSONの`import` / `export`、`parse_time` / `parse_date`。FileStoreのidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う)、grid / target(座標・レーン・DOM対応)、handler(`Calendar`のような集約を持たず、`object::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断はhandler)。 |
 |-|-|
 | server/ | [Server.md](./reference/Server.md). feature `meet, sync`, feature `server`: `account, app, event, handler, host, http, session, Principal, Action, Resource, authorize`. |
 | server/meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. P2P シグナリングのワイヤ(`Kind` / `Signal` と poll の encode)。feature `server` ではサーバー側の `Board`(`target` ごとの待ち行列、寿命、在席)を含む. |
@@ -255,9 +255,10 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | now: u64 | `js_sys::Date::now` | `std::time::SystemTime` |
 | `getrandom::fill` | feature wasm_js | feature default |
 | `http::Response` | `init.js::fetch` | `std::net::{TcpListener, TcpStream}` |
-| File | `web_sys::FileSystemSyncAccessHandle` | `std::fs::{File, FileExt}` |
+| File | `web_sys::FileSystemSyncAccessHandle` | `std::{fs::File, os::unix::fs::FileExt}` |
 | Spawn | - | `thread::Builder::spawn`, `thread::JoinHandle::{is_finished, join}` |
-| Wait | - | `thread::sleep` |
+| Wait | `core::arch::wasm32::memory_atomic_wait32` | `thread::sleep` |
+| Notify | `core::arch::wasm32::memory_atomic_notify` | - |
 | Lock | - | `sync::Mutex` |
 | Log | - | `eprintln!` |
 

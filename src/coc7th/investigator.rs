@@ -2750,22 +2750,11 @@ pub fn every_dom() -> Vec<Id> {
 
 #[cfg(test)]
 mod dom_tests {
-    use alloc::{format, string::String, vec::Vec};
+    use alloc::{format, vec::Vec};
     use std::fs;
 
     use super::*;
-
-    fn html_id(id: &Id) -> String {
-        let mut parts = Vec::new();
-        for segment in &id.0 {
-            let name = format!("{:?}", segment.tag).to_lowercase();
-            parts.push(match segment.n {
-                0 => name,
-                n => format!("{name}-{n}"),
-            });
-        }
-        parts.join("_")
-    }
+    use crate::host::dom::html_id;
 
     #[test]
     fn every_item_has_a_home_in_the_html() {

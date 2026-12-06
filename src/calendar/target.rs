@@ -56,6 +56,7 @@ crate::enumerate! {
         Message,
         Submit,
         Delete,
+        Cancel,
     }
 }
 
@@ -65,6 +66,7 @@ impl Dialog {
             Self::Other | Self::Heading | Self::List | Self::Message => [0],
             Self::Authentication | Self::Submit => [1],
             Self::Delete => [2],
+            Self::Cancel => [3],
         }
     }
 }
@@ -107,7 +109,7 @@ crate::enumerate! {
     pub Field(u8) {
         Other,
         Title,
-        Category,
+        Type,
         Status,
         Date,
         SpatialCoverage,
@@ -259,7 +261,7 @@ pub enum CardPart {
     Status,
     Time,
     Title,
-    Category,
+    Type,
     Note,
 }
 
@@ -297,7 +299,7 @@ pub enum Target {
     Heading,
     Field(Field),
     Part(Field, Part),
-    CategoryOption(u16),
+    TypeOption(u16),
     StatusOption(u16),
     SpatialCoverageOption(u16),
     Message,
@@ -389,7 +391,7 @@ impl Target {
                     CardPart::Status => &[(Tag::P, 1), (Tag::Span, 1)],
                     CardPart::Time => &[(Tag::P, 1), (Tag::Span, 2)],
                     CardPart::Title => &[(Tag::H3, 0)],
-                    CardPart::Category => &[(Tag::P, 2)],
+                    CardPart::Type => &[(Tag::P, 2)],
                     CardPart::Note => &[(Tag::P, 3)],
                 },
             ),
@@ -403,7 +405,7 @@ impl Target {
             Self::Field(field) => {
                 let n = field.number();
                 let tail = match field {
-                    Field::Category | Field::Status | Field::SpatialCoverage => Some(Tag::Select),
+                    Field::Type | Field::Status | Field::SpatialCoverage => Some(Tag::Select),
                     Field::Note => Some(Tag::Textarea),
                     Field::Date | Field::Start | Field::End => None,
                     _ => Some(Tag::Input),
@@ -421,7 +423,7 @@ impl Target {
                     (Tag::Input, part.number()),
                 ],
             ),
-            Self::CategoryOption(n) => join(option(Field::Category), &[(Tag::Option, n)]),
+            Self::TypeOption(n) => join(option(Field::Type), &[(Tag::Option, n)]),
             Self::StatusOption(n) => join(option(Field::Status), &[(Tag::Option, n)]),
             Self::SpatialCoverageOption(n) => {
                 join(option(Field::SpatialCoverage), &[(Tag::Option, n)])
@@ -512,7 +514,7 @@ impl Target {
                         [(Tag::P, 1), (Tag::Span, 1)] => Self::CardPart(*n, CardPart::Status),
                         [(Tag::P, 1), (Tag::Span, 2)] => Self::CardPart(*n, CardPart::Time),
                         [(Tag::H3, 0)] => Self::CardPart(*n, CardPart::Title),
-                        [(Tag::P, 2)] => Self::CardPart(*n, CardPart::Category),
+                        [(Tag::P, 2)] => Self::CardPart(*n, CardPart::Type),
                         [(Tag::P, 3)] => Self::CardPart(*n, CardPart::Note),
                         _ => Self::Card(*n),
                     },
@@ -535,7 +537,7 @@ impl Target {
                     [] => Self::List,
                     [(Tag::Dd, n @ 1..), (Tag::Select, 0), (Tag::Option, k @ 1..)] => {
                         match Field::list().get(n.checked_sub(1)? as usize)? {
-                            Field::Category => Self::CategoryOption(*k),
+                            Field::Type => Self::TypeOption(*k),
                             Field::Status => Self::StatusOption(*k),
                             Field::SpatialCoverage => Self::SpatialCoverageOption(*k),
                             _ => return None,
@@ -570,7 +572,10 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::En;
+    use crate::{
+        En,
+        host::dom::{html_id, opening_tag},
+    };
 
     fn every_target() -> Vec<Target> {
         let mut targets = Vec::from([
@@ -605,7 +610,7 @@ mod tests {
             }),
         );
         targets.extend((1..=4).flat_map(|n| {
-            [Target::CategoryOption(n), Target::StatusOption(n), Target::SpatialCoverageOption(n)]
+            [Target::TypeOption(n), Target::StatusOption(n), Target::SpatialCoverageOption(n)]
         }));
         targets.extend(StepButton::LIST[1..].iter().copied().map(Target::Step));
         targets.extend(Toast::parts().map(Target::Toast));
@@ -621,36 +626,11 @@ mod tests {
         for n in 1..=3 {
             targets.push(Target::Card(n));
             targets.extend(
-                [
-                    CardPart::Status,
-                    CardPart::Time,
-                    CardPart::Title,
-                    CardPart::Category,
-                    CardPart::Note,
-                ]
-                .map(|part| Target::CardPart(n, part)),
+                [CardPart::Status, CardPart::Time, CardPart::Title, CardPart::Type, CardPart::Note]
+                    .map(|part| Target::CardPart(n, part)),
             );
         }
         targets
-    }
-
-    fn html_id(id: &Id) -> String {
-        let mut parts = Vec::new();
-        for segment in &id.0 {
-            let name = format!("{:?}", segment.tag).to_lowercase();
-            parts.push(match segment.n {
-                0 => name,
-                n => format!("{name}-{n}"),
-            });
-        }
-        parts.join("_")
-    }
-
-    fn opening_tag<'a>(html: &'a str, id: &Id) -> &'a str {
-        let at = html.find(&format!("id=\"{}\"", html_id(id))).unwrap();
-        let start = html[..at].rfind('<').unwrap();
-        let end = at + html[at..].find('>').unwrap();
-        &html[start..end]
     }
 
     #[test]
@@ -721,7 +701,7 @@ mod tests {
             Dialog::Heading => Vec::from([at(Tag::Header, first)]),
             Dialog::List => Vec::from([at(Tag::Dl, first)]),
             Dialog::Message => Vec::from([at(Tag::Output, first)]),
-            Dialog::Submit | Dialog::Delete => Vec::from([at(Tag::Button, first)]),
+            Dialog::Submit | Dialog::Delete | Dialog::Cancel => Vec::from([at(Tag::Button, first)]),
         }
     }
 

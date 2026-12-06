@@ -70,8 +70,6 @@ use talc::{sync::lock_api_05::TalcLock, wasm::*};
 static ALLOCATOR: TalcLock<spinning_top::RawSpinlock, WasmGrowAndClaim, WasmBinning> =
     TalcLock::new(WasmGrowAndClaim);
 
-// --- Panic handler ---
-
 #[cfg(all(target_arch = "wasm32", not(test)))]
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
@@ -422,8 +420,6 @@ pub fn stringify<T: Output + ?Sized>(value: &T) -> String {
     String::from_utf8(output).unwrap_or_default()
 }
 
-// --- Language ---
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     En(En),
@@ -701,8 +697,6 @@ mod error_tests {
         }
     }
 }
-
-// --- For test ---
 
 #[cfg(test)]
 fn block_on<F: Future>(future: F) -> F::Output {

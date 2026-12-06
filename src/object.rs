@@ -466,33 +466,39 @@ pub trait Content {
 ///     fn reveal(&self) -> Vec<Command> { vec![] }
 ///     fn conceal() -> Vec<Command> { vec![] }
 /// }
-/// let dialog = Dialog::<Entry, 1, 1>::Authentication;
-/// assert_eq!(Dialog::<Entry, 1, 1>::to_dom(), Id::new(&[(Tag::Dialog, 0)]));
+/// let dialog = Dialog::<Entry, 1, 1, 2>::Authentication;
+/// assert_eq!(Dialog::<Entry, 1, 1, 2>::to_dom(), Id::new(&[(Tag::Dialog, 0)]));
 /// assert_eq!(dialog.display(Language::Ja), "ログイン");
 /// let shown = dialog.show(Language::Ja);
-/// assert_eq!(shown.last(), Some(&Command::ShowModal { id: Dialog::<Entry, 1, 1>::to_dom() }));
+/// assert_eq!(shown.last(), Some(&Command::ShowModal { id: Dialog::<Entry, 1, 1, 2>::to_dom() }));
 /// assert!(shown.contains(&Command::SetText {
 ///     id:    Id::new(&[(Tag::Dialog, 0), (Tag::Button, 1)]),
 ///     value: "ログイン".into(),
 /// }));
-/// let hidden = Dialog::<Entry, 1, 1>::Entry(Entry).hide();
-/// assert_eq!(hidden, [Command::Close { id: Dialog::<Entry, 1, 1>::to_dom() }]);
+/// assert!(shown.contains(&Command::SetText {
+///     id:    Id::new(&[(Tag::Dialog, 0), (Tag::Button, 2)]),
+///     value: "キャンセル".into(),
+/// }));
+/// let hidden = Dialog::<Entry, 1, 1, 2>::Entry(Entry).hide();
+/// assert_eq!(hidden, [Command::Close { id: Dialog::<Entry, 1, 1, 2>::to_dom() }]);
 /// assert_eq!(dialog.hide()[1..], dialog.reset());
 /// ```
 #[derive(Clone, Debug, PartialEq)]
-pub enum Dialog<E, const LABEL_NUMBER: u16, const BUTTON_NUMBER: u16> {
+pub enum Dialog<E, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16> {
     Authentication,
     Entry(E),
 }
 
-impl<E, const LABEL_NUMBER: u16, const BUTTON_NUMBER: u16> Dialog<E, LABEL_NUMBER, BUTTON_NUMBER> {
+impl<E, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16>
+    Dialog<E, LABEL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>
+{
     pub fn to_dom() -> Id {
         Id::new(&[(Tag::Dialog, 0)])
     }
 }
 
-impl<E: Content, const LABEL_NUMBER: u16, const BUTTON_NUMBER: u16>
-    Dialog<E, LABEL_NUMBER, BUTTON_NUMBER>
+impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16>
+    Dialog<E, LABEL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>
 {
     pub fn display(&self, language: Lang) -> &'static str {
         match (self, language) {
@@ -516,8 +522,12 @@ impl<E: Content, const LABEL_NUMBER: u16, const BUTTON_NUMBER: u16>
             }
         };
         commands.push(Command::SetText {
-            id:    Submit::<BUTTON_NUMBER>::to_dom(),
+            id:    Submit::<SUBMIT_NUMBER>::to_dom(),
             value: String::from(self.display(language)),
+        });
+        commands.push(Command::SetText {
+            id:    Cancel::<CANCEL_NUMBER>::to_dom(),
+            value: String::from(Cancel::<CANCEL_NUMBER>::display(language)),
         });
         commands.push(Command::ShowModal { id: Self::to_dom() });
         commands
@@ -712,6 +722,28 @@ impl<const BUTTON_NUMBER: u16> Submit<BUTTON_NUMBER> {
 }
 
 /// ```
+/// # use app::{Language, host::dom::{Id, Tag}};
+/// # use app::object::Cancel;
+/// assert_eq!(Cancel::<2>::to_dom(), Id::new(&[(Tag::Dialog, 0), (Tag::Button, 2)]));
+/// assert_eq!(Cancel::<2>::display(Language::Ja), "キャンセル");
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cancel<const BUTTON_NUMBER: u16>;
+
+impl<const BUTTON_NUMBER: u16> Cancel<BUTTON_NUMBER> {
+    pub fn to_dom() -> Id {
+        Id::new(&[(Tag::Dialog, 0), (Tag::Button, BUTTON_NUMBER)])
+    }
+
+    pub fn display(language: Lang) -> &'static str {
+        match language {
+            Lang::En(_) => "Cancel",
+            Lang::Ja => "キャンセル",
+        }
+    }
+}
+
+/// ```
 /// # use app::object::Form;
 /// assert_eq!(
 ///     Form::from("email=a%40example.jp&password=secret&create=on"),
@@ -845,7 +877,7 @@ mod dialog_tests {
     use std::fs;
 
     use super::*;
-    use crate::En;
+    use crate::{En, host::states};
 
     struct Entry;
 
@@ -869,19 +901,7 @@ mod dialog_tests {
         }
     }
 
-    type Subject = Dialog<Entry, 1, 2>;
-
-    fn state(commands: &[Command], id: &Id, attribute: Attribute) -> Option<bool> {
-        commands.iter().rev().find_map(|command| match command {
-            Command::SetAttribute { id: i, attribute: a, .. } if i == id && *a == attribute => {
-                Some(true)
-            }
-            Command::RemoveAttribute { id: i, attribute: a } if i == id && *a == attribute => {
-                Some(false)
-            }
-            _ => None,
-        })
-    }
+    type Subject = Dialog<Entry, 1, 2, 3>;
 
     #[test]
     fn showing_one_content_conceals_the_other() {
@@ -893,9 +913,12 @@ mod dialog_tests {
                 for &authentication in Authentication::list() {
                     let label = authentication.to_dom::<1>();
                     let input = authentication.to_input::<1>();
-                    assert_eq!(state(&commands, &label, Attribute::Hidden), Some(!authenticating));
                     assert_eq!(
-                        state(&commands, &input, Attribute::Disabled),
+                        states(&commands, &label, Attribute::Hidden).last().copied(),
+                        Some(!authenticating)
+                    );
+                    assert_eq!(
+                        states(&commands, &input, Attribute::Disabled).last().copied(),
                         Some(!authenticating)
                     );
                 }
@@ -907,6 +930,10 @@ mod dialog_tests {
                 assert!(commands.contains(&Command::SetText {
                     id:    Submit::<2>::to_dom(),
                     value: String::from(dialog.display(language)),
+                }));
+                assert!(commands.contains(&Command::SetText {
+                    id:    Cancel::<3>::to_dom(),
+                    value: String::from(Cancel::<3>::display(language)),
                 }));
                 assert_eq!(commands.last(), Some(&Command::ShowModal { id: Subject::to_dom() }));
             }

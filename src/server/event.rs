@@ -152,19 +152,14 @@ mod tests {
         bit::Zero,
         credential::PROTOCOL,
         object::Identifier,
-        server::{handler::Config, sync::Flags},
+        server::{handler::Config, http::raw_request, sync::Flags},
     };
 
-    fn frame(method: &str, path: &str, body: &[u8]) -> Vec<u8> {
-        let mut bytes =
-            format!("{method} {path} HTTP/1.1\r\nContent-Length: {}\r\n\r\n", body.len())
-                .into_bytes();
-        bytes.extend_from_slice(body);
-        bytes
-    }
-
     fn decode(method: &str, path: &str, body: &[u8]) -> Option<Request> {
-        Request::decode(&mut &frame(method, path, body)[..], &Config::new().session_cookie_name)
+        Request::decode(
+            &mut &raw_request(method, path, &[], body)[..],
+            &Config::new().session_cookie_name,
+        )
     }
 
     #[test]
@@ -321,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_request_advances_the_input_by_one_frame() {
-        let mut bytes = frame("GET", "/v1/health", &[]);
+        let mut bytes = raw_request("GET", "/v1/health", &[], &[]);
         bytes.extend_from_slice(b"NEXT");
         let mut input = &bytes[..];
         assert_eq!(
