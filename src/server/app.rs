@@ -127,10 +127,7 @@ fn process_request<S: Open>(
 
 #[cfg(test)]
 mod tests {
-    use alloc::{
-        format,
-        string::{String, ToString},
-    };
+    use alloc::string::{String, ToString};
 
     use super::*;
     use crate::{
@@ -140,6 +137,7 @@ mod tests {
         server::{
             account::parse_allowlist,
             handler::Config,
+            http::raw_request,
             meet,
             sync::{Flags, Status},
         },
@@ -151,17 +149,6 @@ mod tests {
     struct Harness {
         app: App<MemoryStore>,
         now: u64,
-    }
-
-    fn frame(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
-        let mut raw = format!("{method} {path} HTTP/1.1\r\nContent-Length: {}\r\n", body.len());
-        for (name, value) in headers {
-            raw.push_str(&format!("{name}: {value}\r\n"));
-        }
-        raw.push_str("\r\n");
-        let mut bytes = raw.into_bytes();
-        bytes.extend_from_slice(body);
-        bytes
     }
 
     fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
@@ -188,7 +175,7 @@ mod tests {
             headers: &[(&str, &str)],
             body: &[u8],
         ) -> Response {
-            self.app.process(self.now, &frame(method, path, headers, body));
+            self.app.process(self.now, &raw_request(method, path, headers, body));
             let mut commands = self.app.take_commands();
             assert_eq!(commands.len(), 1);
             let Command::Response(response) = commands.remove(0) else {

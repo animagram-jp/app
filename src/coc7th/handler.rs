@@ -602,7 +602,7 @@ mod handler_tests {
         block_on, credential,
         event::{LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST},
         file_store::{FileStoreError, MemoryStore, Mount},
-        host::{Flags, FnName, KeyName, Method, dom},
+        host::{Flags, FnName, KeyName, Method, dom, states},
         object::Authentication,
         vault,
     };
@@ -623,10 +623,6 @@ mod handler_tests {
         investigator.head.touch(946771200000);
         assert_eq!(shown(&investigator, Management::Created), Some(String::from("2000-01-01")));
         assert_eq!(shown(&investigator, Management::Modified), Some(String::from("2000-01-02")));
-    }
-
-    fn click(handler: &mut Handler<MemoryStore>, id: dom::Id) -> Vec<Command> {
-        handler.process_canvas(&canvas(id), &Pointer::NONE).1
     }
 
     fn hidden_change(command: &Command) -> (bool, dom::Id) {
@@ -735,7 +731,13 @@ mod handler_tests {
             String::new(),
         ));
         let english = Language::En(En::Gb);
-        let commands = click(&mut handler, Page::LanguageOption(english).to_dom());
+        let commands = process_canvas(
+            &mut handler,
+            EventType::Click,
+            Page::LanguageOption(english).to_dom(),
+            "",
+        )
+        .1;
         assert_eq!(
             commands.iter().take(1).map(written).collect::<Vec<_>>(),
             tagged(Page::Html, english)
@@ -743,7 +745,13 @@ mod handler_tests {
         assert_eq!(handler.language, english);
         let redrawn = commands.len();
         assert!(redrawn > 1);
-        let commands = click(&mut handler, Page::LanguageOption(Language::Ja).to_dom());
+        let commands = process_canvas(
+            &mut handler,
+            EventType::Click,
+            Page::LanguageOption(Language::Ja).to_dom(),
+            "",
+        )
+        .1;
         assert_eq!(
             commands.iter().take(1).map(written).collect::<Vec<_>>(),
             tagged(Page::Html, Language::Ja)
@@ -763,8 +771,12 @@ mod handler_tests {
             ColorScheme::Light,
             String::new(),
         ));
-        assert!(click(&mut handler, Page::Sheet.to_dom()).is_empty());
-        assert!(click(&mut handler, Page::Dice.to_dom()).is_empty());
+        assert!(
+            process_canvas(&mut handler, EventType::Click, Page::Sheet.to_dom(), "").1.is_empty()
+        );
+        assert!(
+            process_canvas(&mut handler, EventType::Click, Page::Dice.to_dom(), "").1.is_empty()
+        );
     }
     const SAMPLE: &str = r#"{ "Profile": { "Name": "鏖" }, "Wealth": {} }"#;
 
@@ -782,11 +794,6 @@ mod handler_tests {
             ColorScheme::Light,
             String::new(),
         ))
-    }
-
-    fn change(handler: &mut Handler<MemoryStore>, id: dom::Id) -> (Vec<Event>, Vec<Command>) {
-        let event = CanvasEvent { event_type: EventType::Change, ..canvas(id) };
-        handler.process_canvas(&event, &Pointer::NONE)
     }
 
     #[test]
@@ -811,22 +818,6 @@ mod handler_tests {
         assert!(tag.contains("data-facet=\"sync\""), "{tag}");
     }
 
-    fn checked(commands: &[Command]) -> Option<bool> {
-        commands.iter().rev().find_map(|command| match command {
-            Command::SetAttribute { id, attribute: Attribute::Checked, .. }
-                if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
-            {
-                Some(true)
-            }
-            Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                if *id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
-            {
-                Some(false)
-            }
-            _ => None,
-        })
-    }
-
     fn options(commands: &[Command]) -> Vec<(u16, String)> {
         commands
             .iter()
@@ -844,9 +835,18 @@ mod handler_tests {
         let mut handler = ready();
         let (_, commands) = handler.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(checked(&commands), Some(true));
+        assert_eq!(
+            states(
+                &commands,
+                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+                Attribute::Checked
+            )
+            .last()
+            .copied(),
+            Some(true)
+        );
         assert!(matches!(
-            change(&mut handler, Page::Import.to_dom()).1.as_slice(),
+            process_canvas(&mut handler, EventType::Change, Page::Import.to_dom(), "").1.as_slice(),
             [Command::ReadFile { id, request: IMPORT_REQUEST }] if *id == Page::Import.to_dom()
         ));
     }
@@ -871,7 +871,16 @@ mod handler_tests {
         assert_eq!(*slot, Toast::to_dom(ToastPart::Slot(1)));
         assert_eq!(message, "取り込めなかった項目: Wealth");
         assert_eq!(handler.investigator.name, "鏖");
-        assert_eq!(checked(&commands), Some(false));
+        assert_eq!(
+            states(
+                &commands,
+                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+                Attribute::Checked
+            )
+            .last()
+            .copied(),
+            Some(false)
+        );
         assert!(options(&commands).is_empty());
         assert_eq!(handler.investigators.as_ref().unwrap().pending().len(), 1);
         let written: Vec<_> = commands
@@ -884,10 +893,23 @@ mod handler_tests {
         let name_input = Profile::Name.dom()[1].clone();
         assert!(written.contains(&(name_input, String::from("鏖"))));
 
-        let (events, commands) =
-            change(&mut handler, Preservation::<{ Header::Preservation.number()[0] }>::to_dom());
+        let (events, commands) = process_canvas(
+            &mut handler,
+            EventType::Change,
+            Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+            "",
+        );
         assert!(events.is_empty());
-        assert_eq!(checked(&commands), Some(true));
+        assert_eq!(
+            states(
+                &commands,
+                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+                Attribute::Checked
+            )
+            .last()
+            .copied(),
+            Some(true)
+        );
         assert_eq!(
             options(&commands),
             [(1, String::from("鏖")), (2, String::new()), (3, String::new()), (4, String::new())]
@@ -904,15 +926,35 @@ mod handler_tests {
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
         let mut handler = ready();
         handler.process_response(&response(STATUS_OK));
-        change(&mut handler, Preservation::<{ Header::Preservation.number()[0] }>::to_dom());
+        process_canvas(
+            &mut handler,
+            EventType::Change,
+            Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+            "",
+        );
         handler.investigator = Record::new(Investigator::ZERO);
         let (_, commands) = handler.initial_draw();
         assert_eq!(options(&commands)[0], (1, String::from("鏖")));
-        let commands = click(&mut handler, Page::InvestigatorOption(1).to_dom());
+        let commands = process_canvas(
+            &mut handler,
+            EventType::Click,
+            Page::InvestigatorOption(1).to_dom(),
+            "",
+        )
+        .1;
         assert!(matches!(commands.first(),
             Some(Command::SetText { id, value }) if *id == Page::Investigator.to_dom() && value == "鏖"));
         assert_eq!(handler.investigator.name, "鏖");
-        assert!(click(&mut handler, Page::InvestigatorOption(2).to_dom()).is_empty());
+        assert!(
+            process_canvas(
+                &mut handler,
+                EventType::Click,
+                Page::InvestigatorOption(2).to_dom(),
+                ""
+            )
+            .1
+            .is_empty()
+        );
     }
 
     #[test]
@@ -971,23 +1013,32 @@ mod handler_tests {
         assert_eq!(handler.investigators.as_ref().unwrap().get(1), Some(&b"kept"[..]));
         let (events, commands) = handler.save();
         assert!(events.is_empty());
-        assert_eq!(checked(&commands), Some(true));
+        assert_eq!(
+            states(
+                &commands,
+                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+                Attribute::Checked
+            )
+            .last()
+            .copied(),
+            Some(true)
+        );
         assert_eq!(MemoryStore::new(disk).unwrap().get(1), Some(&b"kept"[..]));
     }
 
-    fn send(
+    fn process_canvas(
         handler: &mut Handler<MemoryStore>,
         event_type: EventType,
-        page: Page,
+        id: dom::Id,
         value: &str,
-    ) -> Vec<Command> {
-        let event = CanvasEvent { event_type, value: String::from(value), ..canvas(page.to_dom()) };
-        handler.process_canvas(&event, &Pointer::NONE).1
+    ) -> (Vec<Event>, Vec<Command>) {
+        let event = CanvasEvent { value: String::from(value), ..canvas_event(event_type, id) };
+        handler.process_canvas(&event, &Pointer::NONE)
     }
 
-    fn canvas(id: dom::Id) -> CanvasEvent {
+    fn canvas_event(event_type: EventType, id: dom::Id) -> CanvasEvent {
         CanvasEvent {
-            event_type: EventType::Click,
+            event_type,
             id,
             key: KeyName::Other,
             flags: Flags::ZERO,
@@ -1077,7 +1128,13 @@ mod handler_tests {
                 };
                 let commands = match rng.below(7) {
                     0 if !open => {
-                        let commands = send(&mut handler, EventType::Change, Page::Unlock, "on");
+                        let commands = process_canvas(
+                            &mut handler,
+                            EventType::Change,
+                            Page::Unlock.to_dom(),
+                            "on",
+                        )
+                        .1;
                         if unlocked {
                             let expected = if session {
                                 vec![(LOGOUT_REQUEST, Method::Delete, Vec::new())]
@@ -1094,11 +1151,17 @@ mod handler_tests {
                     }
                     1 => {
                         open = false;
-                        send(&mut handler, EventType::Close, Page::Dialog, "")
+                        process_canvas(&mut handler, EventType::Close, Page::Dialog.to_dom(), "").1
                     }
                     2 | 3 => {
                         let (query, valid, create) = queries[rng.below(queries.len())];
-                        let commands = send(&mut handler, EventType::Submit, Page::Form, query);
+                        let commands = process_canvas(
+                            &mut handler,
+                            EventType::Submit,
+                            Page::Form.to_dom(),
+                            query,
+                        )
+                        .1;
                         match (open, valid) {
                             (true, true) => {
                                 assert!(

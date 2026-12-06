@@ -240,28 +240,14 @@ impl<S: FileStore> Account<S> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::boxed::Box;
-
     use super::*;
     use crate::{
         FrameError, block_on,
-        file_store::{MemoryStore, Mount, StoreId},
+        file_store::{MemoryStore, StoreId, cases::mount},
     };
 
     const PEPPER: &[u8] = b"pepper pepper pepper pepper pepper";
     const ROOT: [u8; 72] = [7u8; 72];
-
-    fn store(id: StoreId) -> MemoryStore {
-        block_on(MemoryStore::open(id, true)).and_then(MemoryStore::new).unwrap()
-    }
-
-    fn derive_id(name: &str) -> StoreId {
-        StoreId { name: Box::leak(format!("account_{name}").into_boxed_str()), version: "0" }
-    }
-
-    fn accounts(id: StoreId) -> Account<MemoryStore> {
-        Account::new(self::store(id), PEPPER).unwrap()
-    }
 
     fn allowlist() -> BTreeSet<String> {
         parse_allowlist("Alice@Example.jp\n\nnot an email\n bob@example.jp \n")
@@ -296,8 +282,11 @@ mod tests {
 
     #[test]
     fn activate_enforces_protocol_allow_list_and_uniqueness() {
-        let id = derive_id("activate_enforces_protocol_allow_list_and_uniqueness");
-        let mut accounts = accounts(id);
+        let id = StoreId {
+            name:    "account_activate_enforces_protocol_allow_list_and_uniqueness",
+            version: "0",
+        };
+        let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
         let allowlist = allowlist();
         let key = [1u8; 32];
         assert_eq!(
@@ -329,8 +318,11 @@ mod tests {
 
     #[test]
     fn authenticate_normalizes_the_address_and_rejects_every_mismatch() {
-        let id = derive_id("authenticate_normalizes_the_address_and_rejects_every_mismatch");
-        let mut accounts = accounts(id);
+        let id = StoreId {
+            name:    "account_authenticate_normalizes_the_address_and_rejects_every_mismatch",
+            version: "0",
+        };
+        let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
         let key = [1u8; 32];
         accounts
             .activate(&allowlist(), PEPPER, 1, PROTOCOL, "alice@example.jp", &key, &ROOT)
@@ -365,8 +357,8 @@ mod tests {
 
     #[test]
     fn the_dummy_verifier_never_matches_a_zero_key() {
-        let id = derive_id("decoy_never_matches_zero_key");
-        let mut accounts = accounts(id);
+        let id = StoreId { name: "account_decoy_never_matches_zero_key", version: "0" };
+        let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
         assert_eq!(
             accounts.authenticate(PEPPER, PROTOCOL, "nobody@example.jp", &[0u8; 32]),
             Err(AccountError::Unauthorized)
@@ -375,8 +367,11 @@ mod tests {
 
     #[test]
     fn change_password_replaces_the_verifier_and_wrapped_root() {
-        let id = derive_id("change_password_replaces_the_verifier_and_wrapped_root");
-        let mut accounts = accounts(id);
+        let id = StoreId {
+            name:    "account_change_password_replaces_the_verifier_and_wrapped_root",
+            version: "0",
+        };
+        let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
         let old = [1u8; 32];
         let new = [2u8; 32];
         let user = accounts
@@ -408,16 +403,16 @@ mod tests {
 
     #[test]
     fn accounts_survive_reopen() {
-        let id = derive_id("accounts_survive_reopen");
+        let id = StoreId { name: "account_accounts_survive_reopen", version: "0" };
         let key = [1u8; 32];
-        let mut accounts = accounts(id);
+        let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
         accounts
             .activate(&allowlist(), PEPPER, 1, PROTOCOL, "alice@example.jp", &key, &ROOT)
             .unwrap();
         accounts.authenticate(PEPPER, PROTOCOL, "alice@example.jp", &key).unwrap();
         accounts.save().unwrap();
 
-        let mut reopened = self::accounts(id);
+        let mut reopened = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
         assert_eq!(reopened.find("alice@example.jp"), Some(1));
         let (principal, _) =
             reopened.authenticate(PEPPER, PROTOCOL, "alice@example.jp", &key).unwrap();
@@ -426,11 +421,11 @@ mod tests {
 
     #[test]
     fn open_rejects_a_corrupt_record() {
-        let id = derive_id("open_rejects_a_corrupt_record");
-        let mut store = self::store(id);
+        let id = StoreId { name: "account_open_rejects_a_corrupt_record", version: "0" };
+        let mut store = block_on(mount::<MemoryStore>(id));
         store.set(3, alloc::vec![1]);
         store.save().unwrap();
-        let store = self::store(id);
+        let store = block_on(mount::<MemoryStore>(id));
         assert_eq!(Account::new(store, PEPPER).err(), Some(AccountError::Record(3)));
     }
 }

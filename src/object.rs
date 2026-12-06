@@ -877,7 +877,7 @@ mod dialog_tests {
     use std::fs;
 
     use super::*;
-    use crate::En;
+    use crate::{En, host::states};
 
     struct Entry;
 
@@ -903,18 +903,6 @@ mod dialog_tests {
 
     type Subject = Dialog<Entry, 1, 2, 3>;
 
-    fn state(commands: &[Command], id: &Id, attribute: Attribute) -> Option<bool> {
-        commands.iter().rev().find_map(|command| match command {
-            Command::SetAttribute { id: i, attribute: a, .. } if i == id && *a == attribute => {
-                Some(true)
-            }
-            Command::RemoveAttribute { id: i, attribute: a } if i == id && *a == attribute => {
-                Some(false)
-            }
-            _ => None,
-        })
-    }
-
     #[test]
     fn showing_one_content_conceals_the_other() {
         for language in [Lang::Ja, Lang::En(En::Gb)] {
@@ -925,9 +913,12 @@ mod dialog_tests {
                 for &authentication in Authentication::list() {
                     let label = authentication.to_dom::<1>();
                     let input = authentication.to_input::<1>();
-                    assert_eq!(state(&commands, &label, Attribute::Hidden), Some(!authenticating));
                     assert_eq!(
-                        state(&commands, &input, Attribute::Disabled),
+                        states(&commands, &label, Attribute::Hidden).last().copied(),
+                        Some(!authenticating)
+                    );
+                    assert_eq!(
+                        states(&commands, &input, Attribute::Disabled).last().copied(),
                         Some(!authenticating)
                     );
                 }

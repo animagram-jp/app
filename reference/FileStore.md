@@ -356,12 +356,10 @@ seed 固定の疑似乱数（`Rng`）で、同じ seed は常に同じ入力列�
 | 語 | 意味 |
 |-|-|
 | `fuzz` | ランダムなレコード列を作る |
-| `oracle` | レコード列から期待する状態を独立に求める |
 | `snapshot` | store の現在値を取り出す |
 | `sever` | レコードを途中で切る（torn な断片） |
 | `handcraft` | 仕様どおりのバイト列を手で組む |
 | `mount` | store を開いて index を復元する |
-| `instrument` | 開いた store を `FaultInjector` で包む |
 | `arrange` | 全探索の出発状態を用意する |
 | `invoke` | 対象のメソッドを呼ぶ |
 | `enumerate` | 呼び出し列から壊す位置を挙げる |

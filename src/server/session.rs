@@ -304,12 +304,10 @@ impl<S: FileStore> Session<S> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::boxed::Box;
-
     use super::*;
     use crate::{
         block_on,
-        file_store::{MemoryStore, Mount, StoreId},
+        file_store::{MemoryStore, StoreId, cases::mount},
     };
 
     const INACTIVITY_SECONDS: NonZeroU64 = NonZeroU64::new(7 * 24 * 3600).unwrap();
@@ -317,18 +315,6 @@ mod tests {
 
     fn cookie() -> (CookieName, CookiePath) {
         (CookieName::parse("session").unwrap(), CookiePath::parse("/api").unwrap())
-    }
-
-    fn derive_id(name: &str) -> StoreId {
-        StoreId { name: Box::leak(format!("session_{name}").into_boxed_str()), version: "0" }
-    }
-
-    fn store(id: StoreId) -> MemoryStore {
-        block_on(MemoryStore::open(id, true)).and_then(MemoryStore::new).unwrap()
-    }
-
-    fn sessions(id: StoreId) -> Session<MemoryStore> {
-        Session::new(self::store(id)).unwrap()
     }
 
     #[test]
@@ -423,8 +409,11 @@ mod tests {
 
     #[test]
     fn an_issued_token_authenticates_until_revoked() {
-        let id = derive_id("an_issued_token_authenticates_until_revoked");
-        let mut sessions = sessions(id);
+        let id = StoreId {
+            name:    "session_an_issued_token_authenticates_until_revoked",
+            version: "0",
+        };
+        let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
         let (token, issued) = sessions.issue(100, 7, 1).unwrap();
         let (other, _) = sessions.issue(100, 8, 1).unwrap();
         assert_ne!(token, other);
@@ -446,14 +435,17 @@ mod tests {
 
     #[test]
     fn purge_removes_expired_sessions_and_the_rest_survive_reopen() {
-        let id = derive_id("purge_removes_expired_sessions_and_the_rest_survive_reopen");
-        let mut sessions = sessions(id);
+        let id = StoreId {
+            name:    "session_purge_removes_expired_sessions_and_the_rest_survive_reopen",
+            version: "0",
+        };
+        let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
         let (fresh, _) = sessions.issue(1000, 1, 1).unwrap();
         let (idle, _) = sessions.issue(1000, 1, 2).unwrap();
         let (old, _) = sessions.issue(1000, 2, 1).unwrap();
         sessions.save().unwrap();
 
-        let mut reopened = self::sessions(id);
+        let mut reopened = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
         assert_eq!(reopened.by_digest.len(), 3);
         assert!(
             reopened
@@ -495,8 +487,8 @@ mod tests {
 
     #[test]
     fn revoke_user_drops_every_device() {
-        let id = derive_id("revoke_user_drops_every_device");
-        let mut sessions = sessions(id);
+        let id = StoreId { name: "session_revoke_user_drops_every_device", version: "0" };
+        let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
         let (a, _) = sessions.issue(1, 5, 1).unwrap();
         let (b, _) = sessions.issue(1, 5, 2).unwrap();
         let (c, _) = sessions.issue(1, 6, 1).unwrap();
@@ -508,11 +500,11 @@ mod tests {
 
     #[test]
     fn open_rejects_a_corrupt_record() {
-        let id = derive_id("open_rejects_a_corrupt_record");
-        let mut store = self::store(id);
+        let id = StoreId { name: "session_open_rejects_a_corrupt_record", version: "0" };
+        let mut store = block_on(mount::<MemoryStore>(id));
         store.set(1, alloc::vec![1, 2, 3]);
         store.save().unwrap();
-        let store = self::store(id);
+        let store = block_on(mount::<MemoryStore>(id));
         assert!(matches!(Session::new(store), Err(SessionError::Record(1))));
     }
 }

@@ -572,7 +572,10 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::En;
+    use crate::{
+        En,
+        host::dom::{html_id, opening_tag},
+    };
 
     fn every_target() -> Vec<Target> {
         let mut targets = Vec::from([
@@ -634,25 +637,6 @@ mod tests {
             );
         }
         targets
-    }
-
-    fn html_id(id: &Id) -> String {
-        let mut parts = Vec::new();
-        for segment in &id.0 {
-            let name = format!("{:?}", segment.tag).to_lowercase();
-            parts.push(match segment.n {
-                0 => name,
-                n => format!("{name}-{n}"),
-            });
-        }
-        parts.join("_")
-    }
-
-    fn opening_tag<'a>(html: &'a str, id: &Id) -> &'a str {
-        let at = html.find(&format!("id=\"{}\"", html_id(id))).unwrap();
-        let start = html[..at].rfind('<').unwrap();
-        let end = at + html[at..].find('>').unwrap();
-        &html[start..end]
     }
 
     #[test]
