@@ -31,7 +31,9 @@ use crate::{
         Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
-    object::{self, Authentication, Form, List, Preservation, Record, Toast, ToastPart},
+    object::{
+        self, Authentication, Form, Identifier, List, Preservation, Record, Toast, ToastPart,
+    },
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -490,10 +492,17 @@ impl<S: FileStore> Handler<S> {
         let values = [
             (Field::Title, draft.title.clone()),
             (
-                Field::Category,
-                option_value(&self.tags(Parent::Category), |c| c.code == draft.category),
+                Field::Type,
+                option_value(&self.tags(Parent::Type), |t| {
+                    draft.types.first() == Some(&t.head.get::<Identifier>())
+                }),
             ),
-            (Field::Status, option_value(&self.tags(Parent::Status), |s| s.code == draft.status)),
+            (
+                Field::Status,
+                option_value(&self.tags(Parent::Status), |s| {
+                    s.head.get::<Identifier>() == draft.status
+                }),
+            ),
             (Field::Date, display(cell.day, self.language, YEAR_DAY, Format::Iso)),
             (
                 Field::SpatialCoverage,
@@ -650,10 +659,10 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         };
         let cell = *first;
-        let (categories, statuses) = (self.tags(Parent::Category), self.tags(Parent::Status));
-        let category = categories.first().map(|t| t.code.clone()).unwrap_or_default();
-        let status = statuses.first().map(|t| t.code.clone()).unwrap_or_default();
-        let draft = Appointment::new(&[cell], start, end, "", &category, &status, "");
+        let (types, statuses) = (self.tags(Parent::Type), self.tags(Parent::Status));
+        let types: Vec<Identifier> = types.first().map(|t| t.head.get()).into_iter().collect();
+        let status = statuses.first().map_or(Identifier::ZERO, |t| t.head.get());
+        let draft = Appointment::new(&[cell], start, end, "", &types, status, "");
         self.form_commands(Entry::New(cells), String::from("新規"), &draft, cell)
     }
 
@@ -777,7 +786,7 @@ impl<S: FileStore> Handler<S> {
             &self.clock,
             &self.tags(Parent::Location),
             &self.tags(Parent::Status),
-            &self.tags(Parent::Category),
+            &self.tags(Parent::Type),
         ) {
             Ok(draft) => draft,
             Err(message) => return Self::reject(message),
@@ -814,8 +823,8 @@ impl<S: FileStore> Handler<S> {
                     range.0,
                     range.1,
                     &draft.title,
-                    &draft.category,
-                    &draft.status,
+                    &draft.types,
+                    draft.status,
                     &draft.note,
                 ));
                 entry.head.stamp(self.now_in_ms);
@@ -827,7 +836,12 @@ impl<S: FileStore> Handler<S> {
                 entry.cells = cells;
                 (entry.start, entry.end) = range;
                 entry.title = draft.title;
-                entry.category = draft.category;
+                if let Some(&first) = draft.types.first() {
+                    match entry.types.first_mut() {
+                        Some(head) => *head = first,
+                        None => entry.types.push(first),
+                    }
+                }
                 entry.status = draft.status;
                 entry.note = draft.note;
                 Ok((id, entry))
@@ -1068,7 +1082,7 @@ impl<S: FileStore> Handler<S> {
             .heading()
             .cell(n - 1)
             .and_then(|cell| locations.get(cell.spatial_coverage as usize))
-            .map(|t| t.label.clone())
+            .map(|t| t.title.clone())
             .unwrap_or_default();
         Command::SetText { id: Target::LocationName(n).to_dom(), value }
     }
@@ -1084,8 +1098,8 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return vec![];
         }
-        let (statuses, categories, locations) =
-            (self.tags(Parent::Status), self.tags(Parent::Category), self.tags(Parent::Location));
+        let (statuses, types, locations) =
+            (self.tags(Parent::Status), self.tags(Parent::Type), self.tags(Parent::Location));
         let mut commands = Vec::new();
         let number = |index: usize| index as u16 + 1;
         let options = statuses
@@ -1093,10 +1107,10 @@ impl<S: FileStore> Handler<S> {
             .enumerate()
             .map(|(index, tag)| (Target::StatusOption(number(index)), tag))
             .chain(
-                categories
+                types
                     .iter()
                     .enumerate()
-                    .map(|(index, tag)| (Target::CategoryOption(number(index)), tag)),
+                    .map(|(index, tag)| (Target::TypeOption(number(index)), tag)),
             )
             .chain(
                 locations
@@ -1106,7 +1120,7 @@ impl<S: FileStore> Handler<S> {
                     .map(|(index, tag)| (Target::SpatialCoverageOption(number(index)), tag)),
             );
         for (target, tag) in options {
-            commands.push(Command::SetText { id: target.to_dom(), value: tag.label.clone() });
+            commands.push(Command::SetText { id: target.to_dom(), value: tag.title.clone() });
             commands.push(Command::RemoveAttribute {
                 id:        target.to_dom(),
                 attribute: Attribute::Hidden,
@@ -1306,7 +1320,7 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         }
         let ids = self.appointment_ids();
-        let (statuses, categories) = (self.tags(Parent::Status), self.tags(Parent::Category));
+        let (statuses, types) = (self.tags(Parent::Status), self.tags(Parent::Type));
         let cards = if self.month() {
             self.month_cards(&ids)
         } else {
@@ -1335,13 +1349,13 @@ impl<S: FileStore> Handler<S> {
             let (start, end) = (entry.start, entry.end);
             let status = statuses
                 .iter()
-                .find(|s| s.code == entry.status)
-                .map(|t| t.label.clone())
+                .find(|s| s.head.get::<Identifier>() == entry.status)
+                .map(|t| t.title.clone())
                 .unwrap_or_default();
-            let category = categories
+            let r#type = types
                 .iter()
-                .find(|c| c.code == entry.category)
-                .map(|t| t.label.clone())
+                .find(|t| entry.types.first() == Some(&t.head.get::<Identifier>()))
+                .map(|t| t.title.clone())
                 .unwrap_or_default();
             commands.push(Command::RemoveAttribute {
                 id:        Target::Card(n).to_dom(),
@@ -1383,7 +1397,7 @@ impl<S: FileStore> Handler<S> {
                     ),
                 ),
                 (Target::CardPart(n, CardPart::Title).to_dom(), entry.title.clone()),
-                (Target::CardPart(n, CardPart::Category).to_dom(), category),
+                (Target::CardPart(n, CardPart::Type).to_dom(), r#type),
                 (Target::CardPart(n, CardPart::Note).to_dom(), entry.note.clone()),
             ] {
                 commands.push(Command::SetText { id, value });
@@ -1936,7 +1950,7 @@ fn decode_form(
     clock: &Clock,
     locations: &[Record<Tag>],
     statuses: &[Record<Tag>],
-    categories: &[Record<Tag>],
+    types: &[Record<Tag>],
 ) -> Result<Appointment, &'static str> {
     let pairs = parse_url_search_params(value);
     let read = |name: String| {
@@ -1955,9 +1969,9 @@ fn decode_form(
             .collect::<Result<Vec<_>, _>>()
             .map(|texts| texts.join(&String::from(separator))),
     };
-    let [title, category, status, date, location, start, end, note] = [
+    let [title, r#type, status, date, location, start, end, note] = [
         Field::Title,
-        Field::Category,
+        Field::Type,
         Field::Status,
         Field::Date,
         Field::SpatialCoverage,
@@ -1966,7 +1980,7 @@ fn decode_form(
         Field::Note,
     ]
     .map(field);
-    let (title, category, status, date) = (title?, category?, status?, date?);
+    let (title, r#type, status, date) = (title?, r#type?, status?, date?);
     let (location, start, end, note) = (location?, start?, end?, note?);
     let day = parse_date(&date).map_err(|_| "日付が不正です")?;
     let start = parse_time(&start).map_err(|_| "開始時刻が不正です")?;
@@ -1976,11 +1990,10 @@ fn decode_form(
     }
     let location = option_position(locations, &location).ok_or("場所が不正です")?;
     let status = option_position(statuses, &status).ok_or("状態が不正です")?;
-    let category = option_position(categories, &category).ok_or("カテゴリが不正です")?;
+    let r#type = option_position(types, &r#type).ok_or("種別が不正です")?;
     let cell = Cell { day, spatial_coverage: SpatialCoverage(locations[location].head.get()) };
-    let category = categories[category].code.clone();
-    let status = statuses[status].code.clone();
-    Ok(Appointment::new(&[cell], start, end, &title, &category, &status, &note))
+    let (r#type, status) = (types[r#type].head.get(), statuses[status].head.get());
+    Ok(Appointment::new(&[cell], start, end, &title, &[r#type], status, &note))
 }
 
 fn value_commands(field: Field, value: &str) -> Vec<Command> {
@@ -2057,7 +2070,6 @@ mod tests {
         En, Rng, block_on,
         file_store::{FileStoreError, MemoryHandles, MemoryStore, cases::FaultInjector},
         host::{Flags, FnName, KeyName, states},
-        object::Identifier,
         time::pack,
     };
 
@@ -2580,16 +2592,16 @@ mod tests {
             at(start),
             at(end),
             &format!("t{id}"),
-            CATEGORY_CODE,
-            STATUS_CODE,
+            &[identifier(TYPE_IDENTIFIER)],
+            identifier(STATUS_IDENTIFIER),
             "",
         );
         (id, Record::new(appointment))
     }
     const STATUS_KEY: u32 = 900;
-    const CATEGORY_KEY: u32 = 901;
-    const STATUS_CODE: &str = "done";
-    const CATEGORY_CODE: &str = "c";
+    const TYPE_KEY: u32 = 901;
+    const STATUS_IDENTIFIER: u128 = 900;
+    const TYPE_IDENTIFIER: u128 = 901;
 
     fn appointments<S: Mount>(handler: &Handler<S>) -> Vec<Record<Appointment>> {
         handler.store.as_ref().and_then(|store| object::list(store).ok()).unwrap_or_default()
@@ -2599,10 +2611,14 @@ mod tests {
         Identifier::from(value.to_le_bytes())
     }
 
-    fn location(id: u32, label: &str) -> Record<Tag> {
-        let mut record = Record::new(Tag::new(Parent::Location, "", label));
-        record.head.set(identifier(u128::from(id)));
+    fn tag(parent: Parent, value: u128, title: &str) -> Record<Tag> {
+        let mut record = Record::new(Tag::new(parent, 0, title));
+        record.head.set(identifier(value));
         record
+    }
+
+    fn location(id: u32, title: &str) -> Record<Tag> {
+        tag(Parent::Location, u128::from(id), title)
     }
 
     fn load(handler: &mut Handler<MemoryStore>, appointments: Vec<(u32, Record<Appointment>)>) {
@@ -2612,8 +2628,8 @@ mod tests {
         for id in 101..105u32 {
             store.encode(id, &location(id, &format!("Studio {}", id - 100)));
         }
-        store.encode(STATUS_KEY, &Record::new(Tag::new(Parent::Status, STATUS_CODE, "D")));
-        store.encode(CATEGORY_KEY, &Record::new(Tag::new(Parent::Category, CATEGORY_CODE, "C")));
+        store.encode(STATUS_KEY, &tag(Parent::Status, STATUS_IDENTIFIER, "Completed"));
+        store.encode(TYPE_KEY, &tag(Parent::Type, TYPE_IDENTIFIER, "Consultation"));
         for (id, entry) in &appointments {
             store.encode(*id, entry);
         }
@@ -2675,7 +2691,7 @@ mod tests {
         assert_eq!((x, y, width, height), (400.0, 0.0, 80.0, 56.0));
         assert_eq!(
             text_of(&commands, &Target::CardPart(3, CardPart::Status).to_dom()).unwrap(),
-            "D"
+            "Completed"
         );
         assert_eq!(
             text_of(&commands, &Target::CardPart(1, CardPart::Time).to_dom()).unwrap(),
@@ -3912,7 +3928,7 @@ mod tests {
         let single = |field: Field, value: &str| format!("{}={value}", field.number());
         [
             single(Field::Title, title),
-            single(Field::Category, "1"),
+            single(Field::Type, "1"),
             single(Field::Status, "1"),
             parted(Field::Date, date),
             single(Field::SpatialCoverage, &format!("{location}")),
@@ -4115,10 +4131,10 @@ mod tests {
         let id = *handler.appointment_ids().last().unwrap();
         assert_eq!((added.title.as_str(), added.start, added.end), ("Neo", open, close));
         assert_eq!(
-            (added.category.clone(), added.status.clone()),
+            (added.types.clone(), added.status),
             (
-                handler.tags(Parent::Category)[0].code.clone(),
-                handler.tags(Parent::Status)[0].code.clone()
+                vec![handler.tags(Parent::Type)[0].head.get::<Identifier>()],
+                handler.tags(Parent::Status)[0].head.get::<Identifier>()
             )
         );
         assert_ne!(added.head.get::<Identifier>(), Identifier::ZERO);
@@ -4864,12 +4880,12 @@ mod tests {
     fn options_follow_the_loaded_statuses_and_locations() {
         let (mut handler, _) = with_store();
         let commands = handler.process_response(&sample_response(1, 200)).1;
-        assert_eq!(text_of(&commands, &Target::StatusOption(2).to_dom()).unwrap(), "C");
+        assert_eq!(text_of(&commands, &Target::StatusOption(2).to_dom()).unwrap(), "Checked in");
         assert_eq!(
             text_of(&commands, &Target::SpatialCoverageOption(4).to_dom()).unwrap(),
             "Studio 4"
         );
-        assert_eq!(text_of(&commands, &Target::CategoryOption(2).to_dom()).unwrap(), "Follow-up");
+        assert_eq!(text_of(&commands, &Target::TypeOption(2).to_dom()).unwrap(), "Follow-up");
 
         let (handler, _) = drag_fixture();
         let commands = handler.option_commands();
@@ -4884,7 +4900,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let present = [Target::StatusOption(1), Target::CategoryOption(1)]
+        let present = [Target::StatusOption(1), Target::TypeOption(1)]
             .into_iter()
             .chain((1..=4).map(Target::SpatialCoverageOption));
         assert_eq!(shown, present.map(Target::to_dom).collect::<Vec<_>>());
@@ -5233,29 +5249,23 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_status_or_category_reads_as_none() {
+    fn a_deleted_status_or_type_reads_as_none() {
         let (mut handler, _) = drag_fixture();
         let stored = handler.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec);
         handler.store.as_mut().unwrap().delete(STATUS_KEY);
-        handler.store.as_mut().unwrap().delete(CATEGORY_KEY);
+        handler.store.as_mut().unwrap().delete(TYPE_KEY);
         let commands = handler.card_commands();
         assert_eq!(
             text_of(&commands, &Target::CardPart(1, CardPart::Status).to_dom()).unwrap(),
             ""
         );
-        assert_eq!(
-            text_of(&commands, &Target::CardPart(1, CardPart::Category).to_dom()).unwrap(),
-            ""
-        );
+        assert_eq!(text_of(&commands, &Target::CardPart(1, CardPart::Type).to_dom()).unwrap(), "");
         assert_eq!(handler.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec), stored);
         let commands = handler.edit_commands(1, 0);
         assert_eq!(
             value_of(&commands, &Target::Field(Field::Status).to_dom()),
             Some(String::new())
         );
-        assert_eq!(
-            value_of(&commands, &Target::Field(Field::Category).to_dom()),
-            Some(String::new())
-        );
+        assert_eq!(value_of(&commands, &Target::Field(Field::Type).to_dom()), Some(String::new()));
     }
 }
