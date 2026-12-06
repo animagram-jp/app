@@ -1187,8 +1187,6 @@ mod event_frame_tests {
     }
 }
 
-// === dom (rust item <=> element id) ===
-
 pub mod dom {
     use alloc::vec::Vec;
     use core::{

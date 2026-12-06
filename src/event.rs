@@ -328,8 +328,6 @@ pub trait Handler: Sized {
     }
 }
 
-// === store ===
-
 pub mod store {
     use alloc::{vec, vec::Vec};
     use core::{
@@ -414,8 +412,6 @@ pub mod store {
         if retry { vec![Event::StoreLost(id)] } else { vec![] }
     }
 }
-
-// === gesture (See Gesture.md) ===
 
 pub mod gesture {
     use core::{

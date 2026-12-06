@@ -255,9 +255,10 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | now: u64 | `js_sys::Date::now` | `std::time::SystemTime` |
 | `getrandom::fill` | feature wasm_js | feature default |
 | `http::Response` | `init.js::fetch` | `std::net::{TcpListener, TcpStream}` |
-| File | `web_sys::FileSystemSyncAccessHandle` | `std::fs::{File, FileExt}` |
+| File | `web_sys::FileSystemSyncAccessHandle` | `std::{fs::File, os::unix::fs::FileExt}` |
 | Spawn | - | `thread::Builder::spawn`, `thread::JoinHandle::{is_finished, join}` |
-| Wait | - | `thread::sleep` |
+| Wait | `core::arch::wasm32::memory_atomic_wait32` | `thread::sleep` |
+| Notify | `core::arch::wasm32::memory_atomic_notify` | - |
 | Lock | - | `sync::Mutex` |
 | Log | - | `eprintln!` |
 

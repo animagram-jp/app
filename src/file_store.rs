@@ -1184,11 +1184,13 @@ impl Index {
 )]
 pub mod cases {
     //! Backend-independent scenarios, written once over `S: FileStore` and
-    //! run on `MemoryStore` (host) and `OpfsStore` (browser) by the thin
-    //! wrappers in `tests` / `opfs_tests`, which list them in the same order.
+    //! run on `MemoryStore` (host), `OpfsStore` (browser) and `FsStore` (unix)
+    //! by the thin wrappers in `memory_tests` / `opfs_tests` / `fs_tests`,
+    //! which list them in the same order.
     //!
     //! Test map — one row per trait method, one column per kind of check, so
-    //! a gap is a blank cell (the same table is in `reference/FileStore.md`):
+    //! a gap is a blank cell. The map is in `reference/FileStore.md`; its
+    //! columns are:
     //!
     //! | kind                              | what it pins down                           |
     //! |-----------------------------------|---------------------------------------------|
