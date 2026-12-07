@@ -19,3 +19,5 @@ target/
 /.pepper
 /data/
 /allowlist
+
+/distribution/css/animagram_css.css
