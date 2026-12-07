@@ -275,10 +275,6 @@ mod tests {
         dom::Id::new(&[(dom::Tag::Main, 0), (dom::Tag::Section, n)])
     }
 
-    fn pointer_frame(event_type: u8, id: &dom::Id, x: f32, pointer_id: u32, time: f64) -> Vec<u8> {
-        button_frame(event_type, id, x, pointer_id, time, PointerButton::Main)
-    }
-
     fn button_frame(
         event_type: u8,
         id: &dom::Id,
@@ -319,13 +315,13 @@ mod tests {
         let mut app = new_app();
         assert_eq!(origin_id(&app), None);
 
-        app.process(&pointer_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0));
+        app.process(&button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main));
         assert_eq!(origin_id(&app), Some(section(1)));
 
-        app.process(&pointer_frame(POINTER_UP, &section(1), 10.0, 1, 50.0));
+        app.process(&button_frame(POINTER_UP, &section(1), 10.0, 1, 50.0, PointerButton::Main));
         assert_eq!(origin_id(&app), Some(section(1)));
 
-        app.process(&pointer_frame(POINTER_DOWN, &section(2), 30.0, 2, 1000.0));
+        app.process(&button_frame(POINTER_DOWN, &section(2), 30.0, 2, 1000.0, PointerButton::Main));
         assert_eq!(origin_id(&app), Some(section(2)));
     }
 
@@ -333,19 +329,19 @@ mod tests {
     fn a_second_pointer_does_not_replace_the_origin() {
         let mut app = new_app();
 
-        app.process(&pointer_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0));
-        app.process(&pointer_frame(POINTER_DOWN, &section(2), 200.0, 2, 5.0));
+        app.process(&button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main));
+        app.process(&button_frame(POINTER_DOWN, &section(2), 200.0, 2, 5.0, PointerButton::Main));
         assert_eq!(origin_id(&app), Some(section(1)));
     }
 
     #[test]
     fn a_recognized_gesture_is_returned_as_an_event() {
         let mut app = new_app();
-        app.process(&pointer_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0));
+        app.process(&button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main));
 
-        let Some(Event::Canvas(release)) =
-            Event::decode(&mut &pointer_frame(POINTER_UP, &section(1), 10.0, 1, 50.0)[..])
-        else {
+        let Some(Event::Canvas(release)) = Event::decode(
+            &mut &button_frame(POINTER_UP, &section(1), 10.0, 1, 50.0, PointerButton::Main)[..],
+        ) else {
             panic!("not a canvas event");
         };
         let (events, commands) = app.dispatch(Event::Canvas(release));
@@ -381,7 +377,7 @@ mod tests {
         let japanese = Page::LanguageOption(Language::Ja).to_dom();
         let mut app = new_app();
 
-        app.process(&pointer_frame(CLICK, &english, 0.0, 0, 0.0));
+        app.process(&button_frame(CLICK, &english, 0.0, 0, 0.0, PointerButton::Main));
         let [Command::SetAttribute { id: tagged, .. }, ..] = app.commands() else {
             panic!("not tagged");
         };
@@ -395,7 +391,7 @@ mod tests {
         ));
         assert_eq!(app.commands().len(), redrawn + 1);
 
-        app.process(&pointer_frame(CLICK, &japanese, 0.0, 0, 0.0));
+        app.process(&button_frame(CLICK, &japanese, 0.0, 0, 0.0, PointerButton::Main));
         assert_eq!(app.commands().len(), redrawn * 2 + 1);
         assert!(app.events.is_empty());
 
@@ -496,12 +492,13 @@ mod tests {
                 let frame = match rng.below(4) {
                     0 => {
                         let id = rng.id();
-                        pointer_frame(
+                        button_frame(
                             rng.below(40) as u8,
                             &id,
                             rng.below(400) as f32,
                             rng.below(3) as u32,
                             step as f64 * 30.0,
+                            PointerButton::Main,
                         )
                     }
                     1 => {

@@ -1184,11 +1184,13 @@ impl Index {
 )]
 pub mod cases {
     //! Backend-independent scenarios, written once over `S: FileStore` and
-    //! run on `MemoryStore` (host) and `OpfsStore` (browser) by the thin
-    //! wrappers in `tests` / `opfs_tests`, which list them in the same order.
+    //! run on `MemoryStore` (host), `OpfsStore` (browser) and `FsStore` (unix)
+    //! by the thin wrappers in `memory_tests` / `opfs_tests` / `fs_tests`,
+    //! which list them in the same order.
     //!
     //! Test map — one row per trait method, one column per kind of check, so
-    //! a gap is a blank cell (the same table is in `reference/FileStore.md`):
+    //! a gap is a blank cell. The map is in `reference/FileStore.md`; its
+    //! columns are:
     //!
     //! | kind                              | what it pins down                           |
     //! |-----------------------------------|---------------------------------------------|
@@ -1217,19 +1219,13 @@ pub mod cases {
             .collect()
     }
 
-    pub(super) fn oracle(records: &[LogRecord]) -> BTreeMap<u32, Vec<u8>> {
-        let mut memory = BTreeMap::new();
+    pub(super) fn replay(state: &mut BTreeMap<u32, Vec<u8>>, records: &[LogRecord]) {
         for record in records {
             match record.operation {
-                Operation::Set => {
-                    memory.insert(record.id, record.data.clone());
-                }
-                Operation::Delete => {
-                    memory.remove(&record.id);
-                }
-            }
+                Operation::Set => state.insert(record.id, record.data.clone()),
+                Operation::Delete => state.remove(&record.id),
+            };
         }
-        memory
     }
 
     pub(super) fn apply(store: &mut impl FileStore, records: &[LogRecord]) {
@@ -1239,17 +1235,6 @@ pub mod cases {
                 Operation::Delete => store.delete(record.id),
             }
         }
-    }
-
-    pub(super) fn chain(first: &[LogRecord], second: &[LogRecord]) -> Vec<LogRecord> {
-        first
-            .iter()
-            .chain(second)
-            .map(|record| match record.operation {
-                Operation::Set => LogRecord::set(record.id, record.data.clone()),
-                Operation::Delete => LogRecord::delete(record.id),
-            })
-            .collect()
     }
 
     pub fn snapshot(store: &impl FileStore) -> BTreeMap<u32, Vec<u8>> {
@@ -1424,23 +1409,10 @@ pub mod cases {
         }
     }
 
-    pub async fn instrument<S: Mount>(id: StoreId) -> FaultInjector<S> {
-        S::open(id, true).await.and_then(FaultInjector::<S>::new).unwrap()
-    }
-
     fn derive_id(name: &str, number: usize) -> StoreId {
         StoreId {
             name:    Box::leak(format!("{name}_{number}").into_boxed_str()),
             version: VERSION,
-        }
-    }
-
-    fn replay(state: &mut BTreeMap<u32, Vec<u8>>, records: &[LogRecord]) {
-        for record in records {
-            match record.operation {
-                Operation::Set => state.insert(record.id, record.data.clone()),
-                Operation::Delete => state.remove(&record.id),
-            };
         }
     }
 
@@ -1584,7 +1556,7 @@ pub mod cases {
     }
 
     async fn arrange<S: Mount>(id: StoreId, ghost: bool) -> (FaultInjector<S>, Layout) {
-        let mut store = instrument::<S>(id).await;
+        let mut store = mount::<FaultInjector<S>>(id).await;
         apply(&mut store, &[LogRecord::set(1, b"s1".to_vec()), LogRecord::set(2, b"s2".to_vec())]);
         store.save().unwrap();
         store.compact().unwrap();
@@ -1812,7 +1784,7 @@ pub mod cases {
                 name:    Box::leak(format!("{name}_{seed}").into_boxed_str()),
                 version: VERSION,
             };
-            let mut store = instrument::<S>(id).await;
+            let mut store = mount::<FaultInjector<S>>(id).await;
             let mut model = Model::reopen(snapshot(&store), Vec::new());
             for step in 0..steps {
                 let context = format!("seed {seed} step {step}");
@@ -1907,7 +1879,7 @@ pub mod cases {
                         if rng.chance(30) {
                             tear(id).await;
                         }
-                        store = instrument::<S>(id).await;
+                        store = mount::<FaultInjector<S>>(id).await;
                         model = Model::reopen(model.committed, model.ghost);
                     }
                 }
@@ -1923,7 +1895,7 @@ pub mod cases {
     /// truncated and rewritten in full.
     pub async fn pin_compact_rewrite<S: Mount>(name: &'static str) {
         let id = derive_id(name, 0);
-        let mut store = instrument::<S>(id).await;
+        let mut store = mount::<FaultInjector<S>>(id).await;
 
         // 1. ids 1..=100 compacted: the snapshot holds them, the log is empty.
         for _ in 1..=100 {
@@ -2070,8 +2042,10 @@ mod memory_tests {
                 ends.push(end);
             }
             let expect = |complete: usize| {
-                let all = chain(&snapshot_records, &log_records[..complete]);
-                (oracle(&all), if complete == 0 { 0 } else { ends[complete - 1] })
+                let mut state = BTreeMap::new();
+                replay(&mut state, &snapshot_records);
+                replay(&mut state, &log_records[..complete]);
+                (state, if complete == 0 { 0 } else { ends[complete - 1] })
             };
 
             assert_eq!(

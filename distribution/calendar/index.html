@@ -3032,9 +3032,9 @@
             <dt id="dialog_dl_dt-1">タイトル</dt>
             <dd id="dialog_dl_dd-1">
                 <input id="dialog_dl_dd-1_input" name="1" type="text" required maxlength="100" form="form" disabled aria-label="タイトル"></dd>
-            <dt id="dialog_dl_dt-2">カテゴリ</dt>
+            <dt id="dialog_dl_dt-2">種別</dt>
             <dd id="dialog_dl_dd-2">
-                <select id="dialog_dl_dd-2_select" name="2" form="form" disabled aria-label="カテゴリ">
+                <select id="dialog_dl_dd-2_select" name="2" form="form" disabled aria-label="種別">
                     <option id="dialog_dl_dd-2_select_option-1" value="1" hidden></option>
                     <option id="dialog_dl_dd-2_select_option-2" value="2" hidden></option>
                     <option id="dialog_dl_dd-2_select_option-3" value="3" hidden></option>
@@ -3071,7 +3071,8 @@
                 <textarea id="dialog_dl_dd-8_textarea" name="8" maxlength="1000" form="form" disabled aria-label="メモ"></textarea></dd></dl>
         <output id="dialog_output" role="alert"></output>
         <button id="dialog_button-1" type="submit" form="form" data-surround="fill"></button>
-        <button id="dialog_button-2" type="button" hidden disabled data-surround="outline">削除</button></dialog>
+        <button id="dialog_button-2" type="button" hidden disabled data-surround="outline">削除</button>
+        <button id="dialog_button-3" type="button" command="request-close" commandfor="dialog" data-surround="outline"></button></dialog>
 
     <form id="form" method="dialog"></form>
     <section id="toast" data-type="toast" aria-live="polite" aria-atomic="true">

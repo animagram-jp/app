@@ -39,6 +39,28 @@ pub enum Command {
     SetTimeout { request: u32, delay_in_ms: u32 },
 }
 
+#[cfg(test)]
+pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<bool> {
+    use core::iter::Iterator;
+
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::SetAttribute { id: target, attribute: a, .. }
+                if target == id && *a == attribute =>
+            {
+                Some(true)
+            }
+            Command::RemoveAttribute { id: target, attribute: a }
+                if target == id && *a == attribute =>
+            {
+                Some(false)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// init.js::COMMAND_IDENTIFIER
 ///
 /// ```
@@ -1187,8 +1209,6 @@ mod event_frame_tests {
     }
 }
 
-// === dom (rust item <=> element id) ===
-
 pub mod dom {
     use alloc::vec::Vec;
     use core::{
@@ -1307,6 +1327,31 @@ pub mod dom {
             }
             Some(Self(segments))
         }
+    }
+
+    #[cfg(test)]
+    pub fn html_id(id: &Id) -> alloc::string::String {
+        use alloc::format;
+
+        let mut parts = Vec::new();
+        for segment in &id.0 {
+            let name = format!("{:?}", segment.tag).to_lowercase();
+            parts.push(match segment.n {
+                0 => name,
+                n => format!("{name}-{n}"),
+            });
+        }
+        parts.join("_")
+    }
+
+    #[cfg(test)]
+    pub fn opening_tag<'a>(html: &'a str, id: &Id) -> &'a str {
+        use alloc::format;
+
+        let at = html.find(&format!("id=\"{}\"", html_id(id))).unwrap();
+        let start = html[..at].rfind('<').unwrap();
+        let end = at + html[at..].find('>').unwrap();
+        &html[start..end]
     }
 }
 

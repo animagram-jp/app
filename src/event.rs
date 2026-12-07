@@ -328,11 +328,10 @@ pub trait Handler: Sized {
     }
 }
 
-// === store ===
-
 pub mod store {
     use alloc::{vec, vec::Vec};
     use core::{
+        iter::Iterator,
         mem::take,
         option::Option::{self, None, Some},
         primitive::{u8, u32},
@@ -346,6 +345,7 @@ pub mod store {
         event::{Event, Opened},
         file_store::{FileStore, FileStoreError, Mount, StoreId},
         host::Command,
+        object::{Body, ObjectError, Record},
     };
 
     crate::enumerate! {
@@ -413,9 +413,15 @@ pub mod store {
             errors.iter().any(|error| matches!(error, Error::FileStore(error) if retryable(error)));
         if retry { vec![Event::StoreLost(id)] } else { vec![] }
     }
-}
 
-// === gesture (See Gesture.md) ===
+    pub fn ids<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
+        store.range(0, u32::MAX).filter(|(_, bytes)| Record::<B>::matches(bytes)).map(|(id, _)| id)
+    }
+
+    pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
+        ids::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
+    }
+}
 
 pub mod gesture {
     use core::{
