@@ -3,7 +3,6 @@ name: "CI"
 on:
     push:
         branches: ["main"]
-        tags: ["*.*.*"]
     pull_request:
     workflow_dispatch:
 
@@ -16,7 +15,6 @@ concurrency:
 
 jobs:
     changes:
-        if: github.ref_type != 'tag'
         runs-on: ubuntu-latest
         outputs:
             code: ${{ steps.diff.outputs.code }}
@@ -48,6 +46,8 @@ jobs:
         steps:
             - name: "git checkout"
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             - name: "install toolchain"
               run: rustup toolchain install
@@ -62,55 +62,6 @@ jobs:
               env:
                   RUSTFLAGS: "-Ctarget-feature=+atomics,+bulk-memory"
               run: cargo clippy --locked --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
-
-    reuse:
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        runs-on: ubuntu-latest
-        steps:
-            - name: "git checkout"
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
-
-            - name: "reuse lint"
-              uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
-
-    test:
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        runs-on: ubuntu-latest
-        permissions:
-            contents: read
-            id-token: write
-        steps:
-            - name: "git checkout"
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-            - name: "install toolchain"
-              run: |
-                  rustup toolchain install
-                  rustup component add llvm-tools-preview
-
-            - name: "install cargo-llvm-cov"
-              uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
-              with:
-                  tool: "cargo-llvm-cov"
-
-            - name: "cargo test"
-              run: |
-                  cargo test --doc --locked
-                  cargo llvm-cov --branch --no-report --lib --locked
-                  cargo llvm-cov --branch --no-report --lib --locked --features calendar
-                  cargo llvm-cov --branch --no-report --lib --locked --no-default-features --features coc7th
-                  cargo llvm-cov --branch --no-report --lib --locked --features server
-                  cargo llvm-cov report --lcov --output-path lcov.info
-                  cargo build --locked --features server --bin server
-
-            - name: "upload coverage"
-              uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-              with:
-                  files: "lcov.info"
-                  use_oidc: true
-                  fail_ci_if_error: true
 
     signoff:
         if: github.event_name == 'pull_request'

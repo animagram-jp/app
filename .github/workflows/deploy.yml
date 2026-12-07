@@ -26,13 +26,89 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
+    reuse:
+        runs-on: ubuntu-latest
+        steps:
+            - name: "git checkout"
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: "reuse lint"
+              uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
+
+    test:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            id-token: write
+        steps:
+            - name: "git checkout"
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: "install toolchain"
+              run: |
+                  rustup toolchain install
+                  rustup component add llvm-tools-preview
+
+            - name: "install cargo-llvm-cov"
+              uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+              with:
+                  tool: "cargo-llvm-cov"
+
+            - name: "cargo test"
+              run: |
+                  cargo test --doc --locked
+                  cargo llvm-cov --branch --no-report --lib --locked
+                  cargo llvm-cov --branch --no-report --lib --locked --features calendar
+                  cargo llvm-cov --branch --no-report --lib --locked --no-default-features --features coc7th
+                  cargo llvm-cov --branch --no-report --lib --locked --features server
+                  cargo llvm-cov report --lcov --output-path lcov.info
+                  cargo build --locked --features server --bin server
+
+            - name: "upload coverage"
+              uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+              with:
+                  files: "lcov.info"
+                  use_oidc: true
+                  fail_ci_if_error: true
+
+    codeql:
+        permissions:
+            contents: read
+            security-events: write
+        uses: ./.github/workflows/codeql.yml
+
+    alert:
+        needs: codeql
+        runs-on: ubuntu-latest
+        permissions:
+            security-events: read
+            vulnerability-alerts: read
+        steps:
+            - name: "verify no open alert"
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REF: ${{ github.ref }}
+              run: |
+                  code="$(gh api -X GET "repos/$GITHUB_REPOSITORY/code-scanning/alerts" -f tool_name=CodeQL -f ref="$REF" -f state=open --paginate --jq '.[].html_url')"
+                  dependency="$(gh api -X GET "repos/$GITHUB_REPOSITORY/dependabot/alerts" -f state=open --paginate --jq '.[].html_url')"
+                  for url in $code $dependency; do
+                      echo "::error::open alert $url"
+                  done
+                  test -z "$code$dependency"
+
     build:
+        needs: [reuse, test, alert]
         runs-on: ubuntu-latest
         steps:
             - name: "git checkout"
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   fetch-depth: 0
+                  persist-credentials: false
 
             - name: "resolve version"
               run: echo "VERSION=$(git describe --tags --always)" >> "$GITHUB_ENV"
@@ -68,6 +144,8 @@ jobs:
         steps:
             - name: "git checkout"
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             - name: "install toolchain"
               run: rustup toolchain install
@@ -88,6 +166,8 @@ jobs:
         steps:
             - name: "git checkout"
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
 
             - name: "download app"
               uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -113,7 +193,7 @@ jobs:
                   name: "app"
                   path: "distribution"
 
-            - name: "upload artifact as Github Pages"
+            - name: "upload GitHub Pages artifact"
               uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
               with:
                   path: "./distribution"
@@ -129,7 +209,7 @@ jobs:
             name: "github-pages"
             url: ${{ steps.deployment.outputs.page_url }}
         steps:
-            - name: "setup Github Pages"
+            - name: "setup GitHub Pages"
               uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
             - name: "deploy to GitHub Pages"
