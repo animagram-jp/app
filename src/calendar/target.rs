@@ -112,7 +112,7 @@ crate::enumerate! {
         Type,
         Status,
         Date,
-        SpatialCoverage,
+        Spatial,
         Start,
         End,
         Note,
@@ -301,7 +301,7 @@ pub enum Target {
     Part(Field, Part),
     TypeOption(u16),
     StatusOption(u16),
-    SpatialCoverageOption(u16),
+    SpatialOption(u16),
     Message,
     Submit,
     Delete,
@@ -405,7 +405,7 @@ impl Target {
             Self::Field(field) => {
                 let n = field.number();
                 let tail = match field {
-                    Field::Type | Field::Status | Field::SpatialCoverage => Some(Tag::Select),
+                    Field::Type | Field::Status | Field::Spatial => Some(Tag::Select),
                     Field::Note => Some(Tag::Textarea),
                     Field::Date | Field::Start | Field::End => None,
                     _ => Some(Tag::Input),
@@ -425,9 +425,7 @@ impl Target {
             ),
             Self::TypeOption(n) => join(option(Field::Type), &[(Tag::Option, n)]),
             Self::StatusOption(n) => join(option(Field::Status), &[(Tag::Option, n)]),
-            Self::SpatialCoverageOption(n) => {
-                join(option(Field::SpatialCoverage), &[(Tag::Option, n)])
-            }
+            Self::SpatialOption(n) => join(option(Field::Spatial), &[(Tag::Option, n)]),
             Self::Message => join(dialog(), &[(Tag::Output, Dialog::Message.number()[0])]),
             Self::Submit => object::Submit::<{ Dialog::Submit.number()[0] }>::to_dom(),
             Self::Delete => join(dialog(), &[(Tag::Button, Dialog::Delete.number()[0])]),
@@ -539,7 +537,7 @@ impl Target {
                         match Field::list().get(n.checked_sub(1)? as usize)? {
                             Field::Type => Self::TypeOption(*k),
                             Field::Status => Self::StatusOption(*k),
-                            Field::SpatialCoverage => Self::SpatialCoverageOption(*k),
+                            Field::Spatial => Self::SpatialOption(*k),
                             _ => return None,
                         }
                     }
@@ -610,7 +608,7 @@ mod tests {
             }),
         );
         targets.extend((1..=4).flat_map(|n| {
-            [Target::TypeOption(n), Target::StatusOption(n), Target::SpatialCoverageOption(n)]
+            [Target::TypeOption(n), Target::StatusOption(n), Target::SpatialOption(n)]
         }));
         targets.extend(StepButton::LIST[1..].iter().copied().map(Target::Step));
         targets.extend(Toast::parts().map(Target::Toast));
