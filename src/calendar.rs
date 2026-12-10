@@ -108,15 +108,15 @@ impl Output for Tag {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SpatialCoverage(pub Identifier);
+pub struct Spatial(pub Identifier);
 
-impl Input<'_> for SpatialCoverage {
+impl Input<'_> for Spatial {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         Some(Self(Identifier::decode(input)?))
     }
 }
 
-impl Output for SpatialCoverage {
+impl Output for Spatial {
     fn encode(&self, output: &mut Vec<u8>) {
         self.0.encode(output);
     }
@@ -124,23 +124,20 @@ impl Output for SpatialCoverage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell {
-    pub day:              Stamp,
-    pub spatial_coverage: SpatialCoverage,
+    pub day:     Stamp,
+    pub spatial: Spatial,
 }
 
 impl Input<'_> for Cell {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self {
-            day:              Stamp::decode(input)?,
-            spatial_coverage: SpatialCoverage::decode(input)?,
-        })
+        Some(Self { day: Stamp::decode(input)?, spatial: Spatial::decode(input)? })
     }
 }
 
 impl Output for Cell {
     fn encode(&self, output: &mut Vec<u8>) {
         self.day.encode(output);
-        self.spatial_coverage.encode(output);
+        self.spatial.encode(output);
     }
 }
 
@@ -280,8 +277,8 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
             .iter()
             .map(|cell| {
                 Ok(Cell {
-                    day:              parse_date(text(cell, "day")?)?,
-                    spatial_coverage: SpatialCoverage(self::identifier(cell, "spatial")?),
+                    day:     parse_date(text(cell, "day")?)?,
+                    spatial: Spatial(self::identifier(cell, "spatial")?),
                 })
             })
             .collect::<Result<Vec<_>, CalendarError>>()?;
@@ -343,7 +340,7 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
             let cells: Vec<Value> = a
                 .cells
                 .iter()
-                .map(|c| json!({"day": date(c.day), "spatial": c.spatial_coverage.0.to_string()}))
+                .map(|c| json!({"day": date(c.day), "spatial": c.spatial.0.to_string()}))
                 .collect();
             json!({
                 "identifier": a.head.get::<Identifier>().to_string(),
@@ -517,12 +514,12 @@ mod tests {
         let mut appointment = Record::new(Appointment::new(
             &[
                 Cell {
-                    day:              pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
-                    spatial_coverage: SpatialCoverage(identifier(1)),
+                    day:     pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+                    spatial: Spatial(identifier(1)),
                 },
                 Cell {
-                    day:              pack(0, 0, 0, 0, 3, 10, 2026, 0, 0),
-                    spatial_coverage: SpatialCoverage(identifier(u128::MAX)),
+                    day:     pack(0, 0, 0, 0, 3, 10, 2026, 0, 0),
+                    spatial: Spatial(identifier(u128::MAX)),
                 },
             ],
             at(9, 30),
@@ -624,7 +621,7 @@ mod tests {
         let locations = tags(&store, Parent::Location);
         let id = ids::<Appointment>(&store).next().unwrap();
         let mut first: Record<Appointment> = store.decode(id).unwrap();
-        first.cells[0].spatial_coverage = SpatialCoverage(locations[3].head.get());
+        first.cells[0].spatial = Spatial(locations[3].head.get());
         first.start = at(11, 0);
         first.end = at(12, 15);
         store.encode(id, &first);
@@ -695,14 +692,10 @@ mod tests {
 
     #[test]
     fn a_broken_place_rejects_the_whole_record() {
-        let valid = Cell {
-            day:              pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
-            spatial_coverage: SpatialCoverage(identifier(1)),
-        };
-        let broken = Cell {
-            day:              pack(0, 0, 0, 0, 2, 13, 2026, 0, 0),
-            spatial_coverage: SpatialCoverage(identifier(2)),
-        };
+        let valid =
+            Cell { day: pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), spatial: Spatial(identifier(1)) };
+        let broken =
+            Cell { day: pack(0, 0, 0, 0, 2, 13, 2026, 0, 0), spatial: Spatial(identifier(2)) };
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         let id = store.issue_id();
         let appointment =
@@ -720,10 +713,7 @@ mod tests {
         let mut store = MemoryStore::new(disk.clone()).unwrap();
         let (booked, gone) = (store.issue_id(), store.issue_id());
         let mut booking = Record::new(Appointment::new(
-            &[Cell {
-                day:              pack(1, 0, 0, 0, 0, 0, 0, 0, 0),
-                spatial_coverage: SpatialCoverage(identifier(42)),
-            }],
+            &[Cell { day: pack(1, 0, 0, 0, 0, 0, 0, 0, 0), spatial: Spatial(identifier(42)) }],
             at(10, 0),
             at(11, 0),
             "t",
@@ -746,7 +736,7 @@ mod tests {
         let locations = tags(&reopened, Parent::Location);
         let cell = list::<Appointment>(&reopened).unwrap()[0].cells[0];
         assert_eq!(locations.len(), 1);
-        assert!(locations.iter().all(|r| r.head.get::<Identifier>() != cell.spatial_coverage.0));
+        assert!(locations.iter().all(|r| r.head.get::<Identifier>() != cell.spatial.0));
         assert_eq!(reopened.decode(booked), Some(booking));
     }
 }
