@@ -37,7 +37,7 @@ jobs:
             - name: "reuse lint"
               uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
 
-    test:
+    test_on_linux:
         runs-on: ubuntu-latest
         permissions:
             contents: read
@@ -75,6 +75,29 @@ jobs:
                   use_oidc: true
                   fail_ci_if_error: true
 
+    test_on_browser:
+        runs-on: ubuntu-latest
+        steps:
+            - name: "git checkout"
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: "install toolchain"
+              run: rustup toolchain install
+
+            - name: "install wasm-bindgen-cli"
+              run: |
+                  version="$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')"
+                  cargo install wasm-bindgen-cli --version "$version" --locked
+
+            - name: "cargo test"
+              env:
+                  RUSTFLAGS: "-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-memory -Clink-arg=--shared-memory -Clink-arg=--max-memory=134217728 -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base"
+                  GECKODRIVER: "geckodriver"
+                  WASM_BINDGEN_TEST_TIMEOUT: "60"
+              run: cargo test --locked --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --lib --tests
+
     codeql:
         permissions:
             contents: read
@@ -101,7 +124,7 @@ jobs:
                   test -z "$code$dependency"
 
     build:
-        needs: [reuse, test, alert]
+        needs: [reuse, test_on_linux, test_on_browser, alert]
         runs-on: ubuntu-latest
         steps:
             - name: "git checkout"

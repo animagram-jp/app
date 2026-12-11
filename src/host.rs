@@ -309,7 +309,7 @@ bit::composite! {
     ///     .skip(1)
     ///     .map(|rest| rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap())
     ///     .collect();
-    /// assert!(body.contains("return button_index(e)\n"));
+    /// assert!(body.contains("return button_number(event)\n"));
     /// assert_eq!(<Flags as Composite<PointerButton>>::POSITION, 0);
     /// assert_eq!(
     ///     shifts,
@@ -362,13 +362,13 @@ impl CanvasEvent {
 }
 
 crate::enumerate! {
-    /// init.js::BUTTONS
+    /// init.js::POINTER_BUTTON
     ///
     /// ```
     /// # use app::host::init_js;
     /// # use app::host::PointerButton;
     /// # use arbitrary_int::u2;
-    /// let js = init_js::array("BUTTONS");
+    /// let js = init_js::array("POINTER_BUTTON");
     /// let mut sorted = js.clone();
     /// sorted.sort();
     /// for (i, name) in sorted.iter().enumerate() {
@@ -387,7 +387,7 @@ crate::enumerate! {
     }
 }
 
-/// init.js::ATTRIBUTES
+/// init.js::ATTRIBUTE
 ///
 /// ```
 /// # use app::host::init_js;
@@ -407,7 +407,7 @@ crate::enumerate! {
 ///     (Attribute::Src as usize, "src"),
 ///     (Attribute::Type as usize, "type"),
 /// ];
-/// let js = init_js::array("ATTRIBUTES");
+/// let js = init_js::array("ATTRIBUTE");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -431,7 +431,7 @@ pub enum Attribute {
     Type,
 }
 
-/// init.js::CLASS_NAMES
+/// init.js::CLASS_NAME
 ///
 /// ```
 /// # use app::host::init_js;
@@ -440,7 +440,7 @@ pub enum Attribute {
 ///     (ClassName::Hide as usize, "hide"),
 ///     (ClassName::Show as usize, "show"),
 /// ];
-/// let js = init_js::array("CLASS_NAMES");
+/// let js = init_js::array("CLASS_NAME");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -453,7 +453,7 @@ pub enum ClassName {
     Show,
 }
 
-/// init.js::STYLE_KEYWORDS
+/// init.js::KEYWORD
 ///
 /// ```
 /// # use app::host::init_js;
@@ -466,7 +466,7 @@ pub enum ClassName {
 ///     (Keyword::NsResize as usize, "ns-resize"),
 ///     (Keyword::NwseResize as usize, "nwse-resize"),
 /// ];
-/// let js = init_js::array("STYLE_KEYWORDS");
+/// let js = init_js::array("KEYWORD");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -483,7 +483,7 @@ pub enum Keyword {
     NwseResize,
 }
 
-/// init.js::STYLE_PROPERTIES
+/// init.js::STYLE_PROPERTY
 ///
 /// ```
 /// # use app::host::init_js;
@@ -499,7 +499,7 @@ pub enum Keyword {
 ///     (StyleProperty::Width as usize, "width"),
 ///     (StyleProperty::ZIndex as usize, "z-index"),
 /// ];
-/// let js = init_js::array("STYLE_PROPERTIES");
+/// let js = init_js::array("STYLE_PROPERTY");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -519,7 +519,7 @@ pub enum StyleProperty {
     ZIndex,
 }
 
-/// init.js::STYLE_UNITS
+/// init.js::UNIT
 ///
 /// ```
 /// # use app::host::init_js;
@@ -534,7 +534,7 @@ pub enum StyleProperty {
 ///     (Unit::Vmin as usize, "vmin"),
 ///     (Unit::Vw as usize, "vw"),
 /// ];
-/// let js = init_js::array("STYLE_UNITS");
+/// let js = init_js::array("UNIT");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -553,7 +553,7 @@ pub enum Unit {
     Vw,
 }
 
-/// init.js::get_style_value
+/// init.js::style_value
 ///
 /// ```
 /// # use app::host::init_js;
@@ -575,7 +575,7 @@ pub enum Unit {
 ///         frame[0]
 ///     })
 ///     .collect();
-/// let cases: BTreeSet<u8> = init_js::function("get_style_value")
+/// let cases: BTreeSet<u8> = init_js::namespace("style_value")
 ///     .split("case ")
 ///     .skip(1)
 ///     .map(|rest| rest[..rest.find(':').unwrap()].parse().unwrap())
@@ -628,7 +628,7 @@ impl Output for StyleValue {
     }
 }
 
-/// init.js::FN_NAMES
+/// init.js::JS_FN.NAME
 ///
 /// ```
 /// # use app::host::init_js;
@@ -637,10 +637,11 @@ impl Output for StyleValue {
 ///     (FnName::CopyText as usize, "copy_text"),
 ///     (FnName::ExitFullscreen as usize, "exit_fullscreen"),
 ///     (FnName::HideToast as usize, "hide_toast"),
+///     (FnName::Play as usize, "play"),
 ///     (FnName::RequestFullscreen as usize, "request_fullscreen"),
 ///     (FnName::ShowToast as usize, "show_toast"),
 /// ];
-/// let js = init_js::array("FN_NAMES");
+/// let js = init_js::member("JS_FN", "NAME");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -652,11 +653,12 @@ pub enum FnName {
     CopyText = 1,
     ExitFullscreen,
     HideToast,
+    Play,
     RequestFullscreen,
     ShowToast,
 }
 
-/// init.js::METHODS
+/// init.js::METHOD
 ///
 /// ```
 /// # use app::host::init_js;
@@ -667,7 +669,7 @@ pub enum FnName {
 ///     (Method::Post as usize, "POST"),
 ///     (Method::Put as usize, "PUT"),
 /// ];
-/// let js = init_js::array("METHODS");
+/// let js = init_js::array("METHOD");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -683,12 +685,12 @@ pub enum Method {
 }
 
 crate::enumerate! {
-    /// init.js::EVENT_TYPES
+    /// init.js::EVENT_TYPE
     ///
     /// ```
     /// # use app::host::init_js;
     /// # use app::host::EventType;
-    /// let js = init_js::array("EVENT_TYPES");
+    /// let js = init_js::array("EVENT_TYPE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", EventType::from(i as u8)).to_lowercase(), name, "index {i}");
@@ -722,7 +724,7 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::KEY_NAMES
+    /// init.js::KEY_NAME
     ///
     /// ```
     /// # use app::host::init_js;
@@ -784,7 +786,7 @@ crate::enumerate! {
     ///         None => name,
     ///     }
     /// }
-    /// let js = init_js::array("KEY_NAMES");
+    /// let js = init_js::array("KEY_NAME");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&key_string(KeyName::from(i as u8)), name, "index {i}");
@@ -900,12 +902,12 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::FULLSCREEN_EVENTS
+    /// init.js::FULLSCREEN_EVENT
     ///
     /// ```
     /// # use app::host::init_js;
     /// # use app::host::FullscreenEvent;
-    /// let js = init_js::array("FULLSCREEN_EVENTS");
+    /// let js = init_js::array("FULLSCREEN_EVENT");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     let event = FullscreenEvent::from(i as u8);
@@ -922,12 +924,12 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::VISIBILITY_STATES
+    /// init.js::VISIBILITY_STATE
     ///
     /// ```
     /// # use app::host::init_js;
     /// # use app::host::VisibilityState;
-    /// let js = init_js::array("VISIBILITY_STATES");
+    /// let js = init_js::array("VISIBILITY_STATE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", VisibilityState::from(i as u8)).to_lowercase(), name, "index {i}");
@@ -1223,12 +1225,12 @@ pub mod dom {
     use super::{Input, Output};
 
     crate::enumerate! {
-        /// init.js::TAGS
+        /// init.js::TAG
         ///
         /// ```
         /// # use app::host::init_js;
         /// # use app::host::dom::Tag;
-        /// let js = init_js::array("TAGS");
+        /// let js = init_js::array("TAG");
         /// assert_eq!(js[0], "");
         /// for (i, name) in js.iter().enumerate().skip(1) {
         ///     let tag = Tag::from(i as u8);
@@ -1595,7 +1597,7 @@ mod wire_tests {
         assert_eq!(encode(Command::Focus { id: id.clone() }), with_id(11, &[]));
         assert_eq!(
             encode(Command::JsFn { id: id.clone(), name: FnName::ShowToast }),
-            with_id(12, &[5, 0])
+            with_id(12, &[6, 0])
         );
         assert_eq!(
             encode(Command::Error { error: Error::Event(EventError::Decode) }),
@@ -1650,11 +1652,14 @@ pub mod init_js {
         primitive::{char, str, u8},
     };
 
-    pub const INIT_JS: &str = include_str!("../distribution/init.js");
+    pub const SOURCE: &str = concat!(
+        include_str!("../distribution/js/arena.js"),
+        include_str!("../distribution/init.js"),
+    );
 
     fn after(head: &str) -> &'static str {
-        let start = INIT_JS.find(head).unwrap_or_else(|| panic!("{head} not found")) + head.len();
-        &INIT_JS[start..]
+        let start = SOURCE.find(head).unwrap_or_else(|| panic!("{head} not found")) + head.len();
+        &SOURCE[start..]
     }
 
     fn unquote(entry: &str) -> String {
@@ -1671,15 +1676,25 @@ pub mod init_js {
         out
     }
 
-    pub fn array(name: &str) -> Vec<String> {
-        let rest = after(&format!("const {name} = [\n"));
-        rest[..rest.find("\n];").unwrap()]
-            .lines()
+    fn entries(body: &str) -> Vec<String> {
+        body.lines()
             .map(|line| {
                 let entry = line.trim().trim_end_matches(',');
                 if entry == "null" { String::new() } else { unquote(entry) }
             })
             .collect()
+    }
+
+    pub fn array(name: &str) -> Vec<String> {
+        let rest = after(&format!("const {name} = [\n"));
+        entries(&rest[..rest.find("\n];").unwrap()])
+    }
+
+    pub fn member(object: &str, name: &str) -> Vec<String> {
+        let rest = after(&format!("const {object} = {{\n"));
+        let head = format!("    {name}: [\n");
+        let rest = &rest[rest.find(&head).unwrap() + head.len()..];
+        entries(&rest[..rest.find("\n    ],").unwrap()])
     }
 
     pub fn object(name: &str) -> Vec<(&'static str, &'static str)> {
@@ -1696,12 +1711,17 @@ pub mod init_js {
         &rest[..rest.find("\n}\n").unwrap()]
     }
 
+    pub fn namespace(name: &str) -> &'static str {
+        let rest = after(&format!("const {name} = {{\n"));
+        &rest[..rest.find("\n};\n").unwrap()]
+    }
+
     pub fn references(object: &str) -> BTreeSet<&'static str> {
         let head = format!("{object}.");
-        INIT_JS
+        SOURCE
             .match_indices(&head)
             .map(|(start, _)| {
-                let rest = &INIT_JS[start + head.len()..];
+                let rest = &SOURCE[start + head.len()..];
                 &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap()]
             })
             .collect()

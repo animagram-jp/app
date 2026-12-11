@@ -16,15 +16,43 @@ use crate::{
     FrameError, Input, Output, WireError,
     credential::{self, Key, from_hexadecimal, to_hexadecimal},
     file_store::{FileStore, FileStoreError},
-    server::{Principal, http::is_token},
+    server::{Action, Principal, Resource, http::is_token, meet::Kind, sync::Entry},
 };
 
-pub const TOKEN_LENGTH: usize = 32;
+pub const COOKIE_LENGTH: usize = 32;
 #[cfg(test)]
 const RECORD_LENGTH: usize = 32 + 4 + 2 + 8 + 8 + 8;
 
-pub type Token = [u8; TOKEN_LENGTH];
+pub type Cookie = [u8; COOKIE_LENGTH];
 
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    Check,
+    ChangePassword { current_key: Key, next_key: Key, wrapped_root: Vec<u8> },
+    Poll,
+    Signal { target: u64, kind: Kind, payload: Vec<u8> },
+    Pull { store: String, since: u64 },
+    Push { store: String, entries: Vec<Entry> },
+}
+
+impl Request {
+    pub fn access(&self, session: &Record) -> (Action, Resource) {
+        match self {
+            Self::Check => (Action::Read, Resource::Account(session.user)),
+            Self::ChangePassword { .. } => (Action::Write, Resource::Account(session.user)),
+            Self::Poll => (Action::Read, Resource::Peer(session.peer)),
+            Self::Signal { .. } => (Action::Write, Resource::Peer(session.peer)),
+            Self::Pull { store, .. } => {
+                (Action::Read, Resource::Store { user: session.user, name: store.clone() })
+            }
+            Self::Push { store, .. } => {
+                (Action::Write, Resource::Store { user: session.user, name: store.clone() })
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct CookieName(String);
 
 impl CookieName {
@@ -37,6 +65,7 @@ impl CookieName {
     }
 }
 
+#[derive(Clone)]
 pub struct CookiePath(String);
 
 impl CookiePath {
@@ -146,7 +175,7 @@ impl Input<'_> for Record {
 }
 
 pub fn set_cookie(
-    token: &Token,
+    cookie: &Cookie,
     lifetime_seconds: NonZeroU64,
     name: &CookieName,
     path: &CookiePath,
@@ -154,7 +183,7 @@ pub fn set_cookie(
     format!(
         "{}={}; Max-Age={lifetime_seconds}; Path={}; Secure; HttpOnly; SameSite=Strict",
         name.as_str(),
-        to_hexadecimal(token),
+        to_hexadecimal(cookie),
         path.as_str()
     )
 }
@@ -167,7 +196,7 @@ pub fn clear_cookie(name: &CookieName, path: &CookiePath) -> String {
     )
 }
 
-pub fn token_from_cookie(header: &str, name: &CookieName) -> Option<Token> {
+pub fn cookie_from_header(header: &str, name: &CookieName) -> Option<Cookie> {
     header.split(';').find_map(|pair| {
         let (field, value) = pair.trim().split_once('=')?;
         if field.trim() != name.as_str() {
@@ -197,13 +226,13 @@ impl<S: FileStore> Session<S> {
         now: u64,
         user: u32,
         device: u16,
-    ) -> Result<(Token, Record), SessionError> {
-        let mut token = [0u8; TOKEN_LENGTH];
-        getrandom::fill(&mut token).map_err(SessionError::Random)?;
+    ) -> Result<(Cookie, Record), SessionError> {
+        let mut cookie = [0u8; COOKIE_LENGTH];
+        getrandom::fill(&mut cookie).map_err(SessionError::Random)?;
         let mut peer = [0u8; 8];
         getrandom::fill(&mut peer).map_err(SessionError::Random)?;
         let session = Record {
-            digest: credential::digest(&token),
+            digest: credential::digest(&cookie),
             user,
             device,
             peer: u64::from_le_bytes(peer),
@@ -213,11 +242,11 @@ impl<S: FileStore> Session<S> {
         let id = self.store.issue_id();
         self.store.encode(id, &session);
         self.by_digest.insert(session.digest, id);
-        Ok((token, session))
+        Ok((cookie, session))
     }
 
-    fn find(&self, token: &Token) -> Option<(u32, Record)> {
-        let id = *self.by_digest.get(&credential::digest(token))?;
+    fn find(&self, cookie: &Cookie) -> Option<(u32, Record)> {
+        let id = *self.by_digest.get(&credential::digest(cookie))?;
         let session: Record = self.store.decode(id)?;
         Some((id, session))
     }
@@ -225,11 +254,11 @@ impl<S: FileStore> Session<S> {
     pub fn authenticate(
         &mut self,
         now: u64,
-        token: &Token,
+        cookie: &Cookie,
         inactivity_seconds: NonZeroU64,
         lifetime_seconds: NonZeroU64,
     ) -> Option<Record> {
-        let (id, mut session) = self.find(token)?;
+        let (id, mut session) = self.find(cookie)?;
         if session.is_expired(now, inactivity_seconds, lifetime_seconds) {
             self.remove(id, &session.digest);
             return None;
@@ -241,8 +270,8 @@ impl<S: FileStore> Session<S> {
         Some(session)
     }
 
-    pub fn revoke(&mut self, token: &Token) -> bool {
-        match self.find(token) {
+    pub fn revoke(&mut self, cookie: &Cookie) -> bool {
+        match self.find(cookie) {
             Some((id, session)) => {
                 self.remove(id, &session.digest);
                 true
@@ -391,8 +420,8 @@ mod tests {
     #[test]
     fn a_cookie_round_trips_through_its_header() {
         let (name, path) = cookie();
-        let token = [0xabu8; TOKEN_LENGTH];
-        let header = set_cookie(&token, LIFETIME_SECONDS, &name, &path);
+        let cookie = [0xabu8; COOKIE_LENGTH];
+        let header = set_cookie(&cookie, LIFETIME_SECONDS, &name, &path);
         assert!(header.starts_with("session=abab"));
         assert!(header.contains("; HttpOnly"));
         assert!(header.contains("; Secure"));
@@ -400,10 +429,10 @@ mod tests {
         assert!(header.contains("; Path=/api"));
         assert!(header.contains(&format!("; Max-Age={LIFETIME_SECONDS}")));
         let value = header.split(';').next().unwrap();
-        assert_eq!(token_from_cookie(&format!("other=1; {value}; x=y"), &name), Some(token));
-        assert_eq!(token_from_cookie("session=abcd", &name), None);
-        assert_eq!(token_from_cookie("sessions=abab", &name), None);
-        assert_eq!(token_from_cookie("", &name), None);
+        assert_eq!(cookie_from_header(&format!("other=1; {value}; x=y"), &name), Some(cookie));
+        assert_eq!(cookie_from_header("session=abcd", &name), None);
+        assert_eq!(cookie_from_header("sessions=abab", &name), None);
+        assert_eq!(cookie_from_header("", &name), None);
         assert!(clear_cookie(&name, &path).contains("Max-Age=0"));
     }
 
@@ -414,22 +443,22 @@ mod tests {
             version: "0",
         };
         let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
-        let (token, issued) = sessions.issue(100, 7, 1).unwrap();
+        let (cookie, issued) = sessions.issue(100, 7, 1).unwrap();
         let (other, _) = sessions.issue(100, 8, 1).unwrap();
-        assert_ne!(token, other);
+        assert_ne!(cookie, other);
         assert_eq!(sessions.by_digest.len(), 2);
 
         let seen =
-            sessions.authenticate(150, &token, INACTIVITY_SECONDS, LIFETIME_SECONDS).unwrap();
+            sessions.authenticate(150, &cookie, INACTIVITY_SECONDS, LIFETIME_SECONDS).unwrap();
         assert_eq!((seen.user, seen.device, seen.peer, seen.seen), (7, 1, issued.peer, 150));
         assert_eq!(
             sessions.authenticate(150, &[0u8; 32], INACTIVITY_SECONDS, LIFETIME_SECONDS),
             None
         );
 
-        assert!(sessions.revoke(&token));
-        assert!(!sessions.revoke(&token));
-        assert_eq!(sessions.authenticate(150, &token, INACTIVITY_SECONDS, LIFETIME_SECONDS), None);
+        assert!(sessions.revoke(&cookie));
+        assert!(!sessions.revoke(&cookie));
+        assert_eq!(sessions.authenticate(150, &cookie, INACTIVITY_SECONDS, LIFETIME_SECONDS), None);
         assert_eq!(sessions.by_digest.len(), 1);
     }
 

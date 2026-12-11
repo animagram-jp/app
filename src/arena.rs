@@ -50,12 +50,12 @@ impl Ring {
     }
 }
 
-pub const EVENT_RING: Ring = Ring { start: 0, data_size: 1024 * 256, frame_max: 1024 * 4 };
+pub const EVENT_RING: Ring = Ring { start: 0, data_size: 1024 * 256, frame_max: 1024 * 64 };
 
 pub const COMMAND_RING: Ring = Ring {
     start:     EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size,
     data_size: 1024 * 1024,
-    frame_max: 1024 * 64,
+    frame_max: EVENT_RING.frame_max,
 };
 
 const _: () = {
@@ -244,18 +244,15 @@ pub fn process_event() {
     let Some(app) = (unsafe { (*slot).as_mut() }) else {
         return;
     };
-    let processed = ARENA.read_ring(EVENT_RING, |frame| {
-        app.clear();
-        app.process(frame);
-    });
+    let processed = ARENA.read_ring(EVENT_RING, |frame| app.process(frame));
     if processed.is_some() {
-        flush(app);
+        flush(&app.take_commands());
     }
 }
 
-pub(crate) fn flush(app: &App) {
+pub(crate) fn flush(commands: &[Command]) {
     let mut frame = Vec::new();
-    let emitted = app.commands().iter().all(|command| {
+    let emitted = commands.iter().all(|command| {
         frame.clear();
         command.encode(&mut frame);
         emit(&frame)
@@ -295,9 +292,8 @@ pub async fn serve_event() {
                         retry = None;
                         // SAFETY: same as above; nothing else borrows `APP` across the `await`.
                         if let Some(app) = unsafe { (*slot).as_mut() } {
-                            app.clear();
                             app.opened(opened);
-                            flush(app);
+                            flush(&app.take_commands());
                         }
                     }
                 }
@@ -321,7 +317,7 @@ pub async fn serve_event() {
     }
     let slot: *mut Option<App> = &raw mut APP;
     // SAFETY: same as `process_event`. `APP` holds JS handles of this instance, so it is
-    // dropped here, not in the next worker's `App::init`.
+    // dropped here, not in the next worker's `App::start`.
     drop(unsafe { (*slot).take() });
 }
 
@@ -411,7 +407,11 @@ mod ring_tests {
     };
 
     use super::*;
-    use crate::{Rng, host::init_js};
+    use crate::{
+        Input, Rng,
+        event::Event,
+        host::{EventType, dom, init_js},
+    };
 
     const TEST_RING: Ring = Ring { start: 0, data_size: 256, frame_max: 100 };
 
@@ -440,27 +440,102 @@ mod ring_tests {
     #[test]
     fn layout_constants_match_init_js() {
         assert!(
-            init_js::INIT_JS
+            init_js::SOURCE
                 .contains(&format!("const COUNTER_WRITE_OFFSET = {};", COUNTER_WRITE_OFFSET))
         );
         assert!(
-            init_js::INIT_JS
+            init_js::SOURCE
                 .contains(&format!("const COUNTER_READ_OFFSET = {};", COUNTER_READ_OFFSET))
         );
-        assert!(init_js::INIT_JS.contains(&format!("const DATA_OFFSET = {};", DATA_OFFSET)));
-        assert!(init_js::INIT_JS.contains(&format!("const LENGTH_PREFIX = {};", LENGTH_PREFIX)));
-        assert!(init_js::INIT_JS.contains(&format!("const ALIGNMENT = {};", size_of::<u32>())));
+        assert!(init_js::SOURCE.contains(&format!("const DATA_OFFSET = {};", DATA_OFFSET)));
+        assert!(init_js::SOURCE.contains(&format!("const LENGTH_PREFIX = {};", LENGTH_PREFIX)));
+        assert!(init_js::SOURCE.contains(&format!("const ALIGNMENT = {};", size_of::<u32>())));
         assert_eq!(js_ring_number("EVENT_RING", "start"), EVENT_RING.start);
         assert_eq!(js_ring_number("EVENT_RING", "data_size"), EVENT_RING.data_size);
         assert_eq!(js_ring_number("EVENT_RING", "frame_max"), EVENT_RING.frame_max);
         assert_eq!(js_ring_number("COMMAND_RING", "data_size"), COMMAND_RING.data_size);
-        assert_eq!(js_ring_number("COMMAND_RING", "frame_max"), COMMAND_RING.frame_max);
-        assert!(init_js::INIT_JS.contains(&format!("const PADDING_MARK = {:#X};", PADDING_MARK)));
+        assert!(init_js::object("COMMAND_RING").contains(&("frame_max", "EVENT_RING.frame_max")));
+        assert_eq!(COMMAND_RING.frame_max, EVENT_RING.frame_max);
+        assert!(init_js::SOURCE.contains(&format!("const PADDING_MARK = {:#X};", PADDING_MARK)));
         assert!(
             init_js::object("COMMAND_RING")
                 .contains(&("start", "EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size"))
         );
         assert_eq!(COMMAND_RING.start, EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size);
+    }
+
+    fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let head = format!(" {name}=\"");
+        let rest = &tag[tag.find(&head)? + head.len()..];
+        Some(&rest[..rest.find('"')?])
+    }
+
+    fn submitted_length_max(html: &str) -> usize {
+        let mut length = 0;
+        let mut widest: Option<usize> = None;
+        for piece in html.split('<').skip(1) {
+            let tag = &piece[..piece.find('>').unwrap()];
+            let named = attribute(tag, "name").filter(|_| attribute(tag, "form") == Some("form"));
+            match tag.split_whitespace().next().unwrap() {
+                kind @ ("input" | "textarea") => {
+                    let text = kind == "textarea"
+                        || matches!(
+                            attribute(tag, "type"),
+                            None | Some("text" | "email" | "password")
+                        );
+                    let value = if text {
+                        let maxlength = attribute(tag, "maxlength")
+                            .unwrap_or_else(|| panic!("no maxlength: {tag}"));
+                        maxlength.parse::<usize>().unwrap() * 9
+                    } else {
+                        attribute(tag, "value").map_or("on".len(), str::len) * 3
+                    };
+                    if let Some(name) = named {
+                        length += name.len() + "=".len() + value + "&".len();
+                    }
+                }
+                "select" => {
+                    if let Some(name) = named {
+                        length += name.len() + "=".len() + "&".len();
+                        widest = Some(0);
+                    }
+                }
+                "option" => {
+                    if let Some(widest) = widest.as_mut() {
+                        *widest = (*widest).max(attribute(tag, "value").unwrap().len() * 3);
+                    }
+                }
+                "/select" => length += widest.take().unwrap_or(0),
+                _ => {}
+            }
+        }
+        length
+    }
+
+    #[test]
+    fn every_form_filled_to_its_maxlength_fits_in_one_canvas_frame() {
+        for html in [
+            include_str!("../distribution/calendar/index.html"),
+            include_str!("../distribution/coc7th/index.html"),
+        ] {
+            let id = dom::Id::new(&[(dom::Tag::Form, 0)]);
+            let value = "x".repeat(submitted_length_max(html));
+            let mut frame = vec![init_js::event("CANVAS"), EventType::Submit as u8];
+            id.encode(&mut frame);
+            frame.extend([0, 0]);
+            str::encode(&value, &mut frame);
+            [0f32; 4].iter().for_each(|coordinate| coordinate.encode(&mut frame));
+            0f64.encode(&mut frame);
+            0u32.encode(&mut frame);
+            assert!(value.len() > 1000 * 3);
+            assert!(
+                frame.len() <= EVENT_RING.frame_max,
+                "{} > {}",
+                frame.len(),
+                EVENT_RING.frame_max
+            );
+            assert!(Event::decode(&mut &frame[..]).is_some());
+        }
     }
 
     #[test]
@@ -526,6 +601,112 @@ mod ring_tests {
     }
 }
 
+#[cfg(all(test, target_arch = "wasm32"))]
+mod host_tests {
+    use alloc::{collections::VecDeque, vec::Vec};
+
+    use js_sys::Uint8Array;
+    use wasm_bindgen::{JsValue, memory};
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    use super::*;
+    use crate::Rng;
+
+    #[wasm_bindgen(module = "/distribution/js/arena.js")]
+    extern "C" {
+        #[wasm_bindgen(js_name = Ring)]
+        type HostRing;
+        #[wasm_bindgen(thread_local_v2, js_name = EVENT_RING)]
+        static HOST_EVENT_RING: HostRing;
+        #[wasm_bindgen(thread_local_v2, js_name = COMMAND_RING)]
+        static HOST_COMMAND_RING: HostRing;
+
+        #[wasm_bindgen(js_name = Arena)]
+        type HostArena;
+        #[wasm_bindgen(constructor, js_class = "Arena")]
+        fn new() -> HostArena;
+        #[wasm_bindgen(method, setter, js_class = "Arena")]
+        fn set_memory(this: &HostArena, memory: &JsValue);
+        #[wasm_bindgen(method, setter, js_class = "Arena")]
+        fn set_offset(this: &HostArena, offset: u32);
+        #[wasm_bindgen(method, catch, js_class = "Arena")]
+        fn write_ring(
+            this: &HostArena,
+            ring: &HostRing,
+            source: &Uint8Array,
+        ) -> Result<bool, JsValue>;
+        #[wasm_bindgen(method, js_class = "Arena")]
+        fn read_ring(this: &HostArena, ring: &HostRing, destination: &Uint8Array) -> u32;
+    }
+
+    const SEEDS: u64 = 3;
+    const STEPS: usize = 1500;
+
+    fn host_arena() -> HostArena {
+        let arena = HostArena::new();
+        arena.set_memory(&memory());
+        arena.set_offset(arena_offset());
+        arena
+    }
+
+    fn assert_fifo(ring: Ring, write: impl Fn(&[u8]) -> bool, read: impl Fn() -> Option<Vec<u8>>) {
+        for seed in 0..SEEDS {
+            initialize();
+            let mut rng = Rng::new(seed);
+            let mut model: VecDeque<Vec<u8>> = VecDeque::new();
+            for step in 0..STEPS {
+                if rng.chance(55) {
+                    let bound = if rng.chance(50) { 64 } else { ring.frame_max + 20 };
+                    let length = 1 + rng.below(bound);
+                    let frame = rng.bytes(length);
+                    let accepted = write(&frame);
+                    if length > ring.frame_max {
+                        assert!(!accepted, "seed {seed} step {step}: oversized frame accepted");
+                    } else if accepted {
+                        model.push_back(frame);
+                    } else {
+                        assert!(!model.is_empty(), "seed {seed} step {step}: empty ring refused");
+                    }
+                } else {
+                    assert_eq!(read(), model.pop_front(), "seed {seed} step {step}");
+                }
+            }
+            while let Some(expected) = model.pop_front() {
+                assert_eq!(read(), Some(expected), "seed {seed} drain");
+            }
+            assert!(read().is_none());
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn frames_written_by_the_host_are_read_by_rust_in_fifo_order() {
+        let arena = host_arena();
+        HOST_EVENT_RING.with(|ring| {
+            assert_fifo(
+                EVENT_RING,
+                |frame| arena.write_ring(ring, &Uint8Array::from(frame)).unwrap_or(false),
+                || ARENA.read_ring(EVENT_RING, <[u8]>::to_vec),
+            );
+        });
+    }
+
+    #[wasm_bindgen_test]
+    fn frames_written_by_rust_are_read_by_the_host_in_fifo_order() {
+        let arena = host_arena();
+        let destination = Uint8Array::new_with_length(COMMAND_RING.frame_max as u32);
+        HOST_COMMAND_RING.with(|ring| {
+            assert_fifo(
+                COMMAND_RING,
+                |frame| ARENA.write_ring(COMMAND_RING, frame),
+                || {
+                    let length = arena.read_ring(ring, &destination);
+                    (length != 0).then(|| destination.subarray(0, length).to_vec())
+                },
+            );
+        });
+    }
+}
+
 #[cfg(all(test, target_arch = "wasm32", target_feature = "atomics"))]
 mod worker_tests {
     use alloc::string::String;
@@ -584,17 +765,19 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         let payload = Object::new();
         set(&payload, "module", &module());
         set(&payload, "memory", &memory());
-        set(&payload, "pointer_coarse", &JsValue::FALSE);
-        set(&payload, "viewport_width_in_px", &JsValue::from_f64(1024.0));
-        set(&payload, "viewport_height_in_px", &JsValue::from_f64(768.0));
-        set(&payload, "rem_in_px", &JsValue::from_f64(16.0));
-        set(&payload, "now_in_ms", &JsValue::bigint_from_str("0"));
-        set(&payload, "timezone_offset_minutes", &JsValue::from_f64(0.0));
-        set(&payload, "color_scheme", &JsValue::from_str("light"));
-        set(&payload, "query", &JsValue::from_str(""));
+        let environment = Array::new();
+        environment.push(&JsValue::FALSE);
+        environment.push(&JsValue::from_f64(1024.0));
+        environment.push(&JsValue::from_f64(768.0));
+        environment.push(&JsValue::from_f64(16.0));
+        environment.push(&JsValue::bigint_from_str("0"));
+        environment.push(&JsValue::from_f64(0.0));
+        environment.push(&JsValue::from_str("light"));
+        environment.push(&JsValue::from_str(""));
+        set(&payload, "environment", &environment);
         set(&payload, "app_url", &JsValue::from_str(&SCRIPT_URL.with(String::clone)));
         let message = Object::new();
-        set(&message, "type", &JsValue::from_str("init"));
+        set(&message, "type", &JsValue::from_str("start"));
         set(&message, "payload", &payload);
         worker.post_message(&message).unwrap();
         worker
@@ -635,7 +818,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         Reflect::get(&message, &JsValue::from_str("stack_alloc")).unwrap().as_f64().unwrap()
     }
 
-    fn write_event(frame: &[u8]) {
+    fn emit_event(frame: &[u8]) {
         assert!(ARENA.write_ring(EVENT_RING, frame));
         // SAFETY: the counter pointer is 4-aligned shared memory (see `counter_at`);
         // `memory.atomic.notify` has no thread restriction.
@@ -652,7 +835,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         initialize();
         // SAFETY: same as `process_event`; no worker is running yet.
         if unsafe { (*slot).is_some() } {
-            write_event(&[init_js::event("PAGE_HIDE")]);
+            emit_event(&[init_js::event("PAGE_HIDE")]);
             process_event();
         }
         // SAFETY: same as above.
@@ -661,7 +844,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         for restart in 0..RESTARTS {
             let worker = spawn();
             assert_ne!(receive(&worker, "ready", restart).await, 0.0, "restart {restart}");
-            write_event(&[init_js::event("PAGE_HIDE")]);
+            emit_event(&[init_js::event("PAGE_HIDE")]);
             assert_eq!(receive(&worker, "done", restart).await, 0.0, "restart {restart}");
             // SAFETY: same as `process_event`; the worker has ended.
             assert!(unsafe { (*slot).is_none() }, "restart {restart}");

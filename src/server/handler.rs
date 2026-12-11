@@ -3,28 +3,31 @@ use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 use core::{
     num::{NonZeroU16, NonZeroU64},
     option::Option::Some,
-    primitive::{u8, u16, u32, u64},
+    primitive::{u8, u32, u64},
     result::Result::{self, Err, Ok},
 };
 
 use crate::{
     Error, Output,
+    bit::Zero,
     credential::Key,
+    event::{STATUS_CREATED, STATUS_NO_CONTENT, STATUS_OK},
     file_store::StoreId,
     server::{
-        Action, Open, Resource,
+        Open,
         account::{Account, AccountError},
         authorize,
-        event::Credential,
-        http::{HttpError, Response},
-        meet::{self, Board, Kind, MeetError},
-        session::{self, CookieName, CookiePath, Session, Token},
-        sync::{self, Collection, Entry, SyncError},
+        event::{Credential, Event},
+        host::Command,
+        meet::{self, Board, Kind},
+        session::{self, Cookie, CookieName, Session},
+        sync::{self, Collection, Entry},
     },
 };
 
@@ -38,7 +41,6 @@ pub struct Config {
     pub meet_presence_seconds:      NonZeroU64,
     pub meet_queue_max:             NonZeroU16,
     pub session_cookie_name:        CookieName,
-    pub session_cookie_path:        CookiePath,
     pub session_inactivity_seconds: NonZeroU64,
     pub session_lifetime_seconds:   NonZeroU64,
 }
@@ -52,7 +54,6 @@ impl Config {
             meet_presence_seconds:      NonZeroU64::new(60).unwrap(),
             meet_queue_max:             NonZeroU16::new(32).unwrap(),
             session_cookie_name:        CookieName::parse("session").unwrap(),
-            session_cookie_path:        CookiePath::parse("/api").unwrap(),
             session_inactivity_seconds: NonZeroU64::new(7 * 24 * 3600).unwrap(),
             session_lifetime_seconds:   NonZeroU64::new(30 * 24 * 3600).unwrap(),
         }
@@ -76,29 +77,12 @@ fn mount<S: Open>(root: &S::Root, id: StoreId) -> Result<S, Error> {
     S::open(root, id, true).and_then(S::new).map_err(Error::FileStore)
 }
 
-pub fn failure(status: u16, error: Error) -> Response {
-    Response::new(status).body(error.to_bytes())
+fn respond(status: u16, cookie: Option<Cookie>, body: Vec<u8>) -> (Vec<Event>, Vec<Command>) {
+    (vec![], vec![Command::Response { status, cookie, body }])
 }
 
-fn status(error: &Error) -> u16 {
-    match error {
-        Error::Http(HttpError::HeaderTooLarge) => 431,
-        Error::Http(HttpError::BodyTooLarge) => 413,
-        Error::Http(HttpError::TransferEncoding) => 411,
-        Error::Http(HttpError::Version) => 505,
-        Error::Account(AccountError::Unauthorized) => 401,
-        Error::Account(AccountError::NotAllowed) => 403,
-        Error::Account(AccountError::AlreadyRegistered) => 409,
-        Error::Account(AccountError::Record(_) | AccountError::Store(_)) => 500,
-        Error::Session(_) => 500,
-        Error::Meet(MeetError::Full(_)) => 409,
-        Error::Sync(SyncError::Record(_) | SyncError::Store(_)) => 500,
-        _ => 400,
-    }
-}
-
-pub fn reject(error: Error) -> Response {
-    failure(status(&error), error)
+fn reject(error: Error) -> (Vec<Event>, Vec<Command>) {
+    (vec![], vec![Command::reject(error)])
 }
 
 impl<S: Open> Handler<S> {
@@ -175,29 +159,29 @@ impl<S: Open> Handler<S> {
     pub fn admit(
         &mut self,
         now: u64,
-        token: &Token,
-        action: Action,
-        resource: impl FnOnce(&session::Record) -> Resource,
-    ) -> Result<session::Record, Response> {
+        cookie: &Cookie,
+        request: session::Request,
+    ) -> (Vec<Event>, Vec<Command>) {
         let Some(session) = self.session.authenticate(
             now,
-            token,
+            cookie,
             self.config.session_inactivity_seconds,
             self.config.session_lifetime_seconds,
         ) else {
-            return Err(reject(Error::Account(AccountError::Unauthorized)));
+            return reject(Error::Account(AccountError::Unauthorized));
         };
-        if !authorize(&(&session).into(), action, &resource(&session)) {
-            return Err(reject(Error::Account(AccountError::NotAllowed)));
+        let (action, resource) = request.access(&session);
+        if !authorize(&(&session).into(), action, &resource) {
+            return reject(Error::Account(AccountError::NotAllowed));
         }
-        Ok(session)
+        (vec![Event::Session { session, request }], vec![])
     }
 
-    pub fn process_health(&self, now: u64) -> Response {
+    pub fn process_health(&self, now: u64) -> (Vec<Event>, Vec<Command>) {
         let mut output = Vec::new();
         1u8.encode(&mut output);
         now.saturating_sub(self.started_at).encode(&mut output);
-        Response::new(200).body(output)
+        respond(STATUS_OK, None, output)
     }
 
     pub fn process_activate(
@@ -205,7 +189,7 @@ impl<S: Open> Handler<S> {
         now: u64,
         credential: &Credential,
         wrapped_root: &[u8],
-    ) -> Response {
+    ) -> (Vec<Event>, Vec<Command>) {
         let result = self.account.activate(
             &self.allowlist,
             &self.pepper,
@@ -216,12 +200,16 @@ impl<S: Open> Handler<S> {
             wrapped_root,
         );
         match result.and_then(|user| self.account.save().map(|_| user)) {
-            Ok(user) => Response::new(201).body(user.to_bytes()),
+            Ok(user) => respond(STATUS_CREATED, None, user.to_bytes()),
             Err(error) => reject(Error::Account(error)),
         }
     }
 
-    pub fn process_issue(&mut self, now: u64, credential: &Credential) -> Response {
+    pub fn process_issue(
+        &mut self,
+        now: u64,
+        credential: &Credential,
+    ) -> (Vec<Event>, Vec<Command>) {
         let (principal, wrapped_root) = match self.account.authenticate(
             &self.pepper,
             credential.protocol,
@@ -231,7 +219,7 @@ impl<S: Open> Handler<S> {
             Ok(authenticated) => authenticated,
             Err(error) => return reject(Error::Account(error)),
         };
-        let (token, issued) = match self.session.issue(now, principal.user, principal.device) {
+        let (cookie, issued) = match self.session.issue(now, principal.user, principal.device) {
             Ok(issued) => issued,
             Err(error) => return reject(Error::Session(error)),
         };
@@ -246,29 +234,21 @@ impl<S: Open> Handler<S> {
         principal.device.encode(&mut output);
         issued.peer.encode(&mut output);
         wrapped_root.encode(&mut output);
-        let cookie = session::set_cookie(
-            &token,
-            self.config.session_lifetime_seconds,
-            &self.config.session_cookie_name,
-            &self.config.session_cookie_path,
-        );
-        Response::new(200).header("Set-Cookie", &cookie).body(output)
+        respond(STATUS_OK, Some(cookie), output)
     }
 
-    pub fn process_revoke(&mut self, token: &Token) -> Response {
-        if !self.session.revoke(token) {
+    pub fn process_revoke(&mut self, cookie: &Cookie) -> (Vec<Event>, Vec<Command>) {
+        if !self.session.revoke(cookie) {
             return reject(Error::Account(AccountError::Unauthorized));
         }
         match self.session.save() {
-            Ok(()) => Response::new(204).header(
-                "Set-Cookie",
-                &session::clear_cookie(
-                    &self.config.session_cookie_name,
-                    &self.config.session_cookie_path,
-                ),
-            ),
+            Ok(()) => respond(STATUS_NO_CONTENT, Some(Cookie::ZERO), Vec::new()),
             Err(error) => reject(Error::Session(error)),
         }
+    }
+
+    pub fn process_check(&self) -> (Vec<Event>, Vec<Command>) {
+        respond(STATUS_NO_CONTENT, None, Vec::new())
     }
 
     pub fn process_change_password(
@@ -278,7 +258,7 @@ impl<S: Open> Handler<S> {
         current_key: &Key,
         next_key: &Key,
         wrapped_root: &[u8],
-    ) -> Response {
+    ) -> (Vec<Event>, Vec<Command>) {
         if let Err(error) = self.account.change_password(
             &self.pepper,
             now,
@@ -296,21 +276,15 @@ impl<S: Open> Handler<S> {
         if let Err(error) = self.session.save() {
             return reject(Error::Session(error));
         }
-        Response::new(204).header(
-            "Set-Cookie",
-            &session::clear_cookie(
-                &self.config.session_cookie_name,
-                &self.config.session_cookie_path,
-            ),
-        )
+        respond(STATUS_NO_CONTENT, Some(Cookie::ZERO), Vec::new())
     }
 
-    pub fn process_poll(&mut self, now: u64, peer: u64) -> Response {
-        Response::new(200).body(meet::encode(&self.board.poll(
-            now,
-            peer,
-            self.config.meet_lifetime_seconds,
-        )))
+    pub fn process_poll(&mut self, now: u64, peer: u64) -> (Vec<Event>, Vec<Command>) {
+        respond(
+            STATUS_OK,
+            None,
+            meet::encode(&self.board.poll(now, peer, self.config.meet_lifetime_seconds)),
+        )
     }
 
     pub fn process_signal(
@@ -320,7 +294,7 @@ impl<S: Open> Handler<S> {
         target: u64,
         kind: Kind,
         payload: Vec<u8>,
-    ) -> Response {
+    ) -> (Vec<Event>, Vec<Command>) {
         match self.board.post(
             now,
             from,
@@ -330,28 +304,38 @@ impl<S: Open> Handler<S> {
             self.config.meet_lifetime_seconds,
             self.config.meet_queue_max,
         ) {
-            Ok(()) => Response::new(204),
+            Ok(()) => respond(STATUS_NO_CONTENT, None, Vec::new()),
             Err(error) => reject(Error::Meet(error)),
         }
     }
 
-    pub fn process_pull(&mut self, user: u32, store: &str, since: u64) -> Response {
+    pub fn process_pull(
+        &mut self,
+        user: u32,
+        store: &str,
+        since: u64,
+    ) -> (Vec<Event>, Vec<Command>) {
         let collection = match self.collection(user, store) {
             Ok(collection) => collection,
             Err(error) => return reject(error),
         };
         let (records, more) = collection.pull(since, sync::PULL_SIZE_MAX);
-        Response::new(200).body(sync::encode_pull(collection.head(), &records, more))
+        respond(STATUS_OK, None, sync::encode_pull(collection.head(), &records, more))
     }
 
-    pub fn process_push(&mut self, user: u32, store: &str, entries: &[Entry]) -> Response {
+    pub fn process_push(
+        &mut self,
+        user: u32,
+        store: &str,
+        entries: &[Entry],
+    ) -> (Vec<Event>, Vec<Command>) {
         let collection = match self.collection(user, store) {
             Ok(collection) => collection,
             Err(error) => return reject(error),
         };
         match collection.push(entries).and_then(|outcomes| collection.save().map(|_| outcomes)) {
             Ok(outcomes) => {
-                Response::new(200).body(sync::encode_push(collection.head(), &outcomes))
+                respond(STATUS_OK, None, sync::encode_push(collection.head(), &outcomes))
             }
             Err(error) => reject(Error::Sync(error)),
         }
@@ -397,7 +381,10 @@ mod tests {
     fn maintain_purges_expired_sessions() {
         let mut handler = open(100);
         handler.process_activate(100, &credential("alice@example.jp"), &ROOT);
-        assert_eq!(handler.process_issue(100, &credential("alice@example.jp")).status, 200);
+        assert!(matches!(
+            handler.process_issue(100, &credential("alice@example.jp")).1[..],
+            [Command::Response { status: STATUS_OK, cookie: Some(_), .. }]
+        ));
         assert_eq!(handler.session.by_digest.len(), 1);
         handler.maintain(100 + handler.config.session_lifetime_seconds.get()).unwrap();
         assert_eq!(handler.session.by_digest.len(), 0);
@@ -422,10 +409,10 @@ mod tests {
     #[test]
     fn open_compacts_the_stores() {
         let mut handler = open(100);
-        assert_eq!(
-            handler.process_activate(100, &credential("alice@example.jp"), &ROOT).status,
-            201
-        );
+        assert!(matches!(
+            handler.process_activate(100, &credential("alice@example.jp"), &ROOT).1[..],
+            [Command::Response { status: STATUS_CREATED, .. }]
+        ));
         assert!(log_size(&handler.account.store) > 0);
         let handler = open(200);
         assert_eq!(log_size(&handler.account.store), 0);

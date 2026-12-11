@@ -53,8 +53,8 @@ cargo test --features server --lib # server feature (sync, meet, account, sessio
 
 ## Browser test
 
-- [Mozzilla: fire fox](https://support.mozilla.org/en/kb/install-firefox-linux)
-- [Mozzilla: gecko driver](https://github.com/mozilla/geckodriver/releases)
+- [Mozilla: Firefox](https://support.mozilla.org/en/kb/install-firefox-linux)
+- [Mozilla: geckodriver](https://github.com/mozilla/geckodriver/releases)
 
 ```bash
 cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" --locked
@@ -179,8 +179,10 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | file_store.rs | [FileStore.md](./reference/FileStore.md). `trait FileStore, trait Mount::open -> Future, struct OpfsStore, FsStore, MemoryStore`. |
 | object.rs | [Object.md](./reference/Object.md). `Identifier, Created, Modified, Head::{stamp, touch}, trait Body::{Kind, KIND}, Record<B>::{head, body, decode}`と、`[kind: u8][Head][B]`を[Wire format](#wire-format)で並べるその`Output`。`FileStore`上のレコード操作`ids, list, exists`と`new_identifier`。 |
 |-|-|
-| app.rs | initとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。 |
+| app.rs | startとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。 |
 | arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。 |
+| distribution/js/arena.js | arena.rsと同じレイアウトとリングバッファのJavaScript側の実装(`Ring, Arena::{write_ring, read_ring}`)と、フレームを読み書きする`Frame`、スカラーの`decode / encode`。DOMに依存しない。`read_ring`は、arena.rsでは`f`を呼んでからreadカウンタを進めるが、こちらでは`destination`へコピーしてreadカウンタを進めたあとに、呼び出し側(`Host::drain`)がコマンドを実行する。この順序は次の3つを理由とする。(1)main threadでは、コマンドの実行(`focus`, `showModal`, `close`)が同期でDOMイベントを発火し、`emit`から`process_event`、`drain`へ再入する。readカウンタを進める前に実行すると、再入した`drain`が同じフレームをもう一度読む。(2)再入した`process_event`が`memory.grow`を起こすと、shared memoryでない場合は`buffer`がdetachされ、リング上を指すviewが無効になる。(3)`TextDecoder.decode`は、shared memory上のviewを受け取らない。再入した`drain`は外側の`command_frame`を上書きするため、`execute`はDOMを操作する前にフレームの`decode`を終える。 |
+| distribution/init.js | ブラウザ側のhost。`Host::{serve, drain, emit}`、`execute`(コマンドの実行)、DOMイベントからeventフレームへの`encode`、host.rsと対応する語彙の表。 |
 | host.rs | ホストとの境界。Command, Eventのフレーム形式(`COMMAND_IDENTIFIER` / `EVENT_IDENTIFIER`)、DOM語彙(dom::Id、Attribute、StyleProperty など)。 |
 |-|-|
 | event.rs | appが受け取るeventの型(Canvas / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`. |
@@ -195,11 +197,11 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | server/sync.rs | feature `sync`. 同期レコードのワイヤ(`Record, Entry, Flags, Status, Outcome` と pull / push の encode)。feature `server` ではサーバー側の `Collection<S>`(`identifier` と `version` の索引、`pull` の分割、`push` の版照合)を含む. |
 | server/account.rs | feature `server`。`Record`(`protocol, email, verifier, wrapped_root, last_device`)と `Account<S>`(有効化、ログイン、パスワード変更)。`parse_allowlist`. |
 | server/http.rs | feature `server`。HTTP/1.1 の厳格な部分集合。`frame` がバッファから1リクエストの長さと keep-alive を区切る(不完全なら `None`、上限超過と区切れないものは `HttpError`)。`Message` の `Input`(メソッド、パス、ヘッダ、本文)と `Response` の `Output`。 |
-| server/app.rs | feature `server`。`App<S: Open>`。events と commands の2つのキューを持つ。`process` が1フレームを `Request` に decode し(失敗は 400)、`run` が events を消費するまで `dispatch` を繰り返す。`Event::Request` は `Handler::admit`(認証と認可)を経て `Handler::process_*` へ移譲し、`Command::Response` を積む。 |
-| server/event.rs | feature `server`。`Event`(`Request / Maintain`)、`Credential`、`Request` と、その `Input`(`Message` のメソッドとパスで variant を決め、本文を wire format で読む。認証の要る variant は Cookie の `Token` を持ち、Cookie が無ければ 0...0。失敗は `None`)。 |
-| server/handler.rs | feature `server`。`Handler<S: Open>`(pepper、allowlist、各ストア、`Board`)。`admit` と、`Request` の各 variant に対応する `process_*`。`failure` / `reject` がエラー応答を組む。 |
-| server/host.rs | feature `server`. `use std`. `now`、`Command`、`serve`(接続スレッド、`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとの`Event::Maintain`と接続スレッドの終了の検出)。接続ごとに `http::frame` で1リクエストを区切り、`process_event` が `Mutex<App>` にフレームを渡して commands を受け取る。`drain` / `execute` が `Connection` ヘッダを付けて書き出し、keep-alive でなければ切断する。区切れないものはここで拒否する。 |
-| server/session.rs | feature `server`. `Record`(`digest, user, device, peer, created, seen`)と `Session<S>`(発行、認証、失効、purge)。Cookie の組み立てと解析. |
+| server/app.rs | feature `server`。`App<S: Open>`。events と commands の2つのキューを持つ。`process` が1フレームを `Event::Request` に decode し(失敗は `Command::reject`)、`run` が events を消費するまで `dispatch` を繰り返す。`Request::Session` は `Handler::admit`(認証と認可)が `Event::Session`(`session` を持つ)として積み直し、`dispatch` が `Handler::process_*` へ移譲する。`process_*` は client と同じ `(Vec<Event>, Vec<Command>)` を返す。 |
+| server/event.rs | feature `server`。`Event`(`Request { cookie, request } / Session { session, request } / Maintain`)、`Credential`、`Request`(`Health / Activate / Issue / Revoke / Session`)。`Event::decode` は `Message` のメソッドとパスで variant を決め、本文を wire format で読む。`cookie` は Cookie ヘッダの値で、無ければ 0...0。失敗は `None`。 |
+| server/handler.rs | feature `server`。`Handler<S: Open>`(pepper、allowlist、各ストア、`Board`)。`admit` と、`event::Request` / `session::Request` の各 variant に対応する `process_*`。`Command::Response`(`status` は `event::STATUS_*`)を返す。 |
+| server/host.rs | feature `server`. `use std`. `now`、`Command`(`Error / Response { status, cookie, body }`。`cookie` は `None` で変更なし、0...0 で消去、それ以外で発行)、`Command::reject`(`Error` から `status` を決める)、`Command::response`(`http::Response` と `Set-Cookie` への変換)、`serve`(接続スレッド、`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとの`Event::Maintain`と接続スレッドの終了の検出)。接続ごとに `http::frame` で1リクエストを区切り、`process_event` が `Mutex<App>` にフレームを渡して commands を受け取る。`flush` が `Connection` ヘッダを付けて `emit` で書き出し、keep-alive でなければ切断する。区切れないものはここで拒否する。 |
+| server/session.rs | feature `server`. `Record`(`digest, user, device, peer, created, seen`)と `Session<S>`(発行、認証、失効、purge)。`Cookie`(セッションのキー、32 bytes)。`Request`(セッションの要るリクエスト)と、その `access`(`Action` と `Resource`)。Cookie ヘッダの組み立てと解析. |
 | bin/server.rs | 環境変数を読んで `Handler<FsStore>` を開き、`App` に渡して `serve` する. |
 
 # System diagram
@@ -264,7 +266,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 ## ホストAPI依存機能の設計
 
-`async App::init`の呼ぶ`Handler::ready` は Futureを返し、
+`async App::start`の呼ぶ`Handler::ready` は Futureを返し、
 `OpfsStore::open(id, create).await` のあと `OpfsStore::new` を呼ぶ。
 
 この形が使えるのは OPFS が同期ハンドルを返すからであり、一般解ではない。

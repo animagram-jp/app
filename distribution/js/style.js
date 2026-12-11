@@ -178,12 +178,8 @@ export function apply(root, hue) {
     root.style.setProperty("--color-emphasis-ink", result);
 }
 
-export function start() {
+export function bind() {
     const input = document.querySelector('input[name="hue"]');
-    return input ? { input } : null;
-}
-
-export function bind(state) {
-    if (!state) return;
-    state.input.addEventListener("change", () => apply(document.documentElement, Number(state.input.value)));
+    if (!input) return;
+    input.addEventListener("change", () => apply(document.documentElement, Number(input.value)));
 }
