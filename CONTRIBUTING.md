@@ -53,8 +53,8 @@ cargo test --features server --lib # server feature (sync, meet, account, sessio
 
 ## Browser test
 
-- [Mozzilla: fire fox](https://support.mozilla.org/en/kb/install-firefox-linux)
-- [Mozzilla: gecko driver](https://github.com/mozilla/geckodriver/releases)
+- [Mozilla: Firefox](https://support.mozilla.org/en/kb/install-firefox-linux)
+- [Mozilla: geckodriver](https://github.com/mozilla/geckodriver/releases)
 
 ```bash
 cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" --locked
