@@ -25,6 +25,14 @@ const RECORD_LENGTH: usize = 32 + 4 + 2 + 8 + 8 + 8;
 
 pub type Token = [u8; TOKEN_LENGTH];
 
+#[derive(Debug, PartialEq)]
+pub enum Cookie {
+    Unchanged,
+    Issued(Token),
+    Revoked,
+}
+
+#[derive(Clone)]
 pub struct CookieName(String);
 
 impl CookieName {
@@ -37,6 +45,7 @@ impl CookieName {
     }
 }
 
+#[derive(Clone)]
 pub struct CookiePath(String);
 
 impl CookiePath {

@@ -11,6 +11,7 @@ const PRECACHE = [
     "./coc7th/coc7th.css?v={version}",
     "./",
     "./init.js?v={version}",
+    "./js/arena.js?v={version}",
     "./js/style.js?v={version}",
     "./manifest.json",
     "./worker.js?v={version}",

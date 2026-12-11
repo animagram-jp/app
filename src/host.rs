@@ -637,6 +637,7 @@ impl Output for StyleValue {
 ///     (FnName::CopyText as usize, "copy_text"),
 ///     (FnName::ExitFullscreen as usize, "exit_fullscreen"),
 ///     (FnName::HideToast as usize, "hide_toast"),
+///     (FnName::Play as usize, "play"),
 ///     (FnName::RequestFullscreen as usize, "request_fullscreen"),
 ///     (FnName::ShowToast as usize, "show_toast"),
 /// ];
@@ -652,6 +653,7 @@ pub enum FnName {
     CopyText = 1,
     ExitFullscreen,
     HideToast,
+    Play,
     RequestFullscreen,
     ShowToast,
 }
@@ -1595,7 +1597,7 @@ mod wire_tests {
         assert_eq!(encode(Command::Focus { id: id.clone() }), with_id(11, &[]));
         assert_eq!(
             encode(Command::JsFn { id: id.clone(), name: FnName::ShowToast }),
-            with_id(12, &[5, 0])
+            with_id(12, &[6, 0])
         );
         assert_eq!(
             encode(Command::Error { error: Error::Event(EventError::Decode) }),
@@ -1650,11 +1652,14 @@ pub mod init_js {
         primitive::{char, str, u8},
     };
 
-    pub const INIT_JS: &str = include_str!("../distribution/init.js");
+    pub const SOURCE: &str = concat!(
+        include_str!("../distribution/js/arena.js"),
+        include_str!("../distribution/init.js"),
+    );
 
     fn after(head: &str) -> &'static str {
-        let start = INIT_JS.find(head).unwrap_or_else(|| panic!("{head} not found")) + head.len();
-        &INIT_JS[start..]
+        let start = SOURCE.find(head).unwrap_or_else(|| panic!("{head} not found")) + head.len();
+        &SOURCE[start..]
     }
 
     fn unquote(entry: &str) -> String {
@@ -1713,10 +1718,10 @@ pub mod init_js {
 
     pub fn references(object: &str) -> BTreeSet<&'static str> {
         let head = format!("{object}.");
-        INIT_JS
+        SOURCE
             .match_indices(&head)
             .map(|(start, _)| {
-                let rest = &INIT_JS[start + head.len()..];
+                let rest = &SOURCE[start + head.len()..];
                 &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap()]
             })
             .collect()

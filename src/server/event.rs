@@ -9,6 +9,7 @@ use crate::{
     Input,
     credential::Key,
     server::{
+        Action, Resource,
         http::{Message, Method},
         meet::Kind,
         session::{self, CookieName, TOKEN_LENGTH, Token},
@@ -21,8 +22,10 @@ pub const BODY_SIZE_MAX: NonZeroUsize =
     NonZeroUsize::new(2 + PUSH_COUNT_MAX * (RECORD_SIZE_MIN + CIPHERTEXT_SIZE_MAX)).unwrap();
 pub const STORE_NAME_LENGTH_MAX: usize = 32;
 
+#[derive(Debug, PartialEq)]
 pub enum Event {
-    Request(Request),
+    Request { token: Token, request: Request },
+    Operation { session: session::Record, operation: Operation },
     Maintain,
 }
 
@@ -46,44 +49,37 @@ impl Input<'_> for Credential {
 #[derive(Debug, PartialEq)]
 pub enum Request {
     Health,
-    Activate {
-        credential:   Credential,
-        wrapped_root: Vec<u8>,
-    },
-    Issue {
-        credential: Credential,
-    },
-    Check {
-        token: Token,
-    },
-    Revoke {
-        token: Token,
-    },
-    ChangePassword {
-        token:        Token,
-        current_key:  Key,
-        next_key:     Key,
-        wrapped_root: Vec<u8>,
-    },
-    Poll {
-        token: Token,
-    },
-    Signal {
-        token:   Token,
-        target:  u64,
-        kind:    Kind,
-        payload: Vec<u8>,
-    },
-    Pull {
-        token: Token,
-        store: String,
-        since: u64,
-    },
-    Push {
-        token:   Token,
-        store:   String,
-        entries: Vec<Entry>,
-    },
+    Activate { credential: Credential, wrapped_root: Vec<u8> },
+    Issue { credential: Credential },
+    Revoke,
+    Operation(Operation),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Operation {
+    Check,
+    ChangePassword { current_key: Key, next_key: Key, wrapped_root: Vec<u8> },
+    Poll,
+    Signal { target: u64, kind: Kind, payload: Vec<u8> },
+    Pull { store: String, since: u64 },
+    Push { store: String, entries: Vec<Entry> },
+}
+
+impl Operation {
+    pub fn access(&self, session: &session::Record) -> (Action, Resource) {
+        match self {
+            Self::Check => (Action::Read, Resource::Account(session.user)),
+            Self::ChangePassword { .. } => (Action::Write, Resource::Account(session.user)),
+            Self::Poll => (Action::Read, Resource::Peer(session.peer)),
+            Self::Signal { .. } => (Action::Write, Resource::Peer(session.peer)),
+            Self::Pull { store, .. } => {
+                (Action::Read, Resource::Store { user: session.user, name: store.clone() })
+            }
+            Self::Push { store, .. } => {
+                (Action::Write, Resource::Store { user: session.user, name: store.clone() })
+            }
+        }
+    }
 }
 
 fn is_store_name(name: &str) -> bool {
@@ -92,7 +88,7 @@ fn is_store_name(name: &str) -> bool {
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
-impl Request {
+impl Event {
     pub fn decode(input: &mut &[u8], cookie_name: &CookieName) -> Option<Self> {
         let message = Message::decode(input)?;
         let token = message
@@ -110,35 +106,40 @@ impl Request {
             (Method::Put, [API_VERSION, "session"]) => {
                 Request::Issue { credential: Input::decode(body)? }
             }
-            (Method::Get, [API_VERSION, "session"]) => Request::Check { token },
-            (Method::Delete, [API_VERSION, "session"]) => Request::Revoke { token },
-            (Method::Put, [API_VERSION, "account", "password"]) => Request::ChangePassword {
-                token,
-                current_key: Input::decode(body)?,
-                next_key: Input::decode(body)?,
-                wrapped_root: Input::decode(body)?,
-            },
-            (Method::Post, [API_VERSION, "meet", "poll"]) => Request::Poll { token },
-            (Method::Post, [API_VERSION, "meet", "signal"]) => Request::Signal {
-                token,
-                target: Input::decode(body)?,
-                kind: Some(Kind::from(u8::decode(body)?)).filter(|kind| *kind != Kind::Other)?,
-                payload: Input::decode(body)?,
-            },
+            (Method::Get, [API_VERSION, "session"]) => Request::Operation(Operation::Check),
+            (Method::Delete, [API_VERSION, "session"]) => Request::Revoke,
+            (Method::Put, [API_VERSION, "account", "password"]) => {
+                Request::Operation(Operation::ChangePassword {
+                    current_key:  Input::decode(body)?,
+                    next_key:     Input::decode(body)?,
+                    wrapped_root: Input::decode(body)?,
+                })
+            }
+            (Method::Post, [API_VERSION, "meet", "poll"]) => Request::Operation(Operation::Poll),
+            (Method::Post, [API_VERSION, "meet", "signal"]) => {
+                Request::Operation(Operation::Signal {
+                    target:  Input::decode(body)?,
+                    kind:    Some(Kind::from(u8::decode(body)?))
+                        .filter(|kind| *kind != Kind::Other)?,
+                    payload: Input::decode(body)?,
+                })
+            }
             (Method::Post, [API_VERSION, "sync", store, "pull"]) if is_store_name(store) => {
-                Request::Pull { token, store: String::from(*store), since: Input::decode(body)? }
+                Request::Operation(Operation::Pull {
+                    store: String::from(*store),
+                    since: Input::decode(body)?,
+                })
             }
             (Method::Post, [API_VERSION, "sync", store, "push"]) if is_store_name(store) => {
-                Request::Push {
-                    token,
-                    store: String::from(*store),
+                Request::Operation(Operation::Push {
+                    store:   String::from(*store),
                     entries: Some(Vec::<Entry>::decode(body)?)
                         .filter(|entries| entries.len() <= PUSH_COUNT_MAX)?,
-                }
+                })
             }
             _ => return None,
         };
-        body.is_empty().then_some(request)
+        body.is_empty().then_some(Event::Request { token, request })
     }
 }
 
@@ -152,11 +153,21 @@ mod tests {
         bit::Zero,
         credential::PROTOCOL,
         object::Identifier,
-        server::{handler::Config, http::raw_request, sync::Flags},
+        server::{handler::Config, http::raw_request, session::CookiePath, sync::Flags},
     };
 
-    fn decode(method: &str, path: &str, body: &[u8]) -> Option<Request> {
-        Request::decode(
+    const NO_TOKEN: Token = [0; TOKEN_LENGTH];
+
+    fn request(token: Token, request: Request) -> Option<Event> {
+        Some(Event::Request { token, request })
+    }
+
+    fn operation(operation: Operation) -> Option<Event> {
+        request(NO_TOKEN, Request::Operation(operation))
+    }
+
+    fn decode(method: &str, path: &str, body: &[u8]) -> Option<Event> {
+        Event::decode(
             &mut &raw_request(method, path, &[], body)[..],
             &Config::new().session_cookie_name,
         )
@@ -164,19 +175,10 @@ mod tests {
 
     #[test]
     fn a_request_selects_its_variant_by_method_and_path() {
-        assert_eq!(decode("GET", "/v1/health", &[]), Some(Request::Health));
-        assert_eq!(
-            decode("GET", "/v1/session", &[]),
-            Some(Request::Check { token: [0; TOKEN_LENGTH] })
-        );
-        assert_eq!(
-            decode("DELETE", "/v1/session", &[]),
-            Some(Request::Revoke { token: [0; TOKEN_LENGTH] })
-        );
-        assert_eq!(
-            decode("POST", "/v1/meet/poll", &[]),
-            Some(Request::Poll { token: [0; TOKEN_LENGTH] })
-        );
+        assert_eq!(decode("GET", "/v1/health", &[]), request(NO_TOKEN, Request::Health));
+        assert_eq!(decode("GET", "/v1/session", &[]), operation(Operation::Check));
+        assert_eq!(decode("DELETE", "/v1/session", &[]), request(NO_TOKEN, Request::Revoke));
+        assert_eq!(decode("POST", "/v1/meet/poll", &[]), operation(Operation::Poll));
         assert_eq!(decode("POST", "/v1/health", &[]), None);
         assert_eq!(decode("GET", "/v0/health", &[]), None);
         assert_eq!(decode("GET", "/v1/nothing", &[]), None);
@@ -195,17 +197,16 @@ mod tests {
             email:              String::from("alice@example.jp"),
             authentication_key: [3u8; 32],
         };
-        assert_eq!(decode("PUT", "/v1/session", &body), Some(Request::Issue { credential }));
+        assert_eq!(
+            decode("PUT", "/v1/session", &body),
+            request(NO_TOKEN, Request::Issue { credential })
+        );
         body.push(0);
         assert_eq!(decode("PUT", "/v1/session", &body), None);
 
         assert_eq!(
             decode("POST", "/v1/sync/calendar/pull", &9u64.to_le_bytes()),
-            Some(Request::Pull {
-                token: [0; TOKEN_LENGTH],
-                store: String::from("calendar"),
-                since: 9,
-            })
+            operation(Operation::Pull { store: String::from("calendar"), since: 9 })
         );
         assert_eq!(decode("POST", "/v1/sync/calendar/pull", &[0; 9]), None);
     }
@@ -225,8 +226,7 @@ mod tests {
         b"sdp"[..].encode(&mut body);
         assert_eq!(
             decode("POST", "/v1/meet/signal", &body),
-            Some(Request::Signal {
-                token:   [0; TOKEN_LENGTH],
+            operation(Operation::Signal {
                 target:  77,
                 kind:    Kind::Answer,
                 payload: b"sdp".to_vec(),
@@ -253,8 +253,7 @@ mod tests {
         b""[..].encode(&mut body);
         assert_eq!(
             decode("POST", "/v1/sync/calendar/push", &body),
-            Some(Request::Push {
-                token:   [0; TOKEN_LENGTH],
+            operation(Operation::Push {
                 store:   String::from("calendar"),
                 entries: vec![
                     Entry {
@@ -300,18 +299,15 @@ mod tests {
             &token,
             config.session_lifetime_seconds,
             &config.session_cookie_name,
-            &config.session_cookie_path,
+            &CookiePath::parse("/api").unwrap(),
         );
         let cookie = cookie.split(';').next().unwrap();
         let bytes = format!("GET /v1/session HTTP/1.1\r\nCookie: {cookie}\r\n\r\n").into_bytes();
         assert_eq!(
-            Request::decode(&mut &bytes[..], &config.session_cookie_name),
-            Some(Request::Check { token })
+            Event::decode(&mut &bytes[..], &config.session_cookie_name),
+            request(token, Request::Operation(Operation::Check))
         );
-        assert_eq!(
-            decode("GET", "/v1/session", &[]),
-            Some(Request::Check { token: [0; TOKEN_LENGTH] })
-        );
+        assert_eq!(decode("GET", "/v1/session", &[]), operation(Operation::Check));
     }
 
     #[test]
@@ -320,8 +316,8 @@ mod tests {
         bytes.extend_from_slice(b"NEXT");
         let mut input = &bytes[..];
         assert_eq!(
-            Request::decode(&mut input, &Config::new().session_cookie_name),
-            Some(Request::Health)
+            Event::decode(&mut input, &Config::new().session_cookie_name),
+            request(NO_TOKEN, Request::Health)
         );
         assert_eq!(input, b"NEXT");
     }

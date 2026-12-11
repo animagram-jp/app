@@ -244,18 +244,15 @@ pub fn process_event() {
     let Some(app) = (unsafe { (*slot).as_mut() }) else {
         return;
     };
-    let processed = ARENA.read_ring(EVENT_RING, |frame| {
-        app.clear();
-        app.process(frame);
-    });
+    let processed = ARENA.read_ring(EVENT_RING, |frame| app.process(frame));
     if processed.is_some() {
-        flush(app);
+        flush(&app.take_commands());
     }
 }
 
-pub(crate) fn flush(app: &App) {
+pub(crate) fn flush(commands: &[Command]) {
     let mut frame = Vec::new();
-    let emitted = app.commands().iter().all(|command| {
+    let emitted = commands.iter().all(|command| {
         frame.clear();
         command.encode(&mut frame);
         emit(&frame)
@@ -295,9 +292,8 @@ pub async fn serve_event() {
                         retry = None;
                         // SAFETY: same as above; nothing else borrows `APP` across the `await`.
                         if let Some(app) = unsafe { (*slot).as_mut() } {
-                            app.clear();
                             app.opened(opened);
-                            flush(app);
+                            flush(&app.take_commands());
                         }
                     }
                 }
@@ -444,23 +440,23 @@ mod ring_tests {
     #[test]
     fn layout_constants_match_init_js() {
         assert!(
-            init_js::INIT_JS
+            init_js::SOURCE
                 .contains(&format!("const COUNTER_WRITE_OFFSET = {};", COUNTER_WRITE_OFFSET))
         );
         assert!(
-            init_js::INIT_JS
+            init_js::SOURCE
                 .contains(&format!("const COUNTER_READ_OFFSET = {};", COUNTER_READ_OFFSET))
         );
-        assert!(init_js::INIT_JS.contains(&format!("const DATA_OFFSET = {};", DATA_OFFSET)));
-        assert!(init_js::INIT_JS.contains(&format!("const LENGTH_PREFIX = {};", LENGTH_PREFIX)));
-        assert!(init_js::INIT_JS.contains(&format!("const ALIGNMENT = {};", size_of::<u32>())));
+        assert!(init_js::SOURCE.contains(&format!("const DATA_OFFSET = {};", DATA_OFFSET)));
+        assert!(init_js::SOURCE.contains(&format!("const LENGTH_PREFIX = {};", LENGTH_PREFIX)));
+        assert!(init_js::SOURCE.contains(&format!("const ALIGNMENT = {};", size_of::<u32>())));
         assert_eq!(js_ring_number("EVENT_RING", "start"), EVENT_RING.start);
         assert_eq!(js_ring_number("EVENT_RING", "data_size"), EVENT_RING.data_size);
         assert_eq!(js_ring_number("EVENT_RING", "frame_max"), EVENT_RING.frame_max);
         assert_eq!(js_ring_number("COMMAND_RING", "data_size"), COMMAND_RING.data_size);
         assert!(init_js::object("COMMAND_RING").contains(&("frame_max", "EVENT_RING.frame_max")));
         assert_eq!(COMMAND_RING.frame_max, EVENT_RING.frame_max);
-        assert!(init_js::INIT_JS.contains(&format!("const PADDING_MARK = {:#X};", PADDING_MARK)));
+        assert!(init_js::SOURCE.contains(&format!("const PADDING_MARK = {:#X};", PADDING_MARK)));
         assert!(
             init_js::object("COMMAND_RING")
                 .contains(&("start", "EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size"))
@@ -602,6 +598,112 @@ mod ring_tests {
     #[should_panic(expected = "command frame too large")]
     fn emit_panics_over_the_frame_limit() {
         emit(&vec![0; COMMAND_RING.frame_max + 1]);
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod host_tests {
+    use alloc::{collections::VecDeque, vec::Vec};
+
+    use js_sys::Uint8Array;
+    use wasm_bindgen::{JsValue, memory};
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    use super::*;
+    use crate::Rng;
+
+    #[wasm_bindgen(module = "/distribution/js/arena.js")]
+    extern "C" {
+        #[wasm_bindgen(js_name = Ring)]
+        type HostRing;
+        #[wasm_bindgen(thread_local_v2, js_name = EVENT_RING)]
+        static HOST_EVENT_RING: HostRing;
+        #[wasm_bindgen(thread_local_v2, js_name = COMMAND_RING)]
+        static HOST_COMMAND_RING: HostRing;
+
+        #[wasm_bindgen(js_name = Arena)]
+        type HostArena;
+        #[wasm_bindgen(constructor, js_class = "Arena")]
+        fn new() -> HostArena;
+        #[wasm_bindgen(method, setter, js_class = "Arena")]
+        fn set_memory(this: &HostArena, memory: &JsValue);
+        #[wasm_bindgen(method, setter, js_class = "Arena")]
+        fn set_offset(this: &HostArena, offset: u32);
+        #[wasm_bindgen(method, catch, js_class = "Arena")]
+        fn write_ring(
+            this: &HostArena,
+            ring: &HostRing,
+            source: &Uint8Array,
+        ) -> Result<bool, JsValue>;
+        #[wasm_bindgen(method, js_class = "Arena")]
+        fn read_ring(this: &HostArena, ring: &HostRing, destination: &Uint8Array) -> u32;
+    }
+
+    const SEEDS: u64 = 3;
+    const STEPS: usize = 1500;
+
+    fn host_arena() -> HostArena {
+        let arena = HostArena::new();
+        arena.set_memory(&memory());
+        arena.set_offset(arena_offset());
+        arena
+    }
+
+    fn assert_fifo(ring: Ring, write: impl Fn(&[u8]) -> bool, read: impl Fn() -> Option<Vec<u8>>) {
+        for seed in 0..SEEDS {
+            initialize();
+            let mut rng = Rng::new(seed);
+            let mut model: VecDeque<Vec<u8>> = VecDeque::new();
+            for step in 0..STEPS {
+                if rng.chance(55) {
+                    let bound = if rng.chance(50) { 64 } else { ring.frame_max + 20 };
+                    let length = 1 + rng.below(bound);
+                    let frame = rng.bytes(length);
+                    let accepted = write(&frame);
+                    if length > ring.frame_max {
+                        assert!(!accepted, "seed {seed} step {step}: oversized frame accepted");
+                    } else if accepted {
+                        model.push_back(frame);
+                    } else {
+                        assert!(!model.is_empty(), "seed {seed} step {step}: empty ring refused");
+                    }
+                } else {
+                    assert_eq!(read(), model.pop_front(), "seed {seed} step {step}");
+                }
+            }
+            while let Some(expected) = model.pop_front() {
+                assert_eq!(read(), Some(expected), "seed {seed} drain");
+            }
+            assert!(read().is_none());
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn frames_written_by_the_host_are_read_by_rust_in_fifo_order() {
+        let arena = host_arena();
+        HOST_EVENT_RING.with(|ring| {
+            assert_fifo(
+                EVENT_RING,
+                |frame| arena.write_ring(ring, &Uint8Array::from(frame)).unwrap_or(false),
+                || ARENA.read_ring(EVENT_RING, <[u8]>::to_vec),
+            );
+        });
+    }
+
+    #[wasm_bindgen_test]
+    fn frames_written_by_rust_are_read_by_the_host_in_fifo_order() {
+        let arena = host_arena();
+        let destination = Uint8Array::new_with_length(COMMAND_RING.frame_max as u32);
+        HOST_COMMAND_RING.with(|ring| {
+            assert_fifo(
+                COMMAND_RING,
+                |frame| ARENA.write_ring(COMMAND_RING, frame),
+                || {
+                    let length = arena.read_ring(ring, &destination);
+                    (length != 0).then(|| destination.subarray(0, length).to_vec())
+                },
+            );
+        });
     }
 }
 

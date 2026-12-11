@@ -6,6 +6,7 @@ use alloc::{
 };
 use core::{
     iter::Extend,
+    mem,
     option::Option::{None, Some},
     primitive::{bool, f64, i32, u8, u64},
     sync::atomic::Ordering,
@@ -188,12 +189,8 @@ impl App {
         self.reopen.take()
     }
 
-    pub fn clear(&mut self) {
-        self.commands.clear();
-    }
-
-    pub fn commands(&self) -> &[Command] {
-        &self.commands
+    pub fn take_commands(&mut self) -> Vec<Command> {
+        mem::take(&mut self.commands)
     }
 }
 
@@ -228,7 +225,7 @@ impl App {
         for event in events {
             app.run(event);
         }
-        flush(&app);
+        flush(&app.take_commands());
 
         let slot: *mut Option<App> = &raw mut APP;
         // SAFETY: `start` runs once on the single app thread before `process_event` /
@@ -378,25 +375,24 @@ mod tests {
         let mut app = new_app();
 
         app.process(&button_frame(CLICK, &english, 0.0, 0, 0.0, PointerButton::Main));
-        let [Command::SetAttribute { id: tagged, .. }, ..] = app.commands() else {
+        let [Command::SetAttribute { id: tagged, .. }, ..] = &app.commands[..] else {
             panic!("not tagged");
         };
         assert_eq!(*tagged, Page::Html.to_dom());
-        let redrawn = app.commands().len();
+        let redrawn = app.commands.len();
 
         app.process(&[]);
         assert!(matches!(
-            app.commands(),
+            &app.commands[..],
             [.., Command::Error { error: Error::Event(EventError::Decode) }]
         ));
-        assert_eq!(app.commands().len(), redrawn + 1);
+        assert_eq!(app.commands.len(), redrawn + 1);
 
         app.process(&button_frame(CLICK, &japanese, 0.0, 0, 0.0, PointerButton::Main));
-        assert_eq!(app.commands().len(), redrawn * 2 + 1);
         assert!(app.events.is_empty());
 
-        app.clear();
-        assert!(app.commands().is_empty());
+        assert_eq!(app.take_commands().len(), redrawn * 2 + 1);
+        assert!(app.commands.is_empty());
     }
 
     #[cfg(feature = "calendar")]
@@ -524,7 +520,7 @@ mod tests {
                         frame
                     }
                 };
-                app.clear();
+                app.take_commands();
                 app.process(&frame);
                 assert!(app.events.is_empty(), "seed {seed} step {step}");
             }
