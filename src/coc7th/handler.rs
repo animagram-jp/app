@@ -18,7 +18,7 @@ use crate::{
         page::{self, Dialog, Header, INVESTIGATOR_OPTIONS, Page},
     },
     event::{
-        self, Event, Handler as _, Keyring, Opened, Response,
+        self, Event, Handler as _, Keyring, Opened, Response, STATUS_OK,
         gesture::Pointer,
         store::{self, Persistence},
     },
@@ -33,7 +33,6 @@ const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2"
 const INVESTIGATOR_LIST: List =
     List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
 const IMPORT_REQUEST: u32 = 1;
-const STATUS_OK: u16 = 200;
 
 pub struct Handler<S: FileStore> {
     color_scheme:  ColorScheme,

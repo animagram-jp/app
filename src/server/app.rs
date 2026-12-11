@@ -11,9 +11,10 @@ use crate::{
     Error, FrameError,
     server::{
         Open,
-        event::{Event, Operation, Request},
+        event::{Event, Request},
         handler::Handler,
         host::Command,
+        session,
     },
 };
 
@@ -32,18 +33,18 @@ impl<S: Open> App<S> {
         let Self { handler, .. } = self;
 
         match event {
-            Event::Request { token, request } => match request {
+            Event::Request { cookie, request } => match request {
                 Request::Health => handler.process_health(now),
                 Request::Activate { credential, wrapped_root } => {
                     handler.process_activate(now, &credential, &wrapped_root)
                 }
                 Request::Issue { credential } => handler.process_issue(now, &credential),
-                Request::Revoke => handler.process_revoke(&token),
-                Request::Operation(operation) => handler.admit(now, &token, operation),
+                Request::Revoke => handler.process_revoke(&cookie),
+                Request::Session(request) => handler.admit(now, &cookie, request),
             },
-            Event::Operation { session, operation } => match operation {
-                Operation::Check => handler.process_check(),
-                Operation::ChangePassword { current_key, next_key, wrapped_root } => handler
+            Event::Session { session, request } => match request {
+                session::Request::Check => handler.process_check(),
+                session::Request::ChangePassword { current_key, next_key, wrapped_root } => handler
                     .process_change_password(
                         now,
                         session.user,
@@ -51,14 +52,14 @@ impl<S: Open> App<S> {
                         &next_key,
                         &wrapped_root,
                     ),
-                Operation::Poll => handler.process_poll(now, session.peer),
-                Operation::Signal { target, kind, payload } => {
+                session::Request::Poll => handler.process_poll(now, session.peer),
+                session::Request::Signal { target, kind, payload } => {
                     handler.process_signal(now, session.peer, target, kind, payload)
                 }
-                Operation::Pull { store, since } => {
+                session::Request::Pull { store, since } => {
                     handler.process_pull(session.user, &store, since)
                 }
-                Operation::Push { store, entries } => {
+                session::Request::Push { store, entries } => {
                     handler.process_push(session.user, &store, &entries)
                 }
             },
@@ -82,7 +83,7 @@ impl<S: Open> App<S> {
     pub fn process(&mut self, now: u64, frame: &[u8]) {
         let Some(event) = Event::decode(&mut { frame }, &self.handler.config.session_cookie_name)
         else {
-            self.commands.push(Command::Reject { error: Error::Frame(FrameError::Decode) });
+            self.commands.push(Command::reject(Error::Frame(FrameError::Decode)));
             return;
         };
 

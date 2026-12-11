@@ -35,8 +35,8 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 │ ┌──────────────────────────────────────────────────┐ │
 │ │ app.rs (core + alloc)                            │ │
 │ │  frame ─ Event::decode (event.rs) ─ Request      │ │
-│ │  Request ─ Handler::admit ─ Operation            │ │
-│ │  Operation ─ Handler::process_* ─ Command        │ │
+│ │  Request ─ Handler::admit ─ Session              │ │
+│ │  Session ─ Handler::process_* ─ Command          │ │
 │ │ ┌──────────────────────────────────────────────┐ │ │
 │ │ │ handler.rs                                   │ │ │
 │ │ │  ├ credential.rs  (HKDF / HMAC)              │ │ │
@@ -55,7 +55,7 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 | `host.rs`(`serve`、`http::frame`、`process_event`、`flush`、`emit`、`report_error`) | `arena.rs`(`serve_event`、リングの長さ prefix、`process_event`、`flush`、`emit`、`report_error`) |
 | `http.rs`(`Message`、`Response`) | `host.rs`(`Command`、`Event` のフレーム形式) |
 | `app.rs`(`App::process`、`run`、`dispatch`) | `app.rs`(`App::process`、`run`、`dispatch`) |
-| `event.rs`(`Event::{Request, Operation, Maintain}`) | `event.rs`(`Event`) |
+| `event.rs`(`Event::{Request, Session, Maintain}`) | `event.rs`(`Event`) |
 | `handler.rs`(`Handler::process_*`) | `Handler::process_*` |
 
 # 不採用
@@ -115,7 +115,7 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 
 | 項目 | 内容 |
 |-|-|
-| トークン | 32 B の CSPRNG。Cookie `{SERVER_SESSION_COOKIE_NAME}=<hex>`、`HttpOnly; Secure; SameSite=Strict; Path={SERVER_SESSION_COOKIE_PATH}`。サーバーは `SHA-256(token)` のみ保存する |
+| Cookie | 32 B の CSPRNG。`{SERVER_SESSION_COOKIE_NAME}=<hex>`、`HttpOnly; Secure; SameSite=Strict; Path={SERVER_SESSION_COOKIE_PATH}`。サーバーは `SHA-256(cookie)` のみ保存する |
 | 期限 | 作成から`SERVER_SESSION_LIFETIME_SECONDS`、最終アクセスから`SERVER_SESSION_INACTIVITY_SECONDS`。ログイン成功で再発行、ログアウトでサーバー側を削除 |
 | CSRF | 前段で行う。Cookie の `SameSite=Strict` と、前段の `Sec-Fetch-Site` / `Origin` 判定。server は `Origin` を扱わない |
 | 端末 | ログインごとに `(user, device)` を記録し、Meet の `peer` id(u64 乱数)を発行する |
@@ -138,7 +138,7 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 | POST | `/v1/sync/{store}/pull` | `[since: u64]` | `[head: u64][more: u8][count: u16]([identifier: 16][version: u64][flags: u8][ciphertext: bytes])*` | |
 | POST | `/v1/sync/{store}/push` | `[count: u16]([identifier: 16][base: u64][flags: u8][ciphertext: bytes])*` | `[head: u64][count: u16]([status: u8][version: u64][flags: u8][ciphertext: bytes])*`。`status` は 1 受理 / 2 競合(サーバーの現在値を伴う) | |
 
-`{store}` は英数字と `_` `-` の 32 文字以内。メソッドとパスの組が上表に無いもの、本文が上表の形式に合わないものは、いずれも `Request` の decode 失敗として 400 を返す。認証の要るリクエストで Cookie が無いものは、0...0 の token として扱い 401 を返す。
+`{store}` は英数字と `_` `-` の 32 文字以内。メソッドとパスの組が上表に無いもの、本文が上表の形式に合わないものは、いずれも `Request` の decode 失敗として 400 を返す。認証の要るリクエストで Cookie が無いものは、`Cookie::ZERO` として扱い 401 を返す。
 
 # Meet
 

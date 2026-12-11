@@ -15,16 +15,18 @@ use core::{
 
 use crate::{
     Error, Output,
+    bit::Zero,
     credential::Key,
+    event::{STATUS_CREATED, STATUS_NO_CONTENT, STATUS_OK},
     file_store::StoreId,
     server::{
         Open,
         account::{Account, AccountError},
         authorize,
-        event::{Credential, Event, Operation},
+        event::{Credential, Event},
         host::Command,
         meet::{self, Board, Kind},
-        session::{Cookie, CookieName, Session, Token},
+        session::{self, Cookie, CookieName, Session},
         sync::{self, Collection, Entry},
     },
 };
@@ -75,12 +77,12 @@ fn mount<S: Open>(root: &S::Root, id: StoreId) -> Result<S, Error> {
     S::open(root, id, true).and_then(S::new).map_err(Error::FileStore)
 }
 
-fn respond(cookie: Cookie, body: Vec<u8>) -> (Vec<Event>, Vec<Command>) {
-    (vec![], vec![Command::Respond { created: false, cookie, body }])
+fn respond(status: u16, cookie: Option<Cookie>, body: Vec<u8>) -> (Vec<Event>, Vec<Command>) {
+    (vec![], vec![Command::Response { status, cookie, body }])
 }
 
 fn reject(error: Error) -> (Vec<Event>, Vec<Command>) {
-    (vec![], vec![Command::Reject { error }])
+    (vec![], vec![Command::reject(error)])
 }
 
 impl<S: Open> Handler<S> {
@@ -157,29 +159,29 @@ impl<S: Open> Handler<S> {
     pub fn admit(
         &mut self,
         now: u64,
-        token: &Token,
-        operation: Operation,
+        cookie: &Cookie,
+        request: session::Request,
     ) -> (Vec<Event>, Vec<Command>) {
         let Some(session) = self.session.authenticate(
             now,
-            token,
+            cookie,
             self.config.session_inactivity_seconds,
             self.config.session_lifetime_seconds,
         ) else {
             return reject(Error::Account(AccountError::Unauthorized));
         };
-        let (action, resource) = operation.access(&session);
+        let (action, resource) = request.access(&session);
         if !authorize(&(&session).into(), action, &resource) {
             return reject(Error::Account(AccountError::NotAllowed));
         }
-        (vec![Event::Operation { session, operation }], vec![])
+        (vec![Event::Session { session, request }], vec![])
     }
 
     pub fn process_health(&self, now: u64) -> (Vec<Event>, Vec<Command>) {
         let mut output = Vec::new();
         1u8.encode(&mut output);
         now.saturating_sub(self.started_at).encode(&mut output);
-        respond(Cookie::Unchanged, output)
+        respond(STATUS_OK, None, output)
     }
 
     pub fn process_activate(
@@ -198,14 +200,7 @@ impl<S: Open> Handler<S> {
             wrapped_root,
         );
         match result.and_then(|user| self.account.save().map(|_| user)) {
-            Ok(user) => {
-                let command = Command::Respond {
-                    created: true,
-                    cookie:  Cookie::Unchanged,
-                    body:    user.to_bytes(),
-                };
-                (vec![], vec![command])
-            }
+            Ok(user) => respond(STATUS_CREATED, None, user.to_bytes()),
             Err(error) => reject(Error::Account(error)),
         }
     }
@@ -224,7 +219,7 @@ impl<S: Open> Handler<S> {
             Ok(authenticated) => authenticated,
             Err(error) => return reject(Error::Account(error)),
         };
-        let (token, issued) = match self.session.issue(now, principal.user, principal.device) {
+        let (cookie, issued) = match self.session.issue(now, principal.user, principal.device) {
             Ok(issued) => issued,
             Err(error) => return reject(Error::Session(error)),
         };
@@ -239,21 +234,21 @@ impl<S: Open> Handler<S> {
         principal.device.encode(&mut output);
         issued.peer.encode(&mut output);
         wrapped_root.encode(&mut output);
-        respond(Cookie::Issued(token), output)
+        respond(STATUS_OK, Some(cookie), output)
     }
 
-    pub fn process_revoke(&mut self, token: &Token) -> (Vec<Event>, Vec<Command>) {
-        if !self.session.revoke(token) {
+    pub fn process_revoke(&mut self, cookie: &Cookie) -> (Vec<Event>, Vec<Command>) {
+        if !self.session.revoke(cookie) {
             return reject(Error::Account(AccountError::Unauthorized));
         }
         match self.session.save() {
-            Ok(()) => respond(Cookie::Revoked, Vec::new()),
+            Ok(()) => respond(STATUS_NO_CONTENT, Some(Cookie::ZERO), Vec::new()),
             Err(error) => reject(Error::Session(error)),
         }
     }
 
     pub fn process_check(&self) -> (Vec<Event>, Vec<Command>) {
-        respond(Cookie::Unchanged, Vec::new())
+        respond(STATUS_NO_CONTENT, None, Vec::new())
     }
 
     pub fn process_change_password(
@@ -281,12 +276,13 @@ impl<S: Open> Handler<S> {
         if let Err(error) = self.session.save() {
             return reject(Error::Session(error));
         }
-        respond(Cookie::Revoked, Vec::new())
+        respond(STATUS_NO_CONTENT, Some(Cookie::ZERO), Vec::new())
     }
 
     pub fn process_poll(&mut self, now: u64, peer: u64) -> (Vec<Event>, Vec<Command>) {
         respond(
-            Cookie::Unchanged,
+            STATUS_OK,
+            None,
             meet::encode(&self.board.poll(now, peer, self.config.meet_lifetime_seconds)),
         )
     }
@@ -308,7 +304,7 @@ impl<S: Open> Handler<S> {
             self.config.meet_lifetime_seconds,
             self.config.meet_queue_max,
         ) {
-            Ok(()) => respond(Cookie::Unchanged, Vec::new()),
+            Ok(()) => respond(STATUS_NO_CONTENT, None, Vec::new()),
             Err(error) => reject(Error::Meet(error)),
         }
     }
@@ -324,7 +320,7 @@ impl<S: Open> Handler<S> {
             Err(error) => return reject(error),
         };
         let (records, more) = collection.pull(since, sync::PULL_SIZE_MAX);
-        respond(Cookie::Unchanged, sync::encode_pull(collection.head(), &records, more))
+        respond(STATUS_OK, None, sync::encode_pull(collection.head(), &records, more))
     }
 
     pub fn process_push(
@@ -339,7 +335,7 @@ impl<S: Open> Handler<S> {
         };
         match collection.push(entries).and_then(|outcomes| collection.save().map(|_| outcomes)) {
             Ok(outcomes) => {
-                respond(Cookie::Unchanged, sync::encode_push(collection.head(), &outcomes))
+                respond(STATUS_OK, None, sync::encode_push(collection.head(), &outcomes))
             }
             Err(error) => reject(Error::Sync(error)),
         }
@@ -387,7 +383,7 @@ mod tests {
         handler.process_activate(100, &credential("alice@example.jp"), &ROOT);
         assert!(matches!(
             handler.process_issue(100, &credential("alice@example.jp")).1[..],
-            [Command::Respond { cookie: Cookie::Issued(_), .. }]
+            [Command::Response { status: STATUS_OK, cookie: Some(_), .. }]
         ));
         assert_eq!(handler.session.by_digest.len(), 1);
         handler.maintain(100 + handler.config.session_lifetime_seconds.get()).unwrap();
@@ -415,7 +411,7 @@ mod tests {
         let mut handler = open(100);
         assert!(matches!(
             handler.process_activate(100, &credential("alice@example.jp"), &ROOT).1[..],
-            [Command::Respond { created: true, .. }]
+            [Command::Response { status: STATUS_CREATED, .. }]
         ));
         assert!(log_size(&handler.account.store) > 0);
         let handler = open(200);

@@ -18,6 +18,12 @@ use std::{
 
 use crate::{
     Error, Output,
+    bit::Zero,
+    event::{
+        STATUS_BAD_REQUEST, STATUS_CONFLICT, STATUS_CONTENT_TOO_LARGE, STATUS_FORBIDDEN,
+        STATUS_HEADER_TOO_LARGE, STATUS_INTERNAL_SERVER_ERROR, STATUS_LENGTH_REQUIRED,
+        STATUS_UNAUTHORIZED, STATUS_VERSION_NOT_SUPPORTED,
+    },
     file_store::FsStore,
     server::{
         Open,
@@ -51,8 +57,7 @@ pub fn now() -> u64 {
 
 pub enum Command {
     Error { error: Error },
-    Reject { error: Error },
-    Respond { created: bool, cookie: Cookie, body: Vec<u8> },
+    Response { status: u16, cookie: Option<Cookie>, body: Vec<u8> },
 }
 
 #[derive(Clone)]
@@ -91,47 +96,47 @@ impl Config {
 
 fn status(error: &Error) -> u16 {
     match error {
-        Error::Http(HttpError::HeaderTooLarge) => 431,
-        Error::Http(HttpError::BodyTooLarge) => 413,
-        Error::Http(HttpError::TransferEncoding) => 411,
-        Error::Http(HttpError::Version) => 505,
-        Error::Account(AccountError::Unauthorized) => 401,
-        Error::Account(AccountError::NotAllowed) => 403,
-        Error::Account(AccountError::AlreadyRegistered) => 409,
-        Error::Account(AccountError::Record(_) | AccountError::Store(_)) => 500,
-        Error::Session(_) => 500,
-        Error::Meet(MeetError::Full(_)) => 409,
-        Error::Sync(SyncError::Record(_) | SyncError::Store(_)) => 500,
-        _ => 400,
+        Error::Http(HttpError::HeaderTooLarge) => STATUS_HEADER_TOO_LARGE,
+        Error::Http(HttpError::BodyTooLarge) => STATUS_CONTENT_TOO_LARGE,
+        Error::Http(HttpError::TransferEncoding) => STATUS_LENGTH_REQUIRED,
+        Error::Http(HttpError::Version) => STATUS_VERSION_NOT_SUPPORTED,
+        Error::Account(AccountError::Unauthorized) => STATUS_UNAUTHORIZED,
+        Error::Account(AccountError::NotAllowed) => STATUS_FORBIDDEN,
+        Error::Account(AccountError::AlreadyRegistered) => STATUS_CONFLICT,
+        Error::Account(AccountError::Record(_) | AccountError::Store(_)) => {
+            STATUS_INTERNAL_SERVER_ERROR
+        }
+        Error::Session(_) => STATUS_INTERNAL_SERVER_ERROR,
+        Error::Meet(MeetError::Full(_)) => STATUS_CONFLICT,
+        Error::Sync(SyncError::Record(_) | SyncError::Store(_)) => STATUS_INTERNAL_SERVER_ERROR,
+        _ => STATUS_BAD_REQUEST,
     }
 }
 
 impl Command {
+    pub fn reject(error: Error) -> Self {
+        Command::Response { status: status(&error), cookie: None, body: error.to_bytes() }
+    }
+
     pub fn response(self, config: &Config) -> Result<Response, Error> {
         match self {
             Command::Error { error } => Err(error),
-            Command::Reject { error } => Ok(Response::new(status(&error)).body(error.to_bytes())),
-            Command::Respond { created, cookie, body } => {
-                let status = match (created, body.is_empty()) {
-                    (true, _) => 201,
-                    (false, true) => 204,
-                    (false, false) => 200,
-                };
+            Command::Response { status, cookie, body } => {
                 let response = Response::new(status).body(body);
                 Ok(match cookie {
-                    Cookie::Unchanged => response,
-                    Cookie::Issued(token) => response.header(
+                    None => response,
+                    Some(Cookie::ZERO) => response.header(
                         "Set-Cookie",
-                        &session::set_cookie(
-                            &token,
-                            config.session_lifetime_seconds,
+                        &session::clear_cookie(
                             &config.session_cookie_name,
                             &config.session_cookie_path,
                         ),
                     ),
-                    Cookie::Revoked => response.header(
+                    Some(cookie) => response.header(
                         "Set-Cookie",
-                        &session::clear_cookie(
+                        &session::set_cookie(
+                            &cookie,
+                            config.session_lifetime_seconds,
                             &config.session_cookie_name,
                             &config.session_cookie_path,
                         ),
@@ -203,7 +208,10 @@ fn serve_connection<S: Open>(
         ) {
             Ok(Some(frame)) => {
                 let Some(commands) = process_event(app, &buffer[..frame.length]) else {
-                    return emit(&mut stream, &Response::new(500).to_bytes());
+                    return emit(
+                        &mut stream,
+                        &Response::new(STATUS_INTERNAL_SERVER_ERROR).to_bytes(),
+                    );
                 };
                 (commands, frame.keep_alive, frame.length)
             }
@@ -217,9 +225,7 @@ fn serve_connection<S: Open>(
                 }
                 continue;
             }
-            Err(error) => {
-                (vec![Command::Reject { error: Error::Http(error) }], false, buffer.len())
-            }
+            Err(error) => (vec![Command::reject(Error::Http(error))], false, buffer.len()),
         };
         flush(&mut stream, commands, keep_alive, config)?;
         if !keep_alive {

@@ -2,17 +2,17 @@ use alloc::{string::String, vec::Vec};
 use core::{
     num::NonZeroUsize,
     option::Option::{self, None, Some},
-    primitive::{str, u8, u64, usize},
+    primitive::{str, u8, usize},
 };
 
 use crate::{
     Input,
+    bit::Zero,
     credential::Key,
     server::{
-        Action, Resource,
         http::{Message, Method},
         meet::Kind,
-        session::{self, CookieName, TOKEN_LENGTH, Token},
+        session::{self, Cookie, CookieName},
         sync::{CIPHERTEXT_SIZE_MAX, Entry, PUSH_COUNT_MAX, RECORD_SIZE_MIN},
     },
 };
@@ -24,8 +24,8 @@ pub const STORE_NAME_LENGTH_MAX: usize = 32;
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
-    Request { token: Token, request: Request },
-    Operation { session: session::Record, operation: Operation },
+    Request { cookie: Cookie, request: Request },
+    Session { session: session::Record, request: session::Request },
     Maintain,
 }
 
@@ -52,34 +52,7 @@ pub enum Request {
     Activate { credential: Credential, wrapped_root: Vec<u8> },
     Issue { credential: Credential },
     Revoke,
-    Operation(Operation),
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Operation {
-    Check,
-    ChangePassword { current_key: Key, next_key: Key, wrapped_root: Vec<u8> },
-    Poll,
-    Signal { target: u64, kind: Kind, payload: Vec<u8> },
-    Pull { store: String, since: u64 },
-    Push { store: String, entries: Vec<Entry> },
-}
-
-impl Operation {
-    pub fn access(&self, session: &session::Record) -> (Action, Resource) {
-        match self {
-            Self::Check => (Action::Read, Resource::Account(session.user)),
-            Self::ChangePassword { .. } => (Action::Write, Resource::Account(session.user)),
-            Self::Poll => (Action::Read, Resource::Peer(session.peer)),
-            Self::Signal { .. } => (Action::Write, Resource::Peer(session.peer)),
-            Self::Pull { store, .. } => {
-                (Action::Read, Resource::Store { user: session.user, name: store.clone() })
-            }
-            Self::Push { store, .. } => {
-                (Action::Write, Resource::Store { user: session.user, name: store.clone() })
-            }
-        }
-    }
+    Session(session::Request),
 }
 
 fn is_store_name(name: &str) -> bool {
@@ -91,10 +64,10 @@ fn is_store_name(name: &str) -> bool {
 impl Event {
     pub fn decode(input: &mut &[u8], cookie_name: &CookieName) -> Option<Self> {
         let message = Message::decode(input)?;
-        let token = message
+        let cookie = message
             .header("cookie")
-            .and_then(|header| session::token_from_cookie(header, cookie_name))
-            .unwrap_or([0; TOKEN_LENGTH]);
+            .and_then(|header| session::cookie_from_header(header, cookie_name))
+            .unwrap_or(Cookie::ZERO);
         let segments: Vec<&str> = message.segments().collect();
         let body = &mut { message.body };
         let request = match (message.method, segments.as_slice()) {
@@ -106,18 +79,20 @@ impl Event {
             (Method::Put, [API_VERSION, "session"]) => {
                 Request::Issue { credential: Input::decode(body)? }
             }
-            (Method::Get, [API_VERSION, "session"]) => Request::Operation(Operation::Check),
+            (Method::Get, [API_VERSION, "session"]) => Request::Session(session::Request::Check),
             (Method::Delete, [API_VERSION, "session"]) => Request::Revoke,
             (Method::Put, [API_VERSION, "account", "password"]) => {
-                Request::Operation(Operation::ChangePassword {
+                Request::Session(session::Request::ChangePassword {
                     current_key:  Input::decode(body)?,
                     next_key:     Input::decode(body)?,
                     wrapped_root: Input::decode(body)?,
                 })
             }
-            (Method::Post, [API_VERSION, "meet", "poll"]) => Request::Operation(Operation::Poll),
+            (Method::Post, [API_VERSION, "meet", "poll"]) => {
+                Request::Session(session::Request::Poll)
+            }
             (Method::Post, [API_VERSION, "meet", "signal"]) => {
-                Request::Operation(Operation::Signal {
+                Request::Session(session::Request::Signal {
                     target:  Input::decode(body)?,
                     kind:    Some(Kind::from(u8::decode(body)?))
                         .filter(|kind| *kind != Kind::Other)?,
@@ -125,13 +100,13 @@ impl Event {
                 })
             }
             (Method::Post, [API_VERSION, "sync", store, "pull"]) if is_store_name(store) => {
-                Request::Operation(Operation::Pull {
+                Request::Session(session::Request::Pull {
                     store: String::from(*store),
                     since: Input::decode(body)?,
                 })
             }
             (Method::Post, [API_VERSION, "sync", store, "push"]) if is_store_name(store) => {
-                Request::Operation(Operation::Push {
+                Request::Session(session::Request::Push {
                     store:   String::from(*store),
                     entries: Some(Vec::<Entry>::decode(body)?)
                         .filter(|entries| entries.len() <= PUSH_COUNT_MAX)?,
@@ -139,7 +114,7 @@ impl Event {
             }
             _ => return None,
         };
-        body.is_empty().then_some(Event::Request { token, request })
+        body.is_empty().then_some(Event::Request { cookie, request })
     }
 }
 
@@ -150,20 +125,17 @@ mod tests {
     use super::*;
     use crate::{
         Output,
-        bit::Zero,
         credential::PROTOCOL,
         object::Identifier,
         server::{handler::Config, http::raw_request, session::CookiePath, sync::Flags},
     };
 
-    const NO_TOKEN: Token = [0; TOKEN_LENGTH];
-
-    fn request(token: Token, request: Request) -> Option<Event> {
-        Some(Event::Request { token, request })
+    fn request(cookie: Cookie, request: Request) -> Option<Event> {
+        Some(Event::Request { cookie, request })
     }
 
-    fn operation(operation: Operation) -> Option<Event> {
-        request(NO_TOKEN, Request::Operation(operation))
+    fn session(request: session::Request) -> Option<Event> {
+        self::request(Cookie::ZERO, Request::Session(request))
     }
 
     fn decode(method: &str, path: &str, body: &[u8]) -> Option<Event> {
@@ -175,10 +147,10 @@ mod tests {
 
     #[test]
     fn a_request_selects_its_variant_by_method_and_path() {
-        assert_eq!(decode("GET", "/v1/health", &[]), request(NO_TOKEN, Request::Health));
-        assert_eq!(decode("GET", "/v1/session", &[]), operation(Operation::Check));
-        assert_eq!(decode("DELETE", "/v1/session", &[]), request(NO_TOKEN, Request::Revoke));
-        assert_eq!(decode("POST", "/v1/meet/poll", &[]), operation(Operation::Poll));
+        assert_eq!(decode("GET", "/v1/health", &[]), request(Cookie::ZERO, Request::Health));
+        assert_eq!(decode("GET", "/v1/session", &[]), session(session::Request::Check));
+        assert_eq!(decode("DELETE", "/v1/session", &[]), request(Cookie::ZERO, Request::Revoke));
+        assert_eq!(decode("POST", "/v1/meet/poll", &[]), session(session::Request::Poll));
         assert_eq!(decode("POST", "/v1/health", &[]), None);
         assert_eq!(decode("GET", "/v0/health", &[]), None);
         assert_eq!(decode("GET", "/v1/nothing", &[]), None);
@@ -199,14 +171,14 @@ mod tests {
         };
         assert_eq!(
             decode("PUT", "/v1/session", &body),
-            request(NO_TOKEN, Request::Issue { credential })
+            request(Cookie::ZERO, Request::Issue { credential })
         );
         body.push(0);
         assert_eq!(decode("PUT", "/v1/session", &body), None);
 
         assert_eq!(
             decode("POST", "/v1/sync/calendar/pull", &9u64.to_le_bytes()),
-            operation(Operation::Pull { store: String::from("calendar"), since: 9 })
+            session(session::Request::Pull { store: String::from("calendar"), since: 9 })
         );
         assert_eq!(decode("POST", "/v1/sync/calendar/pull", &[0; 9]), None);
     }
@@ -226,7 +198,7 @@ mod tests {
         b"sdp"[..].encode(&mut body);
         assert_eq!(
             decode("POST", "/v1/meet/signal", &body),
-            operation(Operation::Signal {
+            session(session::Request::Signal {
                 target:  77,
                 kind:    Kind::Answer,
                 payload: b"sdp".to_vec(),
@@ -253,7 +225,7 @@ mod tests {
         b""[..].encode(&mut body);
         assert_eq!(
             decode("POST", "/v1/sync/calendar/push", &body),
-            operation(Operation::Push {
+            session(session::Request::Push {
                 store:   String::from("calendar"),
                 entries: vec![
                     Entry {
@@ -292,11 +264,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_cookie_becomes_the_token_and_its_absence_is_zero() {
-        let token = [5u8; TOKEN_LENGTH];
+    fn a_cookie_header_becomes_the_cookie_and_its_absence_is_zero() {
+        let key: Cookie = [5; _];
         let config = Config::new();
         let cookie = session::set_cookie(
-            &token,
+            &key,
             config.session_lifetime_seconds,
             &config.session_cookie_name,
             &CookiePath::parse("/api").unwrap(),
@@ -305,9 +277,9 @@ mod tests {
         let bytes = format!("GET /v1/session HTTP/1.1\r\nCookie: {cookie}\r\n\r\n").into_bytes();
         assert_eq!(
             Event::decode(&mut &bytes[..], &config.session_cookie_name),
-            request(token, Request::Operation(Operation::Check))
+            request(key, Request::Session(session::Request::Check))
         );
-        assert_eq!(decode("GET", "/v1/session", &[]), operation(Operation::Check));
+        assert_eq!(decode("GET", "/v1/session", &[]), session(session::Request::Check));
     }
 
     #[test]
@@ -317,7 +289,7 @@ mod tests {
         let mut input = &bytes[..];
         assert_eq!(
             Event::decode(&mut input, &Config::new().session_cookie_name),
-            request(NO_TOKEN, Request::Health)
+            request(Cookie::ZERO, Request::Health)
         );
         assert_eq!(input, b"NEXT");
     }

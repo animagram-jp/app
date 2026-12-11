@@ -98,12 +98,18 @@ pub const REGISTER_REQUEST: u32 = u32::MAX - 2;
 const SESSION_PATH: &str = "/api/v1/session";
 #[cfg(feature = "vault")]
 const ACCOUNT_PATH: &str = "/api/v1/account";
-#[cfg(feature = "vault")]
-const STATUS_OK: u16 = 200;
-#[cfg(feature = "vault")]
-const STATUS_CREATED: u16 = 201;
-#[cfg(feature = "vault")]
-const STATUS_CONFLICT: u16 = 409;
+pub const STATUS_OK: u16 = 200;
+pub const STATUS_CREATED: u16 = 201;
+pub const STATUS_NO_CONTENT: u16 = 204;
+pub const STATUS_BAD_REQUEST: u16 = 400;
+pub const STATUS_UNAUTHORIZED: u16 = 401;
+pub const STATUS_FORBIDDEN: u16 = 403;
+pub const STATUS_CONFLICT: u16 = 409;
+pub const STATUS_LENGTH_REQUIRED: u16 = 411;
+pub const STATUS_CONTENT_TOO_LARGE: u16 = 413;
+pub const STATUS_HEADER_TOO_LARGE: u16 = 431;
+pub const STATUS_INTERNAL_SERVER_ERROR: u16 = 500;
+pub const STATUS_VERSION_NOT_SUPPORTED: u16 = 505;
 
 #[cfg(feature = "vault")]
 pub struct Unlocked {
