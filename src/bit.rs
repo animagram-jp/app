@@ -70,6 +70,10 @@ pub trait Zero {
     const ZERO: Self;
 }
 
+impl<const N: usize> Zero for [u8; N] {
+    const ZERO: Self = [0; N];
+}
+
 macro_rules! primitive {
     (@zero $($t:ty),+) => {$(
         impl Zero for $t {

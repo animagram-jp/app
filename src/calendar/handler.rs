@@ -22,7 +22,7 @@ use crate::{
         target::{CardPart, Dialog, Field, Header, StepButton, Target},
     },
     event::{
-        self, Event, Handler as _, Keyring, Opened, Response,
+        self, Event, Handler as _, Keyring, Opened, Response, STATUS_OK,
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
@@ -61,7 +61,6 @@ const AXIS_IN_REM: f64 = 4.0;
 const HEAD_IN_REM: f64 = 5.0;
 const IMPORT_REQUEST: u32 = 1;
 const UNREADABLE: &str = "データを読み込めませんでした";
-const STATUS_OK: u16 = 200;
 
 struct RowInRem(f64);
 

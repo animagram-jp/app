@@ -18,13 +18,22 @@ use std::{
 
 use crate::{
     Error, Output,
+    bit::Zero,
+    event::{
+        STATUS_BAD_REQUEST, STATUS_CONFLICT, STATUS_CONTENT_TOO_LARGE, STATUS_FORBIDDEN,
+        STATUS_HEADER_TOO_LARGE, STATUS_INTERNAL_SERVER_ERROR, STATUS_LENGTH_REQUIRED,
+        STATUS_UNAUTHORIZED, STATUS_VERSION_NOT_SUPPORTED,
+    },
     file_store::FsStore,
     server::{
         Open,
+        account::AccountError,
         app::App,
         event::{BODY_SIZE_MAX, Event},
-        handler::reject,
-        http::{self, Response},
+        http::{self, HttpError, Response},
+        meet::MeetError,
+        session::{self, Cookie, CookieName, CookiePath},
+        sync::SyncError,
     },
 };
 
@@ -47,11 +56,11 @@ pub fn now() -> u64 {
 }
 
 pub enum Command {
-    Error(Error),
-    Response(Response),
+    Error { error: Error },
+    Response { status: u16, cookie: Option<Cookie>, body: Vec<u8> },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Config {
     pub address:                   SocketAddr,
     pub connection_thread_count:   NonZeroUsize,
@@ -60,7 +69,82 @@ pub struct Config {
     pub maintain_interval_seconds: NonZeroU64,
     pub read_size:                 NonZeroUsize,
     pub read_timeout_seconds:      NonZeroU64,
+    pub session_cookie_name:       CookieName,
+    pub session_cookie_path:       CookiePath,
+    pub session_lifetime_seconds:  NonZeroU64,
     pub write_timeout_seconds:     NonZeroU64,
+}
+
+#[cfg(test)]
+impl Config {
+    pub(crate) fn new(address: SocketAddr) -> Self {
+        Self {
+            address,
+            connection_thread_count: NonZeroUsize::new(1).unwrap(),
+            http_header_count_max: NonZeroUsize::new(32).unwrap(),
+            http_header_size_max: NonZeroUsize::new(8 * 1024).unwrap(),
+            maintain_interval_seconds: NonZeroU64::new(60).unwrap(),
+            read_size: NonZeroUsize::new(16 * 1024).unwrap(),
+            read_timeout_seconds: NonZeroU64::new(10).unwrap(),
+            session_cookie_name: CookieName::parse("session").unwrap(),
+            session_cookie_path: CookiePath::parse("/api").unwrap(),
+            session_lifetime_seconds: NonZeroU64::new(30 * 24 * 3600).unwrap(),
+            write_timeout_seconds: NonZeroU64::new(10).unwrap(),
+        }
+    }
+}
+
+fn status(error: &Error) -> u16 {
+    match error {
+        Error::Http(HttpError::HeaderTooLarge) => STATUS_HEADER_TOO_LARGE,
+        Error::Http(HttpError::BodyTooLarge) => STATUS_CONTENT_TOO_LARGE,
+        Error::Http(HttpError::TransferEncoding) => STATUS_LENGTH_REQUIRED,
+        Error::Http(HttpError::Version) => STATUS_VERSION_NOT_SUPPORTED,
+        Error::Account(AccountError::Unauthorized) => STATUS_UNAUTHORIZED,
+        Error::Account(AccountError::NotAllowed) => STATUS_FORBIDDEN,
+        Error::Account(AccountError::AlreadyRegistered) => STATUS_CONFLICT,
+        Error::Account(AccountError::Record(_) | AccountError::Store(_)) => {
+            STATUS_INTERNAL_SERVER_ERROR
+        }
+        Error::Session(_) => STATUS_INTERNAL_SERVER_ERROR,
+        Error::Meet(MeetError::Full(_)) => STATUS_CONFLICT,
+        Error::Sync(SyncError::Record(_) | SyncError::Store(_)) => STATUS_INTERNAL_SERVER_ERROR,
+        _ => STATUS_BAD_REQUEST,
+    }
+}
+
+impl Command {
+    pub fn reject(error: Error) -> Self {
+        Command::Response { status: status(&error), cookie: None, body: error.to_bytes() }
+    }
+
+    pub fn response(self, config: &Config) -> Result<Response, Error> {
+        match self {
+            Command::Error { error } => Err(error),
+            Command::Response { status, cookie, body } => {
+                let response = Response::new(status).body(body);
+                Ok(match cookie {
+                    None => response,
+                    Some(Cookie::ZERO) => response.header(
+                        "Set-Cookie",
+                        &session::clear_cookie(
+                            &config.session_cookie_name,
+                            &config.session_cookie_path,
+                        ),
+                    ),
+                    Some(cookie) => response.header(
+                        "Set-Cookie",
+                        &session::set_cookie(
+                            &cookie,
+                            config.session_lifetime_seconds,
+                            &config.session_cookie_name,
+                            &config.session_cookie_path,
+                        ),
+                    ),
+                })
+            }
+        }
+    }
 }
 
 pub fn serve(config: Config, app: Arc<Mutex<App<FsStore>>>) -> Result<(), HostError> {
@@ -69,6 +153,7 @@ pub fn serve(config: Config, app: Arc<Mutex<App<FsStore>>>) -> Result<(), HostEr
     for _ in 0..config.connection_thread_count.get() {
         let listener = Arc::clone(&listener);
         let app = Arc::clone(&app);
+        let config = config.clone();
         let handle = thread::Builder::new()
             .spawn(move || {
                 loop {
@@ -91,8 +176,8 @@ pub fn serve(config: Config, app: Arc<Mutex<App<FsStore>>>) -> Result<(), HostEr
         };
         app.run(now(), Event::Maintain);
         for command in app.take_commands() {
-            if let Command::Error(error) = command {
-                eprintln!("maintain: {error}");
+            if let Command::Error { error } = command {
+                report_error("maintain", &error);
             }
         }
         drop(app);
@@ -122,7 +207,13 @@ fn serve_connection<S: Open>(
             config.http_header_size_max,
         ) {
             Ok(Some(frame)) => {
-                (process_event(app, &buffer[..frame.length]), frame.keep_alive, frame.length)
+                let Some(commands) = process_event(app, &buffer[..frame.length]) else {
+                    return emit(
+                        &mut stream,
+                        &Response::new(STATUS_INTERNAL_SERVER_ERROR).to_bytes(),
+                    );
+                };
+                (commands, frame.keep_alive, frame.length)
             }
             Ok(None) => {
                 let length = buffer.len();
@@ -134,11 +225,9 @@ fn serve_connection<S: Open>(
                 }
                 continue;
             }
-            Err(error) => {
-                (vec![Command::Response(reject(Error::Http(error)))], false, buffer.len())
-            }
+            Err(error) => (vec![Command::reject(Error::Http(error))], false, buffer.len()),
         };
-        drain(&mut stream, commands, keep_alive)?;
+        flush(&mut stream, commands, keep_alive, config)?;
         if !keep_alive {
             return Ok(());
         }
@@ -146,34 +235,37 @@ fn serve_connection<S: Open>(
     }
 }
 
-fn process_event<S: Open>(app: &Mutex<App<S>>, frame: &[u8]) -> Vec<Command> {
-    match app.lock() {
-        Ok(mut app) => {
-            app.process(now(), frame);
-            app.take_commands()
-        }
-        Err(_) => vec![Command::Response(Response::new(500))],
-    }
+fn process_event<S: Open>(app: &Mutex<App<S>>, frame: &[u8]) -> Option<Vec<Command>> {
+    let mut app = app.lock().ok()?;
+    app.process(now(), frame);
+    Some(app.take_commands())
 }
 
-fn drain(stream: &mut TcpStream, commands: Vec<Command>, keep_alive: bool) -> io::Result<()> {
+fn flush(
+    stream: &mut TcpStream,
+    commands: Vec<Command>,
+    keep_alive: bool,
+    config: &Config,
+) -> io::Result<()> {
     for command in commands {
-        execute(stream, command, keep_alive)?;
+        match command.response(config) {
+            Err(error) => report_error("request", &error),
+            Ok(response) => {
+                let connection = if keep_alive { "keep-alive" } else { "close" };
+                emit(stream, &response.header("Connection", connection).to_bytes())?;
+            }
+        }
     }
+    Ok(())
+}
+
+fn emit(stream: &mut TcpStream, frame: &[u8]) -> io::Result<()> {
+    stream.write_all(frame)?;
     stream.flush()
 }
 
-fn execute(stream: &mut TcpStream, command: Command, keep_alive: bool) -> io::Result<()> {
-    match command {
-        Command::Error(error) => {
-            eprintln!("request: {error}");
-            Ok(())
-        }
-        Command::Response(response) => {
-            let connection = if keep_alive { "keep-alive" } else { "close" };
-            stream.write_all(&response.header("Connection", connection).to_bytes())
-        }
-    }
+fn report_error(origin: &str, error: &Error) {
+    eprintln!("{origin}: {error}");
 }
 
 #[cfg(test)]
@@ -209,17 +301,7 @@ mod tests {
         .unwrap();
         let app = Mutex::new(App::new(handler));
         let (stream, _) = listener.accept().unwrap();
-        let config = Config {
-            address,
-            connection_thread_count: NonZeroUsize::new(1).unwrap(),
-            http_header_count_max: NonZeroUsize::new(32).unwrap(),
-            http_header_size_max: NonZeroUsize::new(8 * 1024).unwrap(),
-            maintain_interval_seconds: NonZeroU64::new(60).unwrap(),
-            read_size: NonZeroUsize::new(16 * 1024).unwrap(),
-            read_timeout_seconds: NonZeroU64::new(10).unwrap(),
-            write_timeout_seconds: NonZeroU64::new(10).unwrap(),
-        };
-        serve_connection(stream, &app, &config).unwrap();
+        serve_connection(stream, &app, &Config::new(address)).unwrap();
         String::from_utf8_lossy(&client.join().unwrap()).into_owned()
     }
 

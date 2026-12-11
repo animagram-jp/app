@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Call of Cthulhu 7th edition playing tool.">
     <meta name="api-base" content="">
-    <meta name="sw-url" content="../sw.js">
+    <meta name="service-worker" content="../sw.js">
     <title>CoC7th Playing Engine</title>
     <link rel="icon" type="image/png" sizes="512x512" href="../image/animagram.png?v={version}">
     <link rel="stylesheet" href="../css/animagram_css.css?v={version}">
@@ -101,7 +101,7 @@
                     <dd id="main_section-1_section-10_dl_dd-18">
                         <label id="main_section-1_section-10_dl_dd-18_label" data-union="inline">
                             <button id="main_section-1_section-10_dl_dd-18_label_button-1" type="button" data-sign="minus" tabindex="-1" aria-label="decrement"></button>
-                            <input id="main_section-1_section-10_dl_dd-18_label_input" type="text" inputmode="numeric" pattern="[0-9]*" role="spinbutton" name="main_section-1_section-10_dl_dd-18_label_input" value="0" size="3" aria-labelledby="main_section-1_section-10_dl_dt-18">
+                            <input id="main_section-1_section-10_dl_dd-18_label_input" type="text" inputmode="numeric" pattern="[0-9]*" role="spinbutton" name="main_section-1_section-10_dl_dd-18_label_input" value="0" maxlength="3" size="3" aria-labelledby="main_section-1_section-10_dl_dt-18">
                             <button id="main_section-1_section-10_dl_dd-18_label_button-2" type="button" data-sign="plus" tabindex="-1" aria-label="increment"></button></label></dd></dl></section>
 
             <section id="main_section-1_section-20" aria-label="Characteristics">
@@ -1406,7 +1406,7 @@
             <button role="option" hidden></button></div>
         <label id="dialog_label-4" hidden data-union="inline">
             <button id="dialog_label-4_button-1" type="button" data-sign="minus" tabindex="-1" aria-label="decrement"></button>
-            <input id="dialog_label-4_input" type="text" inputmode="numeric" pattern="[0-9]*" role="spinbutton" value="0" size="3" form="form" disabled>
+            <input id="dialog_label-4_input" type="text" inputmode="numeric" pattern="[0-9]*" role="spinbutton" value="0" maxlength="3" size="3" form="form" disabled>
             <button id="dialog_label-4_button-2" type="button" data-sign="plus" tabindex="-1" aria-label="increment"></button></label>
         <button id="dialog_button-1" type="submit" form="form" data-surround="fill"></button>
         <button id="dialog_button-2" type="button" command="request-close" commandfor="dialog" data-surround="outline"></button></dialog>

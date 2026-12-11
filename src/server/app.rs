@@ -4,17 +4,17 @@ use core::{
     mem,
     option::Option::Some,
     primitive::{u8, u64},
-    result::Result::{self, Ok},
+    result::Result::{Err, Ok},
 };
 
 use crate::{
     Error, FrameError,
     server::{
-        Action, Open, Resource,
+        Open,
         event::{Event, Request},
-        handler::{Handler, reject},
+        handler::Handler,
         host::Command,
-        http::Response,
+        session,
     },
 };
 
@@ -33,14 +33,39 @@ impl<S: Open> App<S> {
         let Self { handler, .. } = self;
 
         match event {
-            Event::Request(request) => {
-                let response =
-                    process_request(handler, now, request).unwrap_or_else(|response| response);
-                (vec![], vec![Command::Response(response)])
-            }
+            Event::Request { cookie, request } => match request {
+                Request::Health => handler.process_health(now),
+                Request::Activate { credential, wrapped_root } => {
+                    handler.process_activate(now, &credential, &wrapped_root)
+                }
+                Request::Issue { credential } => handler.process_issue(now, &credential),
+                Request::Revoke => handler.process_revoke(&cookie),
+                Request::Session(request) => handler.admit(now, &cookie, request),
+            },
+            Event::Session { session, request } => match request {
+                session::Request::Check => handler.process_check(),
+                session::Request::ChangePassword { current_key, next_key, wrapped_root } => handler
+                    .process_change_password(
+                        now,
+                        session.user,
+                        &current_key,
+                        &next_key,
+                        &wrapped_root,
+                    ),
+                session::Request::Poll => handler.process_poll(now, session.peer),
+                session::Request::Signal { target, kind, payload } => {
+                    handler.process_signal(now, session.peer, target, kind, payload)
+                }
+                session::Request::Pull { store, since } => {
+                    handler.process_pull(session.user, &store, since)
+                }
+                session::Request::Push { store, entries } => {
+                    handler.process_push(session.user, &store, &entries)
+                }
+            },
             Event::Maintain => match handler.maintain(now) {
                 Ok(()) => (vec![], vec![]),
-                Err(error) => (vec![], vec![Command::Error(error)]),
+                Err(error) => (vec![], vec![Command::Error { error }]),
             },
         }
     }
@@ -56,14 +81,13 @@ impl<S: Open> App<S> {
     }
 
     pub fn process(&mut self, now: u64, frame: &[u8]) {
-        let Some(request) =
-            Request::decode(&mut { frame }, &self.handler.config.session_cookie_name)
+        let Some(event) = Event::decode(&mut { frame }, &self.handler.config.session_cookie_name)
         else {
-            self.commands.push(Command::Response(reject(Error::Frame(FrameError::Decode))));
+            self.commands.push(Command::reject(Error::Frame(FrameError::Decode)));
             return;
         };
 
-        self.run(now, Event::Request(request));
+        self.run(now, event);
     }
 
     pub fn take_commands(&mut self) -> Vec<Command> {
@@ -71,63 +95,10 @@ impl<S: Open> App<S> {
     }
 }
 
-fn process_request<S: Open>(
-    handler: &mut Handler<S>,
-    now: u64,
-    request: Request,
-) -> Result<Response, Response> {
-    Ok(match request {
-        Request::Health => handler.process_health(now),
-        Request::Activate { credential, wrapped_root } => {
-            handler.process_activate(now, &credential, &wrapped_root)
-        }
-        Request::Issue { credential } => handler.process_issue(now, &credential),
-        Request::Revoke { token } => handler.process_revoke(&token),
-        Request::Check { token } => {
-            handler.admit(now, &token, Action::Read, |session| Resource::Account(session.user))?;
-            Response::new(204)
-        }
-        Request::ChangePassword { token, current_key, next_key, wrapped_root } => {
-            let session = handler
-                .admit(now, &token, Action::Write, |session| Resource::Account(session.user))?;
-            handler.process_change_password(
-                now,
-                session.user,
-                &current_key,
-                &next_key,
-                &wrapped_root,
-            )
-        }
-        Request::Poll { token } => {
-            let session =
-                handler.admit(now, &token, Action::Read, |session| Resource::Peer(session.peer))?;
-            handler.process_poll(now, session.peer)
-        }
-        Request::Signal { token, target, kind, payload } => {
-            let session = handler
-                .admit(now, &token, Action::Write, |session| Resource::Peer(session.peer))?;
-            handler.process_signal(now, session.peer, target, kind, payload)
-        }
-        Request::Pull { token, store, since } => {
-            let session = handler.admit(now, &token, Action::Read, |session| Resource::Store {
-                user: session.user,
-                name: store.clone(),
-            })?;
-            handler.process_pull(session.user, &store, since)
-        }
-        Request::Push { token, store, entries } => {
-            let session = handler.admit(now, &token, Action::Write, |session| Resource::Store {
-                user: session.user,
-                name: store.clone(),
-            })?;
-            handler.process_push(session.user, &store, &entries)
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::string::{String, ToString};
+    use core::net::SocketAddr;
 
     use super::*;
     use crate::{
@@ -137,7 +108,8 @@ mod tests {
         server::{
             account::parse_allowlist,
             handler::Config,
-            http::raw_request,
+            host,
+            http::{Response, raw_request},
             meet,
             sync::{Flags, Status},
         },
@@ -178,7 +150,8 @@ mod tests {
             self.app.process(self.now, &raw_request(method, path, headers, body));
             let mut commands = self.app.take_commands();
             assert_eq!(commands.len(), 1);
-            let Command::Response(response) = commands.remove(0) else {
+            let address = SocketAddr::from(([127, 0, 0, 1], 0));
+            let Ok(response) = commands.remove(0).response(&host::Config::new(address)) else {
                 panic!("a request answers with a response");
             };
             response
