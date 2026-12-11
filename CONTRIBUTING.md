@@ -179,7 +179,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | file_store.rs | [FileStore.md](./reference/FileStore.md). `trait FileStore, trait Mount::open -> Future, struct OpfsStore, FsStore, MemoryStore`. |
 | object.rs | [Object.md](./reference/Object.md). `Identifier, Created, Modified, Head::{stamp, touch}, trait Body::{Kind, KIND}, Record<B>::{head, body, decode}`と、`[kind: u8][Head][B]`を[Wire format](#wire-format)で並べるその`Output`。`FileStore`上のレコード操作`ids, list, exists`と`new_identifier`。 |
 |-|-|
-| app.rs | initとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。 |
+| app.rs | startとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。 |
 | arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。 |
 | host.rs | ホストとの境界。Command, Eventのフレーム形式(`COMMAND_IDENTIFIER` / `EVENT_IDENTIFIER`)、DOM語彙(dom::Id、Attribute、StyleProperty など)。 |
 |-|-|
@@ -264,7 +264,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 ## ホストAPI依存機能の設計
 
-`async App::init`の呼ぶ`Handler::ready` は Futureを返し、
+`async App::start`の呼ぶ`Handler::ready` は Futureを返し、
 `OpfsStore::open(id, create).await` のあと `OpfsStore::new` を呼ぶ。
 
 この形が使えるのは OPFS が同期ハンドルを返すからであり、一般解ではない。

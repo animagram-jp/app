@@ -50,12 +50,12 @@ impl Ring {
     }
 }
 
-pub const EVENT_RING: Ring = Ring { start: 0, data_size: 1024 * 256, frame_max: 1024 * 4 };
+pub const EVENT_RING: Ring = Ring { start: 0, data_size: 1024 * 256, frame_max: 1024 * 64 };
 
 pub const COMMAND_RING: Ring = Ring {
     start:     EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size,
     data_size: 1024 * 1024,
-    frame_max: 1024 * 64,
+    frame_max: EVENT_RING.frame_max,
 };
 
 const _: () = {
@@ -321,7 +321,7 @@ pub async fn serve_event() {
     }
     let slot: *mut Option<App> = &raw mut APP;
     // SAFETY: same as `process_event`. `APP` holds JS handles of this instance, so it is
-    // dropped here, not in the next worker's `App::init`.
+    // dropped here, not in the next worker's `App::start`.
     drop(unsafe { (*slot).take() });
 }
 
@@ -411,7 +411,11 @@ mod ring_tests {
     };
 
     use super::*;
-    use crate::{Rng, host::init_js};
+    use crate::{
+        Input, Rng,
+        event::Event,
+        host::{EventType, dom, init_js},
+    };
 
     const TEST_RING: Ring = Ring { start: 0, data_size: 256, frame_max: 100 };
 
@@ -454,13 +458,88 @@ mod ring_tests {
         assert_eq!(js_ring_number("EVENT_RING", "data_size"), EVENT_RING.data_size);
         assert_eq!(js_ring_number("EVENT_RING", "frame_max"), EVENT_RING.frame_max);
         assert_eq!(js_ring_number("COMMAND_RING", "data_size"), COMMAND_RING.data_size);
-        assert_eq!(js_ring_number("COMMAND_RING", "frame_max"), COMMAND_RING.frame_max);
+        assert!(init_js::object("COMMAND_RING").contains(&("frame_max", "EVENT_RING.frame_max")));
+        assert_eq!(COMMAND_RING.frame_max, EVENT_RING.frame_max);
         assert!(init_js::INIT_JS.contains(&format!("const PADDING_MARK = {:#X};", PADDING_MARK)));
         assert!(
             init_js::object("COMMAND_RING")
                 .contains(&("start", "EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size"))
         );
         assert_eq!(COMMAND_RING.start, EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size);
+    }
+
+    fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let head = format!(" {name}=\"");
+        let rest = &tag[tag.find(&head)? + head.len()..];
+        Some(&rest[..rest.find('"')?])
+    }
+
+    fn submitted_length_max(html: &str) -> usize {
+        let mut length = 0;
+        let mut widest: Option<usize> = None;
+        for piece in html.split('<').skip(1) {
+            let tag = &piece[..piece.find('>').unwrap()];
+            let named = attribute(tag, "name").filter(|_| attribute(tag, "form") == Some("form"));
+            match tag.split_whitespace().next().unwrap() {
+                kind @ ("input" | "textarea") => {
+                    let text = kind == "textarea"
+                        || matches!(
+                            attribute(tag, "type"),
+                            None | Some("text" | "email" | "password")
+                        );
+                    let value = if text {
+                        let maxlength = attribute(tag, "maxlength")
+                            .unwrap_or_else(|| panic!("no maxlength: {tag}"));
+                        maxlength.parse::<usize>().unwrap() * 9
+                    } else {
+                        attribute(tag, "value").map_or("on".len(), str::len) * 3
+                    };
+                    if let Some(name) = named {
+                        length += name.len() + "=".len() + value + "&".len();
+                    }
+                }
+                "select" => {
+                    if let Some(name) = named {
+                        length += name.len() + "=".len() + "&".len();
+                        widest = Some(0);
+                    }
+                }
+                "option" => {
+                    if let Some(widest) = widest.as_mut() {
+                        *widest = (*widest).max(attribute(tag, "value").unwrap().len() * 3);
+                    }
+                }
+                "/select" => length += widest.take().unwrap_or(0),
+                _ => {}
+            }
+        }
+        length
+    }
+
+    #[test]
+    fn every_form_filled_to_its_maxlength_fits_in_one_canvas_frame() {
+        for html in [
+            include_str!("../distribution/calendar/index.html"),
+            include_str!("../distribution/coc7th/index.html"),
+        ] {
+            let id = dom::Id::new(&[(dom::Tag::Form, 0)]);
+            let value = "x".repeat(submitted_length_max(html));
+            let mut frame = vec![init_js::event("CANVAS"), EventType::Submit as u8];
+            id.encode(&mut frame);
+            frame.extend([0, 0]);
+            str::encode(&value, &mut frame);
+            [0f32; 4].iter().for_each(|coordinate| coordinate.encode(&mut frame));
+            0f64.encode(&mut frame);
+            0u32.encode(&mut frame);
+            assert!(value.len() > 1000 * 3);
+            assert!(
+                frame.len() <= EVENT_RING.frame_max,
+                "{} > {}",
+                frame.len(),
+                EVENT_RING.frame_max
+            );
+            assert!(Event::decode(&mut &frame[..]).is_some());
+        }
     }
 
     #[test]
@@ -584,17 +663,19 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         let payload = Object::new();
         set(&payload, "module", &module());
         set(&payload, "memory", &memory());
-        set(&payload, "pointer_coarse", &JsValue::FALSE);
-        set(&payload, "viewport_width_in_px", &JsValue::from_f64(1024.0));
-        set(&payload, "viewport_height_in_px", &JsValue::from_f64(768.0));
-        set(&payload, "rem_in_px", &JsValue::from_f64(16.0));
-        set(&payload, "now_in_ms", &JsValue::bigint_from_str("0"));
-        set(&payload, "timezone_offset_minutes", &JsValue::from_f64(0.0));
-        set(&payload, "color_scheme", &JsValue::from_str("light"));
-        set(&payload, "query", &JsValue::from_str(""));
+        let environment = Array::new();
+        environment.push(&JsValue::FALSE);
+        environment.push(&JsValue::from_f64(1024.0));
+        environment.push(&JsValue::from_f64(768.0));
+        environment.push(&JsValue::from_f64(16.0));
+        environment.push(&JsValue::bigint_from_str("0"));
+        environment.push(&JsValue::from_f64(0.0));
+        environment.push(&JsValue::from_str("light"));
+        environment.push(&JsValue::from_str(""));
+        set(&payload, "environment", &environment);
         set(&payload, "app_url", &JsValue::from_str(&SCRIPT_URL.with(String::clone)));
         let message = Object::new();
-        set(&message, "type", &JsValue::from_str("init"));
+        set(&message, "type", &JsValue::from_str("start"));
         set(&message, "payload", &payload);
         worker.post_message(&message).unwrap();
         worker
@@ -635,7 +716,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         Reflect::get(&message, &JsValue::from_str("stack_alloc")).unwrap().as_f64().unwrap()
     }
 
-    fn write_event(frame: &[u8]) {
+    fn emit_event(frame: &[u8]) {
         assert!(ARENA.write_ring(EVENT_RING, frame));
         // SAFETY: the counter pointer is 4-aligned shared memory (see `counter_at`);
         // `memory.atomic.notify` has no thread restriction.
@@ -652,7 +733,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         initialize();
         // SAFETY: same as `process_event`; no worker is running yet.
         if unsafe { (*slot).is_some() } {
-            write_event(&[init_js::event("PAGE_HIDE")]);
+            emit_event(&[init_js::event("PAGE_HIDE")]);
             process_event();
         }
         // SAFETY: same as above.
@@ -661,7 +742,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         for restart in 0..RESTARTS {
             let worker = spawn();
             assert_ne!(receive(&worker, "ready", restart).await, 0.0, "restart {restart}");
-            write_event(&[init_js::event("PAGE_HIDE")]);
+            emit_event(&[init_js::event("PAGE_HIDE")]);
             assert_eq!(receive(&worker, "done", restart).await, 0.0, "restart {restart}");
             // SAFETY: same as `process_event`; the worker has ended.
             assert!(unsafe { (*slot).is_none() }, "restart {restart}");

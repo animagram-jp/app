@@ -199,7 +199,7 @@ impl App {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl App {
-    pub async fn init(
+    pub async fn start(
         pointer_coarse: bool,
         viewport_width_in_px: f64,
         viewport_height_in_px: f64,
@@ -231,7 +231,7 @@ impl App {
         flush(&app);
 
         let slot: *mut Option<App> = &raw mut APP;
-        // SAFETY: `init` runs once on the single app thread before `process_event` /
+        // SAFETY: `start` runs once on the single app thread before `process_event` /
         // `serve_event` start reading `APP`, so no other reference exists.
         unsafe { *slot = Some(app) };
     }

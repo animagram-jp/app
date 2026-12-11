@@ -1,50 +1,37 @@
 const VERSION = "{version}";
-const SITES = {
-    "./calendar/": [
-        "./calendar/",
-        "./calendar/app/app_bg.wasm?v={version}",
-        "./calendar/app/app.js?v={version}",
-        "./calendar/calendar.css?v={version}",
-    ],
-    "./coc7th/": [
-        "./coc7th/",
-        "./coc7th/app/app_bg.wasm?v={version}",
-        "./coc7th/app/app.js?v={version}",
-        "./coc7th/coc7th.css?v={version}",
-    ],
-    "./": [
-        "./",
-        "./init.js?v={version}",
-        "./js/style.js?v={version}",
-        "./manifest.json",
-        "./worker.js?v={version}",
-        "./css/animagram_css.css?v={version}",
-        "./css/style.css?v={version}",
-        "./font/IBMPlexSans-Regular.woff2?v={version}",
-        "./font/IBMPlexSans-SemiBold.woff2?v={version}",
-        "./image/animagram.png?v={version}",
-    ],
-};
+const RETAINED = [VERSION];
+const PRECACHE = [
+    "./calendar/",
+    "./calendar/app/app_bg.wasm?v={version}",
+    "./calendar/app/app.js?v={version}",
+    "./calendar/calendar.css?v={version}",
+    "./coc7th/",
+    "./coc7th/app/app_bg.wasm?v={version}",
+    "./coc7th/app/app.js?v={version}",
+    "./coc7th/coc7th.css?v={version}",
+    "./",
+    "./init.js?v={version}",
+    "./js/style.js?v={version}",
+    "./manifest.json",
+    "./worker.js?v={version}",
+    "./css/animagram_css.css?v={version}",
+    "./css/style.css?v={version}",
+    "./font/IBMPlexSans-Regular.woff2?v={version}",
+    "./font/IBMPlexSans-SemiBold.woff2?v={version}",
+    "./image/animagram.png?v={version}",
+];
 
-const PRECACHE = Object.values(SITES).flat();
-const PRECACHE_PATHS = new Set(PRECACHE.map((u) => new URL(u, self.location.href).pathname));
-const BASES = Object.keys(SITES)
-    .map((base) => new URL(base, self.location.href).pathname)
-    .sort((a, b) => b.length - a.length);
+const PRECACHE_URLS = new Set(PRECACHE.map((path) => new URL(path, self.location.href).href));
 
-function base_of(pathname) {
-    return BASES.find((base) => pathname.startsWith(base)) ?? "/";
-}
-
-self.addEventListener("install", (e) => {
-    e.waitUntil(
-        caches.open(VERSION).then(c =>
-            Promise.allSettled(PRECACHE.map(url => c.add(url)))
-        ).then(results => {
-            const failed = results.map((r, i) => r.status === "rejected" ? PRECACHE[i] : null).filter(Boolean);
-            results.forEach((r, i) => {
-                if (r.status === "rejected") {
-                    console.warn(`sw: precache failed for ${PRECACHE[i]}`, r.reason);
+self.addEventListener("install", (event) => {
+    event.waitUntil(
+        caches.open(VERSION).then((cache) =>
+            Promise.allSettled(PRECACHE.map((path) => cache.add(path)))
+        ).then((results) => {
+            const failed = PRECACHE.filter((_, index) => results[index].status === "rejected");
+            results.forEach((result, index) => {
+                if (result.status === "rejected") {
+                    console.warn(`sw: precache failed for ${PRECACHE[index]}`, result.reason);
                 }
             });
             if (failed.length > 0) throw new Error(`sw: precache incomplete: ${failed.join(", ")}`);
@@ -52,82 +39,80 @@ self.addEventListener("install", (e) => {
     );
 });
 
-self.addEventListener("activate", (e) => {
-    e.waitUntil(
+self.addEventListener("activate", (event) => {
+    event.waitUntil(
         caches.keys()
-        .then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k))))
+        .then((keys) => Promise.all(keys.filter((key) => !RETAINED.includes(key)).map((key) => caches.delete(key))))
         .then(() => self.clients.claim())
     );
 });
 
-function response_cross_origin_isolation(res) {
-    const headers = new Headers(res.headers);
+function isolate_cross_origin(response) {
+    const headers = new Headers(response.headers);
     headers.set("Cross-Origin-Opener-Policy", "same-origin");
     headers.set("Cross-Origin-Embedder-Policy", "require-corp");
-    return new Response(res.body, {
-        status: res.status,
-        statusText: res.statusText,
+    return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
         headers,
     });
 }
 
-self.addEventListener("fetch", (e) => {
-    const req = e.request;
-    if (req.method !== "GET") return;
+function page_of(url) {
+    const page = new URL(url.pathname, url);
+    const version = url.searchParams.get("v");
+    if (version !== null) page.searchParams.set("v", version);
+    return page;
+}
 
-    const url = new URL(req.url);
+self.addEventListener("fetch", (event) => {
+    const request = event.request;
+    if (request.method !== "GET") return;
+
+    const url = new URL(request.url);
     if (url.origin !== self.location.origin) return;
+    url.hash = "";
 
-    const is_navigate = req.mode === "navigate";
-    const is_worker = req.destination === "worker" || req.destination === "sharedworker";
-    if (!is_navigate && !is_worker && !PRECACHE_PATHS.has(url.pathname)) return;
-
-    if (is_navigate) {
-        e.respondWith(
-            fetch(req).then((raw_res) => {
-                if (raw_res.type === "opaqueredirect") return raw_res;
-                const res = response_cross_origin_isolation(raw_res);
-                const copy = res.clone();
-                e.waitUntil(caches.open(VERSION).then((c) => c.put(req, copy)));
-                return res;
-            }).catch(() => {
-                const base = BASES.find((base) => `${url.pathname}/` === base);
-                if (base) return Response.redirect(new URL(`${base}${url.search}`, self.location.href), 307);
-                return caches.match(req).then((r) => r ?? caches.match(`.${base_of(url.pathname)}`)).then((r) => r && response_cross_origin_isolation(r));
+    if (request.mode === "navigate") {
+        const page = page_of(url);
+        event.respondWith(
+            fetch(request).then((raw_response) => {
+                if (raw_response.type === "opaqueredirect") return raw_response;
+                const response = isolate_cross_origin(raw_response);
+                if (response.ok) {
+                    const copy = response.clone();
+                    event.waitUntil(caches.open(VERSION).then((cache) => cache.put(page.href, copy)));
+                }
+                return response;
+            }).catch(async (error) => {
+                const cache = await caches.open(VERSION);
+                const hit = await cache.match(page.href);
+                if (hit) return isolate_cross_origin(hit);
+                if (!page.pathname.endsWith("/")) {
+                    const directory = new URL(url);
+                    directory.pathname = `${url.pathname}/`;
+                    if (await cache.match(page_of(directory).href)) return Response.redirect(directory.href, 307);
+                }
+                throw error;
             })
         );
         return;
     }
 
-    e.respondWith(
-    caches.match(req).then((hit) => {
-      if (hit) return response_cross_origin_isolation(hit);
-      return fetch(req).then((raw_res) => {
-        const res = response_cross_origin_isolation(raw_res);
-        if (res.ok) {
-          const copy = res.clone();
-          e.waitUntil(caches.open(VERSION).then((c) => c.put(req, copy)));
-        }
-        return res;
-      });
-    })
-  );
-});
+    const is_precached = PRECACHE_URLS.has(url.href);
+    const is_worker = request.destination === "worker" || request.destination === "sharedworker";
+    if (!is_precached && !is_worker) return;
 
-self.addEventListener("message", (e) => {
-    if (e.data?.type !== "PREFETCH") return;
-    const requester = e.source;
-    e.waitUntil(
-    caches.open(VERSION).then(async (c) => {
-        const list = e.data.urls ?? [];
-        let done = 0;
-        for (const u of list) {
-            try {
-                await c.add(u);
-            } catch (_) {}
-            done += 1;
-            requester?.postMessage({ type: "PREFETCH_PROGRESS", done, total: list.length });
-        }
-    })
+    event.respondWith(
+        caches.open(VERSION).then(async (cache) => {
+            const hit = is_precached ? await cache.match(url.href) : undefined;
+            if (hit) return isolate_cross_origin(hit);
+            const response = isolate_cross_origin(await fetch(request));
+            if (is_precached && response.ok) {
+                const copy = response.clone();
+                event.waitUntil(cache.put(url.href, copy));
+            }
+            return response;
+        })
     );
 });

@@ -562,7 +562,7 @@ mod tests {
     async fn process_event_emits_one_frame_per_command() {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
-        App::init(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new()).await;
+        App::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new()).await;
         while ARENA.read_ring(COMMAND_RING, |_| ()).is_some() {}
 
         let mut frame = Vec::new();

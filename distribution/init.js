@@ -1,4 +1,4 @@
-import { start as start_style, bind as bind_style } from "./js/style.js?v={version}";
+import { bind as bind_style } from "./js/style.js?v={version}";
 
 const COUNTER_WRITE_OFFSET = 0;
 const COUNTER_READ_OFFSET = 64;
@@ -6,22 +6,33 @@ const DATA_OFFSET = 128;
 const LENGTH_PREFIX = 4;
 const ALIGNMENT = 4;
 const PADDING_MARK = 0xFFFFFFFF;
-const FETCH_HEADER = 1 + 4 + 2 + 1 + 2;
 const API_BASE = document.querySelector("meta[name='api-base']")?.content ?? "./api/{version}";
-const SW_URL = document.querySelector("meta[name='sw-url']")?.content ?? "./sw.js";
+const SERVICE_WORKER_URL = document.querySelector("meta[name='service-worker']")?.content ?? null;
 const APP_DIRECTORY = new URL("./app/", document.baseURI);
 
-const EVENT_RING = {
+class Ring {
+    constructor({ start, data_size, frame_max }) {
+        this.start = start;
+        this.data_size = data_size;
+        this.frame_max = frame_max;
+    }
+
+    record_size(length) {
+        return LENGTH_PREFIX + Math.ceil(length / ALIGNMENT) * ALIGNMENT;
+    }
+}
+
+const EVENT_RING = new Ring({
     start: 0,
     data_size: 262144,
-    frame_max: 4096,
-};
+    frame_max: 65536,
+});
 
-const COMMAND_RING = {
+const COMMAND_RING = new Ring({
     start: EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size,
     data_size: 1048576,
-    frame_max: 65536,
-};
+    frame_max: EVENT_RING.frame_max,
+});
 
 const ARENA_SIZE = COMMAND_RING.start + DATA_OFFSET + COMMAND_RING.data_size;
 
@@ -66,33 +77,33 @@ const RELOAD_LIMIT = 3;
  */
 const MEMORY_MAXIMUM_PAGES = 2048;
 
-const BUTTONS = [
+const POINTER_BUTTON = [
     "main",
     "auxiliary",
     "secondary",
 ];
 
-const BUTTON_RANKS = [...BUTTONS].sort();
+const POINTER_BUTTON_RANK = [...POINTER_BUTTON].sort();
 
-const VISIBILITY_STATES = [
+const VISIBILITY_STATE = [
     null,
     "hidden",
     "visible",
 ];
 
-const FULLSCREEN_EVENTS = [
+const FULLSCREEN_EVENT = [
     null,
     "fullscreenchange",
     "fullscreenerror",
 ];
 
-const ROOTS = ["header", "main", "dialog", "form", "toast"]
-    .map(id => document.getElementById(id));
+const ROOT = ["header", "main", "dialog", "form", "toast"]
+    .map((name) => document.getElementById(name));
 
 /**
  * DOM event type.
  */
-const EVENT_TYPES = [
+const EVENT_TYPE = [
     null,
     "cancel",
     "change",
@@ -119,7 +130,7 @@ const EVENT_TYPES = [
 /**
  * Key name.
  */
-const KEY_NAMES = [
+const KEY_NAME = [
     null,
     "a",
     "Alt",
@@ -228,7 +239,7 @@ const KEY_NAMES = [
 /**
  * Tag name.
  */
-const TAGS = [
+const TAG = [
     "",
     "a",
     "article",
@@ -283,7 +294,7 @@ const TAGS = [
 /**
  * HTML attribute name.
  */
-const ATTRIBUTES = [
+const ATTRIBUTE = [
     null,
     "aria-current",
     "checked",
@@ -303,13 +314,13 @@ const ATTRIBUTES = [
 /**
  * CSS class name.
  */
-const CLASS_NAMES = [
+const CLASS_NAME = [
     null,
     "hide",
     "show",
 ];
 
-const METHODS = [
+const METHOD = [
     null,
     "DELETE",
     "GET",
@@ -317,7 +328,7 @@ const METHODS = [
     "PUT",
 ];
 
-const STYLE_KEYWORDS = [
+const KEYWORD = [
     null,
     "default",
     "ew-resize",
@@ -327,7 +338,7 @@ const STYLE_KEYWORDS = [
     "nwse-resize",
 ];
 
-const STYLE_PROPERTIES = [
+const STYLE_PROPERTY = [
     null,
     "background",
     "color",
@@ -340,7 +351,7 @@ const STYLE_PROPERTIES = [
     "z-index",
 ];
 
-const STYLE_UNITS = [
+const UNIT = [
     null,
     "em",
     "%",
@@ -352,93 +363,382 @@ const STYLE_UNITS = [
     "vw",
 ];
 
-/**
- * js_fn key.
- */
-const FN_NAMES = [
-    null,
-    "copy_text",
-    "exit_fullscreen",
-    "hide_toast",
-    "request_fullscreen",
-    "show_toast",
-];
-
 const TEXT_ENCODER = new TextEncoder();
-const TEXT_DECODER = new TextDecoder();
+const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+class Frame {
+    constructor(bytes) {
+        this.bytes = bytes;
+        this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+        this.offset = 0;
+    }
+
+    take(count) {
+        const start = this.offset;
+        if (start + count > this.bytes.length) {
+            throw new RangeError(`frame: ${start + count} > ${this.bytes.length}`);
+        }
+        this.offset = start + count;
+        return start;
+    }
+
+    head() {
+        return this.bytes.subarray(0, this.offset);
+    }
+}
+
+const u8 = {
+    size: 1,
+    decode(frame) {
+        return frame.view.getUint8(frame.take(u8.size));
+    },
+    encode(frame, value) {
+        frame.view.setUint8(frame.take(u8.size), value);
+    },
+};
+
+const u16 = {
+    size: 2,
+    decode(frame) {
+        return frame.view.getUint16(frame.take(u16.size), true);
+    },
+    encode(frame, value) {
+        frame.view.setUint16(frame.take(u16.size), value, true);
+    },
+};
+
+const u32 = {
+    size: 4,
+    decode(frame) {
+        return frame.view.getUint32(frame.take(u32.size), true);
+    },
+    encode(frame, value) {
+        frame.view.setUint32(frame.take(u32.size), value, true);
+    },
+};
+
+const i32 = {
+    size: 4,
+    decode(frame) {
+        return frame.view.getInt32(frame.take(i32.size), true);
+    },
+};
+
+const f32 = {
+    size: 4,
+    decode(frame) {
+        return frame.view.getFloat32(frame.take(f32.size), true);
+    },
+    encode(frame, value) {
+        frame.view.setFloat32(frame.take(f32.size), value, true);
+    },
+};
+
+const f64 = {
+    size: 8,
+    encode(frame, value) {
+        frame.view.setFloat64(frame.take(f64.size), value, true);
+    },
+};
+
+const bytes = {
+    decode(frame) {
+        const length = u16.decode(frame);
+        const start = frame.take(length);
+        return frame.bytes.subarray(start, start + length);
+    },
+    encode(frame, value) {
+        u16.encode(frame, value.length);
+        frame.bytes.set(value, frame.take(value.length));
+    },
+};
+
+const str = {
+    decode(frame) {
+        return TEXT_DECODER.decode(bytes.decode(frame));
+    },
+    encode(frame, value) {
+        bytes.encode(frame, TEXT_ENCODER.encode(value));
+    },
+};
+
+const id = {
+    decode(frame) {
+        const count = u8.decode(frame);
+        const segments = [];
+        for (let index = 0; index < count; index++) {
+            const name = TAG[u8.decode(frame)] ?? "";
+            const number = u16.decode(frame);
+            segments.push(number === 0 ? name : `${name}-${number}`);
+        }
+        return segments.join("_");
+    },
+    encode(frame, value) {
+        if (!value) {
+            u8.encode(frame, 0);
+            return;
+        }
+        const segments = value.split("_");
+        u8.encode(frame, segments.length);
+        for (const segment of segments) {
+            const dash = segment.lastIndexOf("-");
+            const number = dash < 0 ? NaN : Number(segment.slice(dash + 1));
+            const tag = Number.isInteger(number) ? segment.slice(0, dash) : segment;
+            u8.encode(frame, find_number(TAG, tag));
+            u16.encode(frame, Number.isInteger(number) ? number : 0);
+        }
+    },
+};
+
+const style_value = {
+    decode(frame) {
+        const tag = u8.decode(frame);
+        switch (tag) {
+            case 1:
+                return String(i32.decode(frame));
+            case 2:
+                return find_name(KEYWORD, u16.decode(frame));
+            case 3: {
+                const value = f32.decode(frame);
+                return `${value}${find_name(UNIT, u8.decode(frame))}`;
+            }
+            case 4: {
+                const count = u8.decode(frame);
+                const parts = [];
+                for (let index = 0; index < count; index++) parts.push(style_value.decode(frame));
+                return parts.join(" ");
+            }
+            case 5:
+                return String(f32.decode(frame));
+            case 6:
+                return str.decode(frame);
+            default:
+                throw new RangeError(`style value: ${tag}`);
+        }
+    },
+};
+
+function find_name(table, number) {
+    const name = table[number];
+    if (!name) throw new RangeError(`name: ${number}`);
+    return name;
+}
+
+function find_number(table, name) {
+    return Math.max(table.indexOf(name), 0);
+}
 
 /**
- * Common state all over the module
- *
  * typed array view must be regenerated when memory.buffer changes.
  */
-const S = {
-    memory: null,
-    arena_offset: 0,
-    buffer: null,
-    int32: null,
-    uint8: null,
-    data_view: null,
-    event_frame: new Uint8Array(EVENT_RING.frame_max),
-    command_frame: new Uint8Array(COMMAND_RING.frame_max),
-    call_app: () => {},
-    style: null,
-};
+class Arena {
+    memory = null;
+    offset = 0;
+    buffer = null;
+    int32 = null;
+    uint32 = null;
+    uint8 = null;
+    data_view = null;
+
+    /**
+     * Rebuilds the typed array views if the buffer changed.
+     *
+     * Non-shared memory detaches `buffer` on `memory.grow`, so identity is
+     * checked on every reference. The comparison itself is a single check.
+     */
+    refresh() {
+        const buffer = this.memory.buffer;
+        if (buffer !== this.buffer) {
+            this.buffer = buffer;
+            this.int32 = new Int32Array(buffer);
+            this.uint32 = new Uint32Array(buffer);
+            this.uint8 = new Uint8Array(buffer);
+            this.data_view = new DataView(buffer);
+        }
+    }
+
+    counter_at(ring, counter_offset) {
+        return (this.offset + ring.start + counter_offset) >> 2;
+    }
+
+    get_write_count(ring) {
+        this.refresh();
+        return Atomics.load(this.uint32, this.counter_at(ring, COUNTER_WRITE_OFFSET));
+    }
+
+    notify(ring) {
+        this.refresh();
+        Atomics.notify(this.int32, this.counter_at(ring, COUNTER_WRITE_OFFSET));
+    }
+
+    wait(ring, write) {
+        this.refresh();
+        const result = Atomics.waitAsync(this.int32, this.counter_at(ring, COUNTER_WRITE_OFFSET), write | 0);
+        return result.async ? result.value : undefined;
+    }
+
+    frame_length(ring, position) {
+        const length = this.data_view.getUint32(this.offset + ring.start + DATA_OFFSET + position, true);
+        // Even if the length prefix is corrupt, this stays inside the region.
+        return Math.min(length, ring.frame_max, ring.data_size - position - LENGTH_PREFIX);
+    }
+
+    /**
+     * @param {Ring} ring
+     * @param {Uint8Array} source - frame to write
+     * @returns {boolean} whether it was appended
+     */
+    write_ring(ring, source) {
+        if (source.length > ring.frame_max) throw new RangeError("frame too large");
+        this.refresh();
+        const write_counter = this.counter_at(ring, COUNTER_WRITE_OFFSET);
+        const read_counter = this.counter_at(ring, COUNTER_READ_OFFSET);
+
+        const size = ring.record_size(source.length);
+        let write = Atomics.load(this.uint32, write_counter);
+        const read = Atomics.load(this.uint32, read_counter);
+        let used = (write - read) >>> 0;
+        let position = write & (ring.data_size - 1);
+
+        const tail = ring.data_size - position;
+        if (size > tail) {
+            if (used + tail > ring.data_size) return false;
+            this.data_view.setUint32(this.offset + ring.start + DATA_OFFSET + position, PADDING_MARK, true);
+            write = (write + tail) >>> 0;
+            Atomics.store(this.uint32, write_counter, write);
+            used += tail;
+            position = 0;
+        }
+        if (used + size > ring.data_size) return false;
+
+        const record = this.offset + ring.start + DATA_OFFSET + position;
+        this.data_view.setUint32(record, source.length, true);
+        this.uint8.set(source, record + LENGTH_PREFIX);
+
+        Atomics.store(this.uint32, write_counter, (write + size) >>> 0);
+        return true;
+    }
+
+    /**
+     * @param {Ring} ring
+     * @param {Uint8Array} destination - copy destination
+     * @returns {number} bytes copied
+     */
+    read_ring(ring, destination) {
+        this.refresh();
+        const write_counter = this.counter_at(ring, COUNTER_WRITE_OFFSET);
+        const read_counter = this.counter_at(ring, COUNTER_READ_OFFSET);
+
+        let read = Atomics.load(this.uint32, read_counter);
+        for (;;) {
+            const write = Atomics.load(this.uint32, write_counter);
+            if (read === write) return 0;
+
+            const position = read & (ring.data_size - 1);
+            const record = this.offset + ring.start + DATA_OFFSET + position;
+            if (this.data_view.getUint32(record, true) === PADDING_MARK) {
+                read = (read + ring.data_size - position) >>> 0;
+                Atomics.store(this.uint32, read_counter, read);
+                continue;
+            }
+
+            const length = this.frame_length(ring, position);
+            destination.set(this.uint8.subarray(record + LENGTH_PREFIX, record + LENGTH_PREFIX + length));
+
+            Atomics.store(this.uint32, read_counter, (read + ring.record_size(length)) >>> 0);
+            return length;
+        }
+    }
+}
+
+class Host {
+    process_event = null;
+    event_frame = new Uint8Array(EVENT_RING.frame_max);
+    command_frame = new Uint8Array(COMMAND_RING.frame_max);
+
+    drain() {
+        for (;;) {
+            const length = arena.read_ring(COMMAND_RING, this.command_frame);
+            if (length === 0) return;
+            try {
+                execute(new Frame(this.command_frame.subarray(0, length)));
+            } catch (error) {
+                console.error("[host] command:", error);
+            }
+        }
+    }
+
+    async serve() {
+        for (;;) {
+            const write = arena.get_write_count(COMMAND_RING);
+            this.drain();
+            await arena.wait(COMMAND_RING, write);
+        }
+    }
+
+    /**
+     * Write 1 event.
+     *
+     * @param {Uint8Array} frame
+     * @returns {boolean} result
+     */
+    emit(frame) {
+        if (!arena.write_ring(EVENT_RING, frame)) return false;
+
+        arena.notify(EVENT_RING);
+        if (this.process_event) {
+            this.process_event();
+            this.drain();
+        }
+        return true;
+    }
+}
+
+const arena = new Arena();
+const host = new Host();
 
 const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
 
 let composing_element = null;
 
-const sw_registration = "serviceWorker" in navigator
-    ? navigator.serviceWorker.register(SW_URL).catch((err) => {
-        console.warn("SW registration failed:", err);
+const service_worker_registration = SERVICE_WORKER_URL !== null && "serviceWorker" in navigator
+    ? navigator.serviceWorker.register(SERVICE_WORKER_URL).catch((error) => {
+        console.warn("SW registration failed:", error);
         return null;
     })
     : Promise.resolve(null);
 
 async function start() {
-    const params = new URLSearchParams(location.search);
-    if (params.has("eruda")) {
-        const s = document.createElement("script");
-        s.src = "https://cdn.jsdelivr.net/npm/eruda@3.4.3/eruda.js";
-        s.integrity = "sha384-weDBY9jeIj4NqaiZF9f6PMAMMY4lIu+0CAI+TjBIE73RctCQOxDoEHltYnstRszI";
-        s.crossOrigin = "anonymous";
-        s.onload = () => eruda.init();
-        document.body.appendChild(s);
+    const parameters = new URLSearchParams(location.search);
+    if (parameters.has("eruda")) {
+        const script = document.createElement("script");
+        script.src = "https://cdn.jsdelivr.net/npm/eruda@3.4.3/eruda.js";
+        script.integrity = "sha384-weDBY9jeIj4NqaiZF9f6PMAMMY4lIu+0CAI+TjBIE73RctCQOxDoEHltYnstRszI";
+        script.crossOrigin = "anonymous";
+        script.onload = () => eruda.init();
+        document.body.appendChild(script);
     }
 
-    S.style = start_style();
     update_device_pixel();
-    const rem_in_px = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    const now_in_ms = Date.now();
-    const timezone_offset_minutes = -new Date().getTimezoneOffset();
     const module = await WebAssembly.compileStreaming(fetch(new URL("app_bg.wasm?v={version}", APP_DIRECTORY)));
 
-    if (!WebAssembly.Module.imports(module).some((i) => i.kind === "memory")) {
+    if (!WebAssembly.Module.imports(module).some((entry) => entry.kind === "memory")) {
         (async () => {
-            const { default: init, App, arena_offset, initialize, process_event } =
+            const { default: instantiate, App, arena_offset, initialize, process_event } =
                 await import(new URL("app.js?v={version}", APP_DIRECTORY).href);
-            const wasm = await init({ module_or_path: module });
+            const wasm = await instantiate({ module_or_path: module });
 
-            S.memory = wasm.memory;
-            S.buffer = null;
+            arena.memory = wasm.memory;
+            arena.buffer = null;
             initialize();
-            S.arena_offset = arena_offset();
+            arena.offset = arena_offset();
 
-            S.call_app = () => { process_event(); drain(); };
+            host.process_event = process_event;
 
-            await App.init(
-                window.matchMedia("(pointer: coarse)").matches,
-                document.documentElement.clientWidth,
-                window.innerHeight,
-                rem_in_px,
-                BigInt(now_in_ms),
-                timezone_offset_minutes,
-                preferred_color_scheme(),
-                location.search.slice(1),
-            );
+            await App.start(...read_environment());
             bind();
-            S.call_app();
+            process_event();
+            host.drain();
         })();
         return;
     }
@@ -450,7 +750,7 @@ async function start() {
         return;
     }
 
-    S.memory = new WebAssembly.Memory({
+    arena.memory = new WebAssembly.Memory({
         initial: Math.ceil(ARENA_SIZE / 65536) + 256,
         maximum: MEMORY_MAXIMUM_PAGES,
         shared: true,
@@ -458,47 +758,32 @@ async function start() {
     let serving = false;
 
     const spawn = () => {
-        const w = new Worker(new URL("./worker.js?v={version}", import.meta.url), { type: "module" });
+        const worker = new Worker(new URL("./worker.js?v={version}", import.meta.url), { type: "module" });
 
-        w.addEventListener("message", async (e) => {
-            if (e.data.type === "done") {
-                w.terminate();
+        worker.addEventListener("message", (event) => {
+            if (event.data.type === "done") {
+                worker.terminate();
                 spawn();
                 return;
             }
-            if (e.data.type !== "ready") return;
-            S.arena_offset = e.data.arena_offset;
+            if (event.data.type !== "ready") return;
+            arena.offset = event.data.arena_offset;
             if (serving) return;
             serving = true;
-
-            for (;;) {
-                view();
-                const index = (S.arena_offset + COMMAND_RING.start) >> 2;
-                const write = Atomics.load(S.int32, index);
-                drain();
-                const result = Atomics.waitAsync(S.int32, index, write);
-                if (result.async) await result.value;
-            }
+            host.serve();
         });
 
-        w.addEventListener("error", (e) => {
-            console.error("[worker] reload:", e.message);
-            execute(Uint8Array.of(COMMAND_IDENTIFIER.RELOAD));
+        worker.addEventListener("error", (event) => {
+            console.error("[worker] reload:", event.message);
+            reload();
         });
 
-        w.postMessage({
-            type: "init",
+        worker.postMessage({
+            type: "start",
             payload: {
                 module,
-                memory: S.memory,
-                pointer_coarse: window.matchMedia("(pointer: coarse)").matches,
-                viewport_width_in_px: document.documentElement.clientWidth,
-                viewport_height_in_px: window.innerHeight,
-                rem_in_px,
-                now_in_ms: BigInt(Date.now()),
-                timezone_offset_minutes,
-                color_scheme: preferred_color_scheme(),
-                query: location.search.slice(1),
+                memory: arena.memory,
+                environment: read_environment(),
                 app_url: new URL("app.js?v={version}", APP_DIRECTORY).href,
             },
         });
@@ -508,11 +793,24 @@ async function start() {
     bind();
 }
 
+function read_environment() {
+    return [
+        window.matchMedia("(pointer: coarse)").matches,
+        document.documentElement.clientWidth,
+        window.innerHeight,
+        parseFloat(getComputedStyle(document.documentElement).fontSize),
+        BigInt(Date.now()),
+        -new Date().getTimezoneOffset(),
+        preferred_color_scheme(),
+        location.search.slice(1),
+    ];
+}
+
 async function try_recover_to_worker_thread() {
-    if (!(await sw_registration)) return false;
+    if (!(await service_worker_registration)) return false;
 
     await navigator.serviceWorker.ready.catch(() => {});
-    return execute(Uint8Array.of(COMMAND_IDENTIFIER.RELOAD)) === true;
+    return reload();
 }
 
 function update_device_pixel() {
@@ -520,144 +818,115 @@ function update_device_pixel() {
     matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", update_device_pixel, { once: true });
 }
 
-function drain() {
-    view();
-    for (;;) {
-        const length = copy_and_advance_ring(COMMAND_RING, S.command_frame);
-        if (length === 0) return;
-        execute(S.command_frame.subarray(0, length));
-    }
-}
-
 /**
  * Execute command received from app.
  */
 function execute(frame) {
-    const command_identifier = frame[0];
-    if (command_identifier === COMMAND_IDENTIFIER.ERROR) {
-        const [depth, first] = get_u8(frame, 1);
+    const identifier = u8.decode(frame);
+    if (identifier === COMMAND_IDENTIFIER.ERROR) {
+        const depth = u8.decode(frame);
         const identifiers = [];
-        let next = first;
-        for (let i = 0; i < (depth ?? 0); i++) {
-            let identifier;
-            [identifier, next] = get_u16(frame, next);
-            identifiers.push(identifier);
-        }
-        const [detail] = get_str(frame, next);
-        console.error(`[wasm] error ${identifiers.join(".")}:`, detail ?? "");
+        for (let index = 0; index < depth; index++) identifiers.push(u16.decode(frame));
+        console.error(`[wasm] error ${identifiers.join(".")}:`, str.decode(frame));
         return;
     }
-    if (command_identifier === COMMAND_IDENTIFIER.FETCH) {
-        const [request, after_request] = get_u32(frame, 1);
-        const [method, after_method] = get_u8(frame, after_request);
-        const [path, after_path] = get_str(frame, after_method);
-        const [body] = get_bytes(frame, after_path);
-        if (request === undefined || !METHODS[method] || path === undefined || body === undefined) return;
-        fetch_request(request, METHODS[method], path, body.slice());
+    if (identifier === COMMAND_IDENTIFIER.FETCH) {
+        const request = u32.decode(frame);
+        const method = find_name(METHOD, u8.decode(frame));
+        const path = str.decode(frame);
+        fetch_request(request, method, path, bytes.decode(frame).slice());
         return;
     }
 
-    if (command_identifier === COMMAND_IDENTIFIER.RELOAD) {
-        try {
-            const now_in_ms = Date.now();
-            const log = JSON.parse(sessionStorage.getItem(RELOAD_LOG_KEY) ?? "[]")
-                .filter((time_in_ms) => now_in_ms - time_in_ms < RELOAD_WINDOW_IN_MS);
-            if (log.length >= RELOAD_LIMIT) {
-                console.error("[reload] suppressed:", log.length);
-                return false;
-            }
-            log.push(now_in_ms);
-            sessionStorage.setItem(RELOAD_LOG_KEY, JSON.stringify(log));
-        } catch (err) {
-            console.error("[reload] suppressed:", err);
-            return false;
-        }
-        location.reload();
-        return true;
+    if (identifier === COMMAND_IDENTIFIER.RELOAD) {
+        reload();
+        return;
     }
 
-    if (command_identifier === COMMAND_IDENTIFIER.SET_QUERY_PARAMETER) {
-        const [query] = get_str(frame, 1);
-        if (query === undefined) return;
+    if (identifier === COMMAND_IDENTIFIER.SET_QUERY_PARAMETER) {
         const url = new URL(location.href);
-        url.search = query;
+        url.search = str.decode(frame);
         history.replaceState(history.state, "", url);
         return;
     }
 
-    if (command_identifier === COMMAND_IDENTIFIER.SET_TIMEOUT) {
-        const [request, after_request] = get_u32(frame, 1);
-        const [delay_in_ms] = get_u32(frame, after_request);
-        if (request === undefined || delay_in_ms === undefined) return;
-        setTimeout(() => write_event(encode_timeout_event(S.event_frame, request)), delay_in_ms);
+    if (identifier === COMMAND_IDENTIFIER.SET_TIMEOUT) {
+        const request = u32.decode(frame);
+        const delay_in_ms = u32.decode(frame);
+        setTimeout(() => host.emit(encode_timeout_event(host.event_frame, request)), delay_in_ms);
         return;
     }
 
-    const [id, offset] = get_id(frame, 1);
-    const el = document.getElementById(id);
-    if (!el) return;
-    switch (command_identifier) {
-        case COMMAND_IDENTIFIER.SET_TEXT: el.textContent = get_str(frame, offset)[0] ?? ""; break;
-        case COMMAND_IDENTIFIER.SET_VALUE:
-            if (el !== composing_element) el.value = get_str(frame, offset)[0] ?? "";
+    const element = document.getElementById(id.decode(frame));
+    if (!element) return;
+    switch (identifier) {
+        case COMMAND_IDENTIFIER.SET_TEXT: element.textContent = str.decode(frame); break;
+        case COMMAND_IDENTIFIER.SET_VALUE: {
+            const value = str.decode(frame);
+            if (element !== composing_element) element.value = value;
             break;
+        }
         case COMMAND_IDENTIFIER.SET_ATTRIBUTE: {
-            const [attribute, after] = get_u16(frame, offset);
-            // checked: the attribute is only the default. Once the user has toggled, only the property counts.
-            if (ATTRIBUTES[attribute] === "checked") el.checked = true;
-            else el.setAttribute(ATTRIBUTES[attribute], get_str(frame, after)[0] ?? "");
+            const name = find_name(ATTRIBUTE, u16.decode(frame));
+            set_attribute(element, name, str.decode(frame));
             break;
         }
-        case COMMAND_IDENTIFIER.REMOVE_ATTRIBUTE: {
-            const name = ATTRIBUTES[get_u16(frame, offset)[0]];
-            if (name === "checked") el.checked = false;
-            else if (name === "hidden" && el === document.body) document.fonts.ready.then(() => el.removeAttribute(name));
-            else el.removeAttribute(name);
-            break;
-        }
-        case COMMAND_IDENTIFIER.ADD_CLASS: el.classList.add(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
-        case COMMAND_IDENTIFIER.REMOVE_CLASS: el.classList.remove(CLASS_NAMES[get_u16(frame, offset)[0]]); break;
+        case COMMAND_IDENTIFIER.REMOVE_ATTRIBUTE: remove_attribute(element, find_name(ATTRIBUTE, u16.decode(frame))); break;
+        case COMMAND_IDENTIFIER.ADD_CLASS: element.classList.add(find_name(CLASS_NAME, u16.decode(frame))); break;
+        case COMMAND_IDENTIFIER.REMOVE_CLASS: element.classList.remove(find_name(CLASS_NAME, u16.decode(frame))); break;
         case COMMAND_IDENTIFIER.SET_STYLE: {
-            const [property, after] = get_u16(frame, offset);
-            const [value] = get_style_value(frame, after);
-            if (STYLE_PROPERTIES[property] && value !== undefined) {
-                el.style.setProperty(STYLE_PROPERTIES[property], value);
-            }
+            const name = find_name(STYLE_PROPERTY, u16.decode(frame));
+            element.style.setProperty(name, style_value.decode(frame));
             break;
         }
-        case COMMAND_IDENTIFIER.REMOVE_STYLE: {
-            const name = STYLE_PROPERTIES[get_u16(frame, offset)[0]];
-            if (name) el.style.removeProperty(name);
-            break;
-        }
-        case COMMAND_IDENTIFIER.SHOW_MODAL: el.showModal(); break;
-        case COMMAND_IDENTIFIER.CLOSE: el.close(); break;
-        case COMMAND_IDENTIFIER.FOCUS: el.focus(); break;
-        case COMMAND_IDENTIFIER.JS_FN: js_fn[FN_NAMES[get_u16(frame, offset)[0]]]?.(el); break;
-        case COMMAND_IDENTIFIER.READ_FILE: {
-            const [request] = get_u32(frame, offset);
-            if (request !== undefined) read_file(request, el);
-            break;
-        }
+        case COMMAND_IDENTIFIER.REMOVE_STYLE: element.style.removeProperty(find_name(STYLE_PROPERTY, u16.decode(frame))); break;
+        case COMMAND_IDENTIFIER.SHOW_MODAL: element.showModal(); break;
+        case COMMAND_IDENTIFIER.CLOSE: element.close(); break;
+        case COMMAND_IDENTIFIER.FOCUS: element.focus(); break;
+        case COMMAND_IDENTIFIER.JS_FN: JS_FN[find_name(JS_FN.NAME, u16.decode(frame))](element); break;
+        case COMMAND_IDENTIFIER.READ_FILE: read_file(u32.decode(frame), element); break;
     }
 }
 
-function execute_attribute(command_identifier, id, attribute, value) {
-    const frame = new Uint8Array(EVENT_RING.frame_max);
-    let offset = set_u8(frame, 0, command_identifier);
-    offset = set_id(frame, offset, id);
-    offset = set_u16(frame, offset, ATTRIBUTES.indexOf(attribute));
-    if (value !== undefined) offset = set_str(frame, offset, value);
-    execute(frame.subarray(0, offset));
+function set_attribute(element, name, value) {
+    // checked: the attribute is only the default. Once the user has toggled, only the property counts.
+    if (name === "checked") element.checked = true;
+    else element.setAttribute(name, value);
+}
+
+function remove_attribute(element, name) {
+    if (name === "checked") element.checked = false;
+    else if (name === "hidden" && element === document.body) document.fonts.ready.then(() => element.removeAttribute(name));
+    else element.removeAttribute(name);
+}
+
+function reload() {
+    try {
+        const now_in_ms = Date.now();
+        const log = JSON.parse(sessionStorage.getItem(RELOAD_LOG_KEY) ?? "[]")
+            .filter((time_in_ms) => now_in_ms - time_in_ms < RELOAD_WINDOW_IN_MS);
+        if (log.length >= RELOAD_LIMIT) {
+            console.error("[reload] suppressed:", log.length);
+            return false;
+        }
+        log.push(now_in_ms);
+        sessionStorage.setItem(RELOAD_LOG_KEY, JSON.stringify(log));
+    } catch (error) {
+        console.error("[reload] suppressed:", error);
+        return false;
+    }
+    location.reload();
+    return true;
 }
 
 function toggle_password(checkbox) {
-    execute_attribute(COMMAND_IDENTIFIER.SET_ATTRIBUTE, checkbox.getAttribute("aria-controls"), "type", checkbox.checked ? "text" : "password");
+    const element = document.getElementById(checkbox.getAttribute("aria-controls"));
+    if (element) set_attribute(element, "type", checkbox.checked ? "text" : "password");
 }
 
 async function fetch_request(request, method, path, body) {
     let status;
-    let bytes;
+    let response_body;
     try {
         const response = await fetch(`${API_BASE}${path}`, {
             method,
@@ -667,85 +936,93 @@ async function fetch_request(request, method, path, body) {
                 : {}),
         });
         status = response.status;
-        bytes = new Uint8Array(await response.arrayBuffer());
-    } catch (err) {
+        response_body = new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
         status = 0;
-        bytes = TEXT_ENCODER.encode(String(err?.message ?? err));
+        response_body = TEXT_ENCODER.encode(String(error?.message ?? error));
     }
-    await write_response(request, status, bytes);
+    await emit_response(request, status, response_body);
 }
 
-async function read_file(request, el) {
-    const file = el.files?.[0];
+async function read_file(request, element) {
+    const file = element.files?.[0];
     if (!file) return;
     let status;
-    let bytes;
+    let body;
     try {
-        bytes = new Uint8Array(await file.arrayBuffer());
+        body = new Uint8Array(await file.arrayBuffer());
         status = 200;
-    } catch (err) {
+    } catch (error) {
         status = 0;
-        bytes = TEXT_ENCODER.encode(String(err?.message ?? err));
+        body = TEXT_ENCODER.encode(String(error?.message ?? error));
     }
-    el.value = "";
-    await write_response(request, status, bytes);
+    element.value = "";
+    await emit_response(request, status, body);
 }
 
-async function write_response(request, status, bytes) {
-    const chunk_size = S.event_frame.length - FETCH_HEADER;
+async function emit_response(request, status, body) {
+    const chunk_size = host.event_frame.length - (u8.size + u32.size + u16.size + u8.size + u16.size);
     let offset = 0;
     do {
-        const chunk = bytes.subarray(offset, offset + chunk_size);
+        const chunk = body.subarray(offset, offset + chunk_size);
         offset += chunk.length;
-        const last = offset >= bytes.length;
-        while (!write_event(encode_response_chunk_event(S.event_frame, request, status, last, chunk))) {
+        const last = offset >= body.length;
+        while (!host.emit(encode_response_chunk_event(host.event_frame, request, status, last, chunk))) {
             await new Promise((resolve) => setTimeout(resolve, 0));
         }
-    } while (offset < bytes.length);
+    } while (offset < body.length);
 }
 
-const toast_cycles = new WeakMap();
+const toast_cycle = new WeakMap();
 
-const cancel_toast_cycle = (el) => {
-    const cycle = toast_cycles.get(el);
+function cancel_toast_cycle(element) {
+    const cycle = toast_cycle.get(element);
     if (!cycle) return;
     clearTimeout(cycle.timer);
     cycle.controller.abort();
-};
+}
 
-const js_fn = {
-    copy_text: (el) => {
-        navigator.clipboard.writeText(el.value ?? el.textContent).catch((err) => {
-            console.warn("clipboard write failed:", err);
+const JS_FN = {
+    NAME: [
+        null,
+        "copy_text",
+        "exit_fullscreen",
+        "hide_toast",
+        "request_fullscreen",
+        "show_toast",
+    ],
+    copy_text(element) {
+        navigator.clipboard.writeText(element.value ?? element.textContent).catch((error) => {
+            console.warn("clipboard write failed:", error);
         });
     },
-    exit_fullscreen: () => {
+    exit_fullscreen() {
         if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     },
-    hide_toast: (el) => {
-        cancel_toast_cycle(el);
+    hide_toast(element) {
+        cancel_toast_cycle(element);
         const controller = new AbortController();
         const finish = () => {
             clearTimeout(fallback);
-            el.classList.remove("hide");
-            el.hidden = true;
+            element.classList.remove("hide");
+            element.hidden = true;
         };
-        el.classList.replace("show", "hide");
-        el.addEventListener("transitionend", finish, { once: true, signal: controller.signal });
+        element.classList.replace("show", "hide");
+        element.addEventListener("transitionend", finish, { once: true, signal: controller.signal });
         const fallback = setTimeout(finish, 250);
-        toast_cycles.set(el, { timer: fallback, controller });
+        toast_cycle.set(element, { timer: fallback, controller });
     },
-    request_fullscreen: (el) => {
-        el.requestFullscreen?.()?.catch(() => {});
+    request_fullscreen(element) {
+        element.requestFullscreen?.()?.catch(() => {});
     },
-    show_toast: (el) => {
-        cancel_toast_cycle(el);
-        el.classList.remove("hide");
-        el.hidden = false;
+    show_toast(element) {
+        cancel_toast_cycle(element);
+        element.classList.remove("hide");
+        element.hidden = false;
         requestAnimationFrame(() => requestAnimationFrame(() => {
-            el.classList.add("show");
-            const timer = setTimeout(() => js_fn.hide_toast(el), 3000);
-            toast_cycles.set(el, { timer, controller: new AbortController() });
+            element.classList.add("show");
+            const timer = setTimeout(() => JS_FN.hide_toast(element), 3000);
+            toast_cycle.set(element, { timer, controller: new AbortController() });
         }));
     },
 };
@@ -753,464 +1030,209 @@ const js_fn = {
 /**
  * Send Event to app
  *
- * @param {*} e - Web APIs Event
+ * @param {*} event - Web APIs Event
  */
-function send(e) {
-    const root = root_of(e.target);
-    if (!root && !(e.type.startsWith("key") && [document.body, document.documentElement].includes(e.target))) return;
-    if (e.type === "submit") e.preventDefault();
+function emit_canvas(event) {
+    const root = root_of(event.target);
+    if (!root && !(event.type.startsWith("key") && [document.body, document.documentElement].includes(event.target))) return;
+    if (event.type === "submit") event.preventDefault();
 
-    const client_x = e.clientX ?? 0;
-    const client_y = e.clientY ?? 0;
-    const rect = e.clientX === undefined ? null : root.getBoundingClientRect();
-    write_event(encode_canvas_event(S.event_frame, e, client_x, client_y, rect ? client_x - rect.left : 0, rect ? client_y - rect.top : 0));
+    const client_x = event.clientX ?? 0;
+    const client_y = event.clientY ?? 0;
+    const rectangle = event.clientX === undefined ? null : root.getBoundingClientRect();
+    const frame = encode_canvas_event(host.event_frame, event, client_x, client_y, rectangle ? client_x - rectangle.left : 0, rectangle ? client_y - rectangle.top : 0);
+    if (frame) host.emit(frame);
 }
 
-function send_key(e) {
-    const target = e.target;
-    if (e.isComposing || e.keyCode === 229 || target === composing_element) return;
-    if (e.type === "keydown" && e.key === "Enter" && !e.repeat && (e.ctrlKey || e.metaKey)
+function emit_key(event) {
+    const target = event.target;
+    if (event.isComposing || event.keyCode === 229 || target === composing_element) return;
+    if (event.type === "keydown" && event.key === "Enter" && !event.repeat && (event.ctrlKey || event.metaKey)
         && target instanceof HTMLTextAreaElement && target.form && !target.disabled && !target.readOnly) {
-        e.preventDefault();
+        event.preventDefault();
         target.form.requestSubmit();
         return;
     }
-    send(e);
+    emit_canvas(event);
 }
 
-function send_scroll(e) {
-    if (e.target === document) {
-        write_event(encode_scroll_event(S.event_frame, window.scrollX, window.scrollY));
+function emit_scroll(event) {
+    if (event.target === document) {
+        host.emit(encode_scroll_event(host.event_frame, window.scrollX, window.scrollY));
         return;
     }
-    if (!root_of(e.target)) return;
+    if (!root_of(event.target)) return;
 
-    write_event(encode_canvas_event(S.event_frame, e, e.target.scrollLeft, e.target.scrollTop, 0, 0));
+    const frame = encode_canvas_event(host.event_frame, event, event.target.scrollLeft, event.target.scrollTop, 0, 0);
+    if (frame) host.emit(frame);
 }
 
-function key_index(e) {
-    const key = e.key?.length === 1 ? e.key.toLowerCase() : e.key;
-    return Math.max(KEY_NAMES.indexOf(key), 0);
+function key_number(event) {
+    const key = event.key?.length === 1 ? event.key.toLowerCase() : event.key;
+    return find_number(KEY_NAME, key);
 }
 
-function button_index(e) {
-    if (!(e instanceof PointerEvent)) return 0;
-    return BUTTON_RANKS.indexOf(BUTTONS[e.button]) + 1;
+function button_number(event) {
+    if (!(event instanceof PointerEvent)) return 0;
+    return POINTER_BUTTON_RANK.indexOf(POINTER_BUTTON[event.button]) + 1;
 }
 
-function key_flags(e) {
-    return button_index(e)
-        | (e.altKey ? 1 << 2 : 0)
-        | (e.ctrlKey ? 1 << 3 : 0)
-        | (e.metaKey ? 1 << 4 : 0)
-        | (e.repeat ? 1 << 5 : 0)
-        | (e.shiftKey ? 1 << 6 : 0);
+function key_flags(event) {
+    return button_number(event)
+        | (event.altKey ? 1 << 2 : 0)
+        | (event.ctrlKey ? 1 << 3 : 0)
+        | (event.metaKey ? 1 << 4 : 0)
+        | (event.repeat ? 1 << 5 : 0)
+        | (event.shiftKey ? 1 << 6 : 0);
 }
 
 function root_of(target) {
-    return ROOTS.find(r => r && r.contains(target));
+    return ROOT.find((root) => root && root.contains(target));
 }
 
-function event_value(e) {
-    if (e.type === "paste") return e.clipboardData?.getData("text/plain") ?? "";
-    if (e.target instanceof HTMLFormElement) {
-        return new URLSearchParams(new FormData(e.target)).toString();
+function event_value(event) {
+    if (event.type === "paste") return event.clipboardData?.getData("text/plain") ?? "";
+    if (event.target instanceof HTMLFormElement) {
+        return new URLSearchParams(new FormData(event.target)).toString();
     }
-    return e.target.value ?? "";
+    return event.target.value ?? "";
 }
 
-function encode_canvas_event(frame, e, client_x, client_y, local_x, local_y) {
-    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.CANVAS);
-    offset = set_u8(frame, offset, Math.max(EVENT_TYPES.indexOf(e.type), 0));
-    offset = set_id(frame, offset, e.target.id ?? "");
-    offset = set_u8(frame, offset, key_index(e));
-    offset = set_u8(frame, offset, key_flags(e));
-    offset = set_str(frame, offset, event_value(e));
-    offset = set_f32(frame, offset, client_x);
-    offset = set_f32(frame, offset, client_y);
-    offset = set_f32(frame, offset, local_x);
-    offset = set_f32(frame, offset, local_y);
-    offset = set_f64(frame, offset, e.timeStamp ?? 0);
-    offset = set_u32(frame, offset, e.pointerId ?? 0);
-    return frame.subarray(0, offset);
+function encode_canvas_event(destination, event, client_x, client_y, local_x, local_y) {
+    const frame = new Frame(destination);
+    u8.encode(frame, EVENT_IDENTIFIER.CANVAS);
+    u8.encode(frame, find_number(EVENT_TYPE, event.type));
+    id.encode(frame, event.target.id ?? "");
+    u8.encode(frame, key_number(event));
+    u8.encode(frame, key_flags(event));
+    const value = TEXT_ENCODER.encode(event_value(event));
+    const value_max = frame.bytes.length - frame.offset - u16.size - 4 * f32.size - f64.size - u32.size;
+    if (value.length > value_max) {
+        console.error(`[host] ${event.type} value: ${value.length} > ${value_max}`);
+        return undefined;
+    }
+    bytes.encode(frame, value);
+    f32.encode(frame, client_x);
+    f32.encode(frame, client_y);
+    f32.encode(frame, local_x);
+    f32.encode(frame, local_y);
+    f64.encode(frame, event.timeStamp ?? 0);
+    u32.encode(frame, event.pointerId ?? 0);
+    return frame.head();
 }
 
-function encode_resize_event(frame, width, height) {
-    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.RESIZE);
-    offset = set_f32(frame, offset, width);
-    offset = set_f32(frame, offset, height);
-    return frame.subarray(0, offset);
+function encode_resize_event(destination, width, height) {
+    const frame = new Frame(destination);
+    u8.encode(frame, EVENT_IDENTIFIER.RESIZE);
+    f32.encode(frame, width);
+    f32.encode(frame, height);
+    return frame.head();
 }
 
-function encode_scroll_event(frame, x, y) {
-    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.SCROLL);
-    offset = set_f32(frame, offset, x);
-    offset = set_f32(frame, offset, y);
-    return frame.subarray(0, offset);
+function encode_scroll_event(destination, x, y) {
+    const frame = new Frame(destination);
+    u8.encode(frame, EVENT_IDENTIFIER.SCROLL);
+    f32.encode(frame, x);
+    f32.encode(frame, y);
+    return frame.head();
 }
 
-function encode_visibility_event(frame, state) {
-    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.VISIBILITY);
-    offset = set_u8(frame, offset, Math.max(VISIBILITY_STATES.indexOf(state), 0));
-    return frame.subarray(0, offset);
+function encode_visibility_event(destination, state) {
+    const frame = new Frame(destination);
+    u8.encode(frame, EVENT_IDENTIFIER.VISIBILITY);
+    u8.encode(frame, find_number(VISIBILITY_STATE, state));
+    return frame.head();
 }
 
-function encode_fullscreen_event(frame, type) {
-    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.FULLSCREEN);
-    offset = set_u8(frame, offset, Math.max(FULLSCREEN_EVENTS.indexOf(type), 0));
-    return frame.subarray(0, offset);
+function encode_fullscreen_event(destination, type) {
+    const frame = new Frame(destination);
+    u8.encode(frame, EVENT_IDENTIFIER.FULLSCREEN);
+    u8.encode(frame, find_number(FULLSCREEN_EVENT, type));
+    return frame.head();
 }
 
-function encode_response_chunk_event(frame, request, status, last, bytes) {
-    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.RESPONSE_CHUNK);
-    offset = set_u32(frame, offset, request);
-    offset = set_u16(frame, offset, status);
-    offset = set_u8(frame, offset, last ? 1 : 0);
-    offset = set_bytes(frame, offset, bytes);
-    return frame.subarray(0, offset);
+function encode_response_chunk_event(destination, request, status, last, chunk) {
+    const frame = new Frame(destination);
+    u8.encode(frame, EVENT_IDENTIFIER.RESPONSE_CHUNK);
+    u32.encode(frame, request);
+    u16.encode(frame, status);
+    u8.encode(frame, last ? 1 : 0);
+    bytes.encode(frame, chunk);
+    return frame.head();
 }
 
-function encode_page_hide_event(frame) {
-    const offset = set_u8(frame, 0, EVENT_IDENTIFIER.PAGE_HIDE);
-    return frame.subarray(0, offset);
+function encode_page_hide_event(destination) {
+    const frame = new Frame(destination);
+    u8.encode(frame, EVENT_IDENTIFIER.PAGE_HIDE);
+    return frame.head();
 }
 
-function encode_timeout_event(frame, request) {
-    let offset = set_u8(frame, 0, EVENT_IDENTIFIER.TIMEOUT);
-    offset = set_u32(frame, offset, request);
-    return frame.subarray(0, offset);
-}
-
-/**
- * Write 1 event and call_app.
- *
- * @param {Uint8Array} frame
- * @returns {boolean} result
- */
-function write_event(frame) {
-    view();
-    if (!write_ring(EVENT_RING, frame)) return false;
-
-    Atomics.notify(S.int32, (S.arena_offset + EVENT_RING.start) >> 2);
-    S.call_app();
-    return true;
+function encode_timeout_event(destination, request) {
+    const frame = new Frame(destination);
+    u8.encode(frame, EVENT_IDENTIFIER.TIMEOUT);
+    u32.encode(frame, request);
+    return frame.head();
 }
 
 function bind() {
-    bind_style(S.style);
-    const EVENTS = [
+    bind_style();
+    for (const type of [
         "change", "click", "contextmenu", "copy", "cut", "focusin", "focusout", "input",
         "paste", "pointercancel", "pointerdown", "pointerup", "submit"
-    ];
-    for (const type of EVENTS) {
-        document.addEventListener(type, send);
+    ]) {
+        document.addEventListener(type, emit_canvas);
     }
     for (const type of ["cancel", "close"]) {
-        document.addEventListener(type, send, true);
+        document.addEventListener(type, emit_canvas, true);
     }
-    document.addEventListener("pointermove", send, { passive: true });
+    document.addEventListener("pointermove", emit_canvas, { passive: true });
 
-    document.addEventListener("focusin", (e) => {
-        if (e.target.matches('input[inputmode="numeric"][maxlength]')) e.target.select();
+    document.addEventListener("focusin", (event) => {
+        if (event.target.matches('input[inputmode="numeric"][maxlength]')) event.target.select();
     });
 
-    document.addEventListener("change", (e) => {
-        if (e.target.matches(PASSWORD_TOGGLE)) toggle_password(e.target);
+    document.addEventListener("change", (event) => {
+        if (event.target.matches(PASSWORD_TOGGLE)) toggle_password(event.target);
     });
-    document.addEventListener("close", (e) => {
-        for (const checkbox of e.target.querySelectorAll(PASSWORD_TOGGLE)) {
+    document.addEventListener("close", (event) => {
+        for (const checkbox of event.target.querySelectorAll(PASSWORD_TOGGLE)) {
             if (!checkbox.checked) continue;
-            execute_attribute(COMMAND_IDENTIFIER.REMOVE_ATTRIBUTE, checkbox.id, "checked");
+            remove_attribute(checkbox, "checked");
             toggle_password(checkbox);
         }
     }, true);
 
-    document.addEventListener("compositionstart", (e) => { composing_element = e.target; });
+    document.addEventListener("compositionstart", (event) => { composing_element = event.target; });
     document.addEventListener("compositionend", () => { composing_element = null; });
     document.addEventListener("focusout", () => { composing_element = null; });
     for (const type of ["keydown", "keyup"]) {
-        document.addEventListener(type, send_key);
+        document.addEventListener(type, emit_key);
     }
 
     let resize_timer;
     window.addEventListener("resize", () => {
         clearTimeout(resize_timer);
         resize_timer = setTimeout(() => {
-            write_event(encode_resize_event(S.event_frame, document.documentElement.clientWidth, window.innerHeight));
+            host.emit(encode_resize_event(host.event_frame, document.documentElement.clientWidth, window.innerHeight));
         }, 100);
     });
 
-    document.addEventListener("scroll", send_scroll, { capture: true, passive: true });
+    document.addEventListener("scroll", emit_scroll, { capture: true, passive: true });
 
-    window.addEventListener("pagehide", (e) => {
-        if (e.persisted) return;
-        write_event(encode_page_hide_event(S.event_frame));
+    window.addEventListener("pagehide", (event) => {
+        if (event.persisted) return;
+        host.emit(encode_page_hide_event(host.event_frame));
     });
 
-    for (const type of FULLSCREEN_EVENTS.slice(1)) {
-        document.addEventListener(type, (e) => {
-            write_event(encode_fullscreen_event(S.event_frame, e.type));
+    for (const type of FULLSCREEN_EVENT.slice(1)) {
+        document.addEventListener(type, (event) => {
+            host.emit(encode_fullscreen_event(host.event_frame, event.type));
         });
     }
 
     document.addEventListener("visibilitychange", () => {
-        write_event(encode_visibility_event(S.event_frame, document.visibilityState));
+        host.emit(encode_visibility_event(host.event_frame, document.visibilityState));
     });
-}
-
-/**
- * Rebuilds the typed array views and returns S if the buffer changed.
- *
- * Non-shared memory detaches `buffer` on `memory.grow`, so identity is
- * checked on every reference. The comparison itself is a single check.
- *
- * @returns {object} S
- */
-function view() {
-    const buffer = S.memory.buffer;
-    if (buffer !== S.buffer) {
-        S.buffer = buffer;
-        S.int32 = new Int32Array(buffer);
-        S.uint8 = new Uint8Array(buffer);
-        S.data_view = new DataView(buffer);
-    }
-    return S;
-}
-
-/**
- * @param {{start: number, data_size: number, frame_max: number}} ring
- * @param {Uint8Array} source - frame to write
- * @returns {boolean} whether it was appended
- */
-function write_ring(ring, source) {
-    const { data_size, frame_max } = ring;
-    if (source.length > frame_max) throw new RangeError("frame too large");
-
-    const start = S.arena_offset + ring.start;
-    const data = S.arena_offset + ring.start + DATA_OFFSET;
-    const write_index = start >> 2;
-    const read_index = (start + COUNTER_READ_OFFSET) >> 2;
-
-    const size = LENGTH_PREFIX + Math.ceil(source.length / ALIGNMENT) * ALIGNMENT;
-    let write = Atomics.load(S.int32, write_index) >>> 0;
-    const read = Atomics.load(S.int32, read_index) >>> 0;
-    let used = (write - read) >>> 0;
-    let position = write & (data_size - 1);
-
-    const tail = data_size - position;
-    if (size > tail) {
-        if (used + tail > data_size) return false;
-        S.data_view.setUint32(data + position, PADDING_MARK, true);
-        write = (write + tail) >>> 0;
-        Atomics.store(S.int32, write_index, write | 0);
-        used += tail;
-        position = 0;
-    }
-    if (used + size > data_size) return false;
-
-    const offset = data + position;
-    S.data_view.setUint32(offset, source.length, true);
-    S.uint8.set(source, offset + LENGTH_PREFIX);
-
-    Atomics.store(S.int32, write_index, ((write + size) >>> 0) | 0);
-    return true;
-}
-
-/**
- * @param {{start: number, data_size: number, frame_max: number}} ring
- * @param {Uint8Array} destination - copy destination
- * @returns {number} bytes copied
- */
-function copy_and_advance_ring(ring, destination) {
-    const { data_size, frame_max } = ring;
-    const start = S.arena_offset + ring.start;
-    const data = S.arena_offset + ring.start + DATA_OFFSET;
-    const write_index = start >> 2;
-    const read_index = (start + COUNTER_READ_OFFSET) >> 2;
-
-    let read = Atomics.load(S.int32, read_index) >>> 0;
-    for (;;) {
-        const write = Atomics.load(S.int32, write_index) >>> 0;
-        if (read === write) return 0;
-
-        const position = read & (data_size - 1);
-        const offset = data + position;
-        const header = S.data_view.getUint32(offset, true);
-        if (header === PADDING_MARK) {
-            read = (read + data_size - position) >>> 0;
-            Atomics.store(S.int32, read_index, read | 0);
-            continue;
-        }
-
-        // Even if the length prefix is corrupt, this stays inside the region.
-        const length = Math.min(header, frame_max, data_size - position - LENGTH_PREFIX);
-        destination.set(S.uint8.subarray(offset + LENGTH_PREFIX, offset + LENGTH_PREFIX + length));
-
-        const size = LENGTH_PREFIX + Math.ceil(length / ALIGNMENT) * ALIGNMENT;
-        Atomics.store(S.int32, read_index, ((read + size) >>> 0) | 0);
-        return length;
-    }
-}
-
-function view_of(frame) {
-    return new DataView(frame.buffer, frame.byteOffset, frame.length);
-}
-
-function reserve(frame, offset, count) {
-    if (offset + count > frame.length) {
-        throw new RangeError(`frame too large: ${offset + count} > ${frame.length}`);
-    }
-}
-
-function set_u8(frame, offset, value) {
-    reserve(frame, offset, 1);
-    frame[offset] = value;
-    return offset + 1;
-}
-
-function set_u16(frame, offset, value) {
-    reserve(frame, offset, 2);
-    view_of(frame).setUint16(offset, value, true);
-    return offset + 2;
-}
-
-function set_u32(frame, offset, value) {
-    reserve(frame, offset, 4);
-    view_of(frame).setUint32(offset, value, true);
-    return offset + 4;
-}
-
-function set_f32(frame, offset, value) {
-    reserve(frame, offset, 4);
-    view_of(frame).setFloat32(offset, value, true);
-    return offset + 4;
-}
-
-function set_f64(frame, offset, value) {
-    reserve(frame, offset, 8);
-    view_of(frame).setFloat64(offset, value, true);
-    return offset + 8;
-}
-
-function set_bytes(frame, offset, bytes) {
-    reserve(frame, offset, 2 + bytes.length);
-    offset = set_u16(frame, offset, bytes.length);
-    frame.set(bytes, offset);
-    return offset + bytes.length;
-}
-
-function set_str(frame, offset, value) {
-    return set_bytes(frame, offset, TEXT_ENCODER.encode(value));
-}
-
-function set_id(frame, offset, value) {
-    if (!value) return set_u8(frame, offset, 0);
-    const segments = value.split("_");
-    offset = set_u8(frame, offset, segments.length);
-    for (const segment of segments) {
-        const dash = segment.lastIndexOf("-");
-        const number = dash < 0 ? NaN : Number(segment.slice(dash + 1));
-        const tag = Number.isInteger(number) ? segment.slice(0, dash) : segment;
-        offset = set_u8(frame, offset, Math.max(0, TAGS.indexOf(tag)));
-        offset = set_u16(frame, offset, Number.isInteger(number) ? number : 0);
-    }
-    return offset;
-}
-
-function get_u8(frame, offset) {
-    if (offset + 1 > frame.length) return [undefined, offset];
-    return [frame[offset], offset + 1];
-}
-
-function get_u16(frame, offset) {
-    if (offset + 2 > frame.length) return [undefined, offset];
-    return [view_of(frame).getUint16(offset, true), offset + 2];
-}
-
-function get_u32(frame, offset) {
-    if (offset + 4 > frame.length) return [undefined, offset];
-    return [view_of(frame).getUint32(offset, true), offset + 4];
-}
-
-function get_i32(frame, offset) {
-    if (offset + 4 > frame.length) return [undefined, offset];
-    return [view_of(frame).getInt32(offset, true), offset + 4];
-}
-
-function get_f32(frame, offset) {
-    if (offset + 4 > frame.length) return [undefined, offset];
-    return [view_of(frame).getFloat32(offset, true), offset + 4];
-}
-
-function get_bytes(frame, offset) {
-    const [length, start] = get_u16(frame, offset);
-    if (length === undefined || start + length > frame.length) return [undefined, offset];
-    return [frame.subarray(start, start + length), start + length];
-}
-
-function get_str(frame, offset) {
-    const [bytes, next] = get_bytes(frame, offset);
-    return bytes === undefined ? [undefined, offset] : [TEXT_DECODER.decode(bytes), next];
-}
-
-function get_style_value(frame, offset) {
-    const [tag, start] = get_u8(frame, offset);
-    switch (tag) {
-        case 1: {
-            const [value, next] = get_i32(frame, start);
-            return value === undefined ? [undefined, offset] : [String(value), next];
-        }
-        case 2: {
-            const [keyword, next] = get_u16(frame, start);
-            const name = STYLE_KEYWORDS[keyword];
-            return name ? [name, next] : [undefined, offset];
-        }
-        case 3: {
-            const [value, after] = get_f32(frame, start);
-            const [unit, next] = get_u8(frame, after);
-            const name = STYLE_UNITS[unit];
-            return value === undefined || !name ? [undefined, offset] : [`${value}${name}`, next];
-        }
-        case 4: {
-            const [count, first] = get_u8(frame, start);
-            if (count === undefined) return [undefined, offset];
-            const parts = [];
-            let next = first;
-            for (let i = 0; i < count; i++) {
-                let part;
-                [part, next] = get_style_value(frame, next);
-                if (part === undefined) return [undefined, offset];
-                parts.push(part);
-            }
-            return [parts.join(" "), next];
-        }
-        case 5: {
-            const [value, next] = get_f32(frame, start);
-            return value === undefined ? [undefined, offset] : [String(value), next];
-        }
-        case 6: {
-            const [text, next] = get_str(frame, start);
-            return text === undefined ? [undefined, offset] : [text, next];
-        }
-        default:
-            return [undefined, offset];
-    }
-}
-
-function get_id(frame, offset) {
-    const [count, start] = get_u8(frame, offset);
-    if (count === undefined) return ["", offset];
-    const segments = [];
-    let next = start;
-    for (let i = 0; i < count; i++) {
-        let tag, number;
-        [tag, next] = get_u8(frame, next);
-        [number, next] = get_u16(frame, next);
-        if (number === undefined) return ["", offset];
-        const name = TAGS[tag] ?? "";
-        segments.push(number === 0 ? name : `${name}-${number}`);
-    }
-    return [segments.join("_"), next];
 }
 
 function preferred_color_scheme() {
