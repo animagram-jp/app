@@ -23,7 +23,7 @@ use crate::{
         store::{self, Persistence},
     },
     file_store::{FileStore, Mount, StoreId},
-    host::{Attribute, CanvasEvent, Command, EventType, dom::Id},
+    host::{Attribute, Command, ElementEvent, EventType, dom::Id},
     object::{self, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart},
     time::{Format, Stamp, Unit, display},
 };
@@ -277,9 +277,9 @@ impl<S: Mount> event::Handler for Handler<S> {
         (vec![], self.import(&response.body))
     }
 
-    fn process_canvas(
+    fn process_element(
         &mut self,
-        event: &CanvasEvent,
+        event: &ElementEvent,
         _pointer: &Pointer,
     ) -> (Vec<Event>, Vec<Command>) {
         let page = Page::from_dom(&event.id);
@@ -565,7 +565,7 @@ mod tests {
         while ARENA.read_ring(COMMAND_RING, |_| ()).is_some() {}
 
         let mut frame = Vec::new();
-        frame.push(init_js::event("CANVAS"));
+        frame.push(init_js::event("ELEMENT"));
         frame.push(CLICK);
         Page::Toast(ToastPart::Slot(1)).to_dom().encode(&mut frame);
         frame.push(0);
@@ -730,7 +730,7 @@ mod handler_tests {
             String::new(),
         ));
         let english = Language::En(En::Gb);
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Page::LanguageOption(english).to_dom(),
@@ -744,7 +744,7 @@ mod handler_tests {
         assert_eq!(handler.language, english);
         let redrawn = commands.len();
         assert!(redrawn > 1);
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Page::LanguageOption(Language::Ja).to_dom(),
@@ -771,10 +771,10 @@ mod handler_tests {
             String::new(),
         ));
         assert!(
-            process_canvas(&mut handler, EventType::Click, Page::Sheet.to_dom(), "").1.is_empty()
+            process_element(&mut handler, EventType::Click, Page::Sheet.to_dom(), "").1.is_empty()
         );
         assert!(
-            process_canvas(&mut handler, EventType::Click, Page::Dice.to_dom(), "").1.is_empty()
+            process_element(&mut handler, EventType::Click, Page::Dice.to_dom(), "").1.is_empty()
         );
     }
     const SAMPLE: &str = r#"{ "Profile": { "Name": "鏖" }, "Wealth": {} }"#;
@@ -845,7 +845,7 @@ mod handler_tests {
             Some(true)
         );
         assert!(matches!(
-            process_canvas(&mut handler, EventType::Change, Page::Import.to_dom(), "").1.as_slice(),
+            process_element(&mut handler, EventType::Change, Page::Import.to_dom(), "").1.as_slice(),
             [Command::ReadFile { id, request: IMPORT_REQUEST }] if *id == Page::Import.to_dom()
         ));
     }
@@ -892,7 +892,7 @@ mod handler_tests {
         let name_input = Profile::Name.dom()[1].clone();
         assert!(written.contains(&(name_input, String::from("鏖"))));
 
-        let (events, commands) = process_canvas(
+        let (events, commands) = process_element(
             &mut handler,
             EventType::Change,
             Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
@@ -925,7 +925,7 @@ mod handler_tests {
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
         let mut handler = ready();
         handler.process_response(&response(STATUS_OK));
-        process_canvas(
+        process_element(
             &mut handler,
             EventType::Change,
             Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
@@ -934,7 +934,7 @@ mod handler_tests {
         handler.investigator = Record::new(Investigator::ZERO);
         let (_, commands) = handler.initial_draw();
         assert_eq!(options(&commands)[0], (1, String::from("鏖")));
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Page::InvestigatorOption(1).to_dom(),
@@ -945,7 +945,7 @@ mod handler_tests {
             Some(Command::SetText { id, value }) if *id == Page::Investigator.to_dom() && value == "鏖"));
         assert_eq!(handler.investigator.name, "鏖");
         assert!(
-            process_canvas(
+            process_element(
                 &mut handler,
                 EventType::Click,
                 Page::InvestigatorOption(2).to_dom(),
@@ -1025,18 +1025,18 @@ mod handler_tests {
         assert_eq!(MemoryStore::new(disk).unwrap().get(1), Some(&b"kept"[..]));
     }
 
-    fn process_canvas(
+    fn process_element(
         handler: &mut Handler<MemoryStore>,
         event_type: EventType,
         id: dom::Id,
         value: &str,
     ) -> (Vec<Event>, Vec<Command>) {
-        let event = CanvasEvent { value: String::from(value), ..canvas_event(event_type, id) };
-        handler.process_canvas(&event, &Pointer::NONE)
+        let event = ElementEvent { value: String::from(value), ..element_event(event_type, id) };
+        handler.process_element(&event, &Pointer::NONE)
     }
 
-    fn canvas_event(event_type: EventType, id: dom::Id) -> CanvasEvent {
-        CanvasEvent {
+    fn element_event(event_type: EventType, id: dom::Id) -> ElementEvent {
+        ElementEvent {
             event_type,
             id,
             key: KeyName::Other,
@@ -1127,7 +1127,7 @@ mod handler_tests {
                 };
                 let commands = match rng.below(7) {
                     0 if !open => {
-                        let commands = process_canvas(
+                        let commands = process_element(
                             &mut handler,
                             EventType::Change,
                             Page::Unlock.to_dom(),
@@ -1150,11 +1150,11 @@ mod handler_tests {
                     }
                     1 => {
                         open = false;
-                        process_canvas(&mut handler, EventType::Close, Page::Dialog.to_dom(), "").1
+                        process_element(&mut handler, EventType::Close, Page::Dialog.to_dom(), "").1
                     }
                     2 | 3 => {
                         let (query, valid, create) = queries[rng.below(queries.len())];
-                        let commands = process_canvas(
+                        let commands = process_element(
                             &mut handler,
                             EventType::Submit,
                             Page::Form.to_dom(),

@@ -30,7 +30,7 @@ const COMMAND_IDENTIFIER = Object.freeze({
 });
 
 const EVENT_IDENTIFIER = Object.freeze({
-    CANVAS: 1,
+    ELEMENT: 1,
     RESIZE: 2,
     SCROLL: 3,
     VISIBILITY: 4,
@@ -786,7 +786,7 @@ const JS_FN = {
  *
  * @param {*} event - Web APIs Event
  */
-function emit_canvas(event) {
+function emit_element(event) {
     const root = root_of(event.target);
     if (!root && !(event.type.startsWith("key") && [document.body, document.documentElement].includes(event.target))) return;
     if (event.type === "submit") event.preventDefault();
@@ -794,7 +794,7 @@ function emit_canvas(event) {
     const client_x = event.clientX ?? 0;
     const client_y = event.clientY ?? 0;
     const rectangle = event.clientX === undefined ? null : root.getBoundingClientRect();
-    const frame = encode_canvas_event(host.event_frame, event, client_x, client_y, rectangle ? client_x - rectangle.left : 0, rectangle ? client_y - rectangle.top : 0);
+    const frame = encode_element_event(host.event_frame, event, client_x, client_y, rectangle ? client_x - rectangle.left : 0, rectangle ? client_y - rectangle.top : 0);
     if (frame) host.emit(frame);
 }
 
@@ -807,7 +807,7 @@ function emit_key(event) {
         target.form.requestSubmit();
         return;
     }
-    emit_canvas(event);
+    emit_element(event);
 }
 
 function emit_scroll(event) {
@@ -817,7 +817,7 @@ function emit_scroll(event) {
     }
     if (!root_of(event.target)) return;
 
-    const frame = encode_canvas_event(host.event_frame, event, event.target.scrollLeft, event.target.scrollTop, 0, 0);
+    const frame = encode_element_event(host.event_frame, event, event.target.scrollLeft, event.target.scrollTop, 0, 0);
     if (frame) host.emit(frame);
 }
 
@@ -852,9 +852,9 @@ function event_value(event) {
     return event.target.value ?? "";
 }
 
-function encode_canvas_event(destination, event, client_x, client_y, local_x, local_y) {
+function encode_element_event(destination, event, client_x, client_y, local_x, local_y) {
     const frame = new Frame(destination);
-    u8.encode(frame, EVENT_IDENTIFIER.CANVAS);
+    u8.encode(frame, EVENT_IDENTIFIER.ELEMENT);
     u8.encode(frame, find_number(EVENT_TYPE, event.type));
     id.encode(frame, event.target.id ?? "");
     u8.encode(frame, key_number(event));
@@ -934,12 +934,12 @@ function bind() {
         "change", "click", "contextmenu", "copy", "cut", "focusin", "focusout", "input",
         "paste", "pointercancel", "pointerdown", "pointerup", "submit"
     ]) {
-        document.addEventListener(type, emit_canvas);
+        document.addEventListener(type, emit_element);
     }
     for (const type of ["cancel", "close"]) {
-        document.addEventListener(type, emit_canvas, true);
+        document.addEventListener(type, emit_element, true);
     }
-    document.addEventListener("pointermove", emit_canvas, { passive: true });
+    document.addEventListener("pointermove", emit_element, { passive: true });
 
     document.addEventListener("focusin", (event) => {
         if (event.target.matches('input[inputmode="numeric"][maxlength]')) event.target.select();

@@ -19,7 +19,6 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 - データは[u8]として定義し、比較は幅を固定したbit rangeをuN(Nは8の倍数に限らない)のscalarとして解釈して行う。タプル・配列・derive(Ord)の辞書順(先頭が最上位)で比較しない。
 - 整数演算のオーバーフローは、全profileで`overflow-checks = true`としてpanicで検出する。素の算術演算子は、オーバーフローしないことを不変条件として表す。
 - オーバーフローしうる演算は、剰余算が仕様のものは`wrapping_*`、外部入力に依存し失敗を返すものは`checked_*`、境界値で止めるものは`saturating_*`から選択する。
-- プロジェクト内で定義する全ての語彙は、英語(または対応する言語)の語義語源に適うかを適切さの基準とし、これをCSなど、より狭い文脈の含意より優先する。プロジェクトを構成する語彙集合は、プロジェクトのどの段階でも常に最適な構成への構造的修正を検討・実行し続ける。[Schema.md](./reference/Schema.md)を参照。
 - hrefの値は、相対パスは"./"または"../"、絶対パスは"/"で必ず始める。原則、相対パスに統一する。
 - HTMLは各アプリごとにindex.html 1ファイル完結とする。
 - FOUC防止のためHTMLのbodyにhidden属性を付与しておくのが望ましい。
@@ -29,6 +28,11 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 - HTMLの記述順と、レンダリング時のデフォルトの配置・挙動の方向は一致しなければならない。
 - 将来的な集合内の列操作向けSoAレイアウトに必要な並びとストライド設計は、bit.rsの外で行う。
 
+## Naming
+
+- プロジェクト内で定義する全ての語彙は、英語(または対応する言語)の語義語源に適うかを適切さの基準とし、コンピューターサイエンスなど、より狭い文脈の含意より優先する。プロジェクトを構成する語彙集合は、プロジェクトのどの段階でも常に最適な構成への構造的修正を検討・実行し続ける。[Schema.md](./reference/Schema.md)を参照。
+- 変数には、略語を用いない。但し、関数定義内、matchやiterator処理, コンビネーターに渡すクロージャでは、最初の小文字一文字で表してよい。プロトコル・規格が定める略称(IP, MAC, TCP, TTL, DNS, DER, APDU, SW1 など)は固有名として扱い、略語の禁止に含めない。
+
 # Links
 
 - [Debug link with eruda (dev tools)](https://app.animagram.jp/?eruda)
@@ -36,9 +40,9 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 # Commands
 
 - Setup: `rustup toolchain install` (Require nightly)
-- Format: `cargo fmt`
-- Checker: `cargo clippy --all-targets --all-features`
-- Checker (wasm): `RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
+- Formatting: `cargo fmt`
+- Check: `cargo clippy --all-targets --all-features`
+- Check (wasm): `RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
 - Download from animagram-jp/css: `sh reference/css.sh` (`VERSION`と`SHA256`を固定し、`reference/build.sh`も実行する)
 
 ## Test
@@ -185,11 +189,11 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | distribution/init.js | ブラウザ側のhost。`Host::{serve, drain, emit}`、`execute`(コマンドの実行)、DOMイベントからeventフレームへの`encode`、host.rsと対応する語彙の表。 |
 | host.rs | ホストとの境界。Command, Eventのフレーム形式(`COMMAND_IDENTIFIER` / `EVENT_IDENTIFIER`)、DOM語彙(dom::Id、Attribute、StyleProperty など)。 |
 |-|-|
-| event.rs | appが受け取るeventの型(Canvas / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`. |
+| event.rs | appが受け取るeventの型(Element / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`. |
 | credential.rs | 認証プロトコル。email の正規化、`salt` / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
 | vault.rs | `root_key` の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、`identifier` を AAD に束ねる)。 |
 |-|-|
-| coc7th.rs, coc7th/ | CoC7thアプリ。coc7th.rs(`Kind`)、investigator(`object::Body`を実装する`Investigator`。`Score`(能力値)、`Points`(技能の各ポイント、`SkillValue`のbit配置で直列化)、`Specialty` / `Specialization`(専門分野と自由記入の技能)、`Memo`を本体に持つ。`Section`, `Profile`, `Characteristic`, `SecondaryAttribute`, `Skill`, `Backstory`などのenumは、言語別の`display`とDOM id の`number` / `row` / `dom`を定義する。`Dice`と`dice`(表示・ロール)を含む)、import(JSONから`Record<Investigator>`を組む)、handler(canvasを操作する、ドメイン固有のステートを持つHandler定義。`Record<Investigator>`のフィールドとhostのdom::Idを相互にバルクマッピングして、canvasと内部データを相互変換する)、roll(ロール種別と成功度) |
+| coc7th.rs, coc7th/ | CoC7thアプリ。coc7th.rs(`Kind`)、investigator(`object::Body`を実装する`Investigator`。`Score`(能力値)、`Points`(技能の各ポイント、`SkillValue`のbit配置で直列化)、`Specialty` / `Specialization`(専門分野と自由記入の技能)、`Memo`を本体に持つ。`Section`, `Profile`, `Characteristic`, `SecondaryAttribute`, `Skill`, `Backstory`などのenumは、言語別の`display`とDOM id の`number` / `row` / `dom`を定義する。`Dice`と`dice`(表示・ロール)を含む)、import(JSONから`Record<Investigator>`を組む)、handler(DOMを操作する、ドメイン固有のステートを持つHandler定義。`Record<Investigator>`のフィールドとhostのdom::Idを相互にバルクマッピングして、DOMと内部データを相互変換する)、roll(ロール種別と成功度) |
 | calendar.rs, calendar/ | カレンダーアプリ(feature `calendar`)。calendar.rs(`Kind`, `Parent`と、`object::Body`を実装する`Tag` / `Appointment`、`Appointment`が持つ`Cell`(`day`と`Spatial`)、`tags`(`position`の昇順。0はNoneとして末尾。同値は保存順) / `check`、JSONの`import` / `export`、`parse_time` / `parse_date`。FileStoreのidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う)、grid / target(座標・レーン・DOM対応)、handler(`Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断はhandler)。 |
 |-|-|
 | server/ | [Server.md](./reference/Server.md). feature `meet, sync`, feature `server`: `account, app, event, handler, host, http, session, Principal, Action, Resource, authorize`. |

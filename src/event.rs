@@ -17,7 +17,7 @@ use self::gesture::{Gesture, Pointer};
 use crate::{
     ColorScheme, WireError,
     file_store::{FileStore, FileStoreError, StoreId},
-    host::{CanvasEvent, Command, FullscreenEvent, VisibilityState},
+    host::{Command, ElementEvent, FullscreenEvent, VisibilityState},
 };
 #[cfg(feature = "vault")]
 use crate::{
@@ -52,8 +52,8 @@ impl WireError for EventError {
 }
 
 pub enum Event {
-    /// Event originating from the DOM.
-    Canvas(CanvasEvent),
+    /// DOM event whose target is an element.
+    Element(ElementEvent),
     /// A recognized gesture. Pushed by `dispatch` itself.
     Gesture(Gesture),
     Window(WindowEvent),
@@ -196,9 +196,9 @@ pub trait Handler: Sized {
     ) -> impl Future<Output = Self>;
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>);
     fn close(&self) -> Vec<Command>;
-    fn process_canvas(
+    fn process_element(
         &mut self,
-        event: &CanvasEvent,
+        event: &ElementEvent,
         pointer: &Pointer,
     ) -> (Vec<Event>, Vec<Command>);
 
@@ -206,7 +206,7 @@ pub trait Handler: Sized {
         &mut self,
         _gesture: &Gesture,
         _pointer: &Pointer,
-        _origin: Option<&CanvasEvent>,
+        _origin: Option<&ElementEvent>,
     ) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }

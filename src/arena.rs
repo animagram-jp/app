@@ -513,14 +513,14 @@ mod ring_tests {
     }
 
     #[test]
-    fn every_form_filled_to_its_maxlength_fits_in_one_canvas_frame() {
+    fn every_form_filled_to_its_maxlength_fits_in_one_element_frame() {
         for html in [
             include_str!("../distribution/calendar/index.html"),
             include_str!("../distribution/coc7th/index.html"),
         ] {
             let id = dom::Id::new(&[(dom::Tag::Form, 0)]);
             let value = "x".repeat(submitted_length_max(html));
-            let mut frame = vec![init_js::event("CANVAS"), EventType::Submit as u8];
+            let mut frame = vec![init_js::event("ELEMENT"), EventType::Submit as u8];
             id.encode(&mut frame);
             frame.extend([0, 0]);
             str::encode(&value, &mut frame);
