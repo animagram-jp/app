@@ -8,37 +8,180 @@ const API_BASE = document.querySelector("meta[name='api-base']")?.content ?? "./
 const SERVICE_WORKER_URL = document.querySelector("meta[name='service-worker']")?.content ?? null;
 const APP_DIRECTORY = new URL("./app/", document.baseURI);
 
-const COMMAND_IDENTIFIER = Object.freeze({
-    SET_TEXT: 1,
-    SET_VALUE: 2,
-    SET_ATTRIBUTE: 3,
-    REMOVE_ATTRIBUTE: 4,
-    ADD_CLASS: 5,
-    REMOVE_CLASS: 6,
-    SET_STYLE: 7,
-    REMOVE_STYLE: 8,
-    SHOW_MODAL: 9,
-    CLOSE: 10,
-    FOCUS: 11,
-    JS_FN: 12,
-    ERROR: 13,
-    FETCH: 14,
-    RELOAD: 15,
-    READ_FILE: 16,
-    SET_QUERY_PARAMETER: 17,
-    SET_TIMEOUT: 18,
-});
+/**
+ * Command from app. Mirrors `host::Command`.
+ * `Command` and `Event` in this file are the app's frames; the DOM's `Event` is `globalThis.Event`.
+ */
+class Command {
+    static IDENTIFIER = Object.freeze({
+        SET_TEXT: 1,
+        SET_VALUE: 2,
+        SET_ATTRIBUTE: 3,
+        REMOVE_ATTRIBUTE: 4,
+        ADD_CLASS: 5,
+        REMOVE_CLASS: 6,
+        SET_STYLE: 7,
+        REMOVE_STYLE: 8,
+        SHOW_MODAL: 9,
+        CLOSE: 10,
+        FOCUS: 11,
+        JS_FN: 12,
+        ERROR: 13,
+        FETCH: 14,
+        RELOAD: 15,
+        READ_FILE: 16,
+        SET_QUERY_PARAMETER: 17,
+        SET_TIMEOUT: 18,
+    });
 
-const EVENT_IDENTIFIER = Object.freeze({
-    ELEMENT: 1,
-    RESIZE: 2,
-    SCROLL: 3,
-    VISIBILITY: 4,
-    RESPONSE_CHUNK: 5,
-    FULLSCREEN: 6,
-    PAGE_HIDE: 8,
-    TIMEOUT: 9,
-});
+    /**
+     * Decode and execute 1 command.
+     * The frame is decoded before the DOM is touched, since the DOM may re-enter `Host::drain`.
+     *
+     * @param {Frame} frame
+     */
+    static execute(frame) {
+        const identifier = u8.decode(frame);
+        if (identifier === Command.IDENTIFIER.ERROR) {
+            const depth = u8.decode(frame);
+            const identifiers = [];
+            for (let index = 0; index < depth; index++) identifiers.push(u16.decode(frame));
+            console.error(`[wasm] error ${identifiers.join(".")}:`, str.decode(frame));
+            return;
+        }
+        if (identifier === Command.IDENTIFIER.FETCH) {
+            const request = u32.decode(frame);
+            const method = find_name(METHOD, u8.decode(frame));
+            const path = str.decode(frame);
+            fetch_request(request, method, path, bytes.decode(frame).slice());
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.RELOAD) {
+            reload();
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.SET_QUERY_PARAMETER) {
+            const url = new URL(location.href);
+            url.search = str.decode(frame);
+            history.replaceState(history.state, "", url);
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.SET_TIMEOUT) {
+            const request = u32.decode(frame);
+            const delay_in_ms = u32.decode(frame);
+            setTimeout(() => host.emit(Event.IDENTIFIER.TIMEOUT, request), delay_in_ms);
+            return;
+        }
+
+        const element = document.getElementById(id.decode(frame));
+        if (!element) return;
+        switch (identifier) {
+            case Command.IDENTIFIER.SET_TEXT: element.textContent = str.decode(frame); break;
+            case Command.IDENTIFIER.SET_VALUE: {
+                const value = str.decode(frame);
+                if (element !== composing_element) element.value = value;
+                break;
+            }
+            case Command.IDENTIFIER.SET_ATTRIBUTE: {
+                const name = find_name(ATTRIBUTE, u16.decode(frame));
+                set_attribute(element, name, str.decode(frame));
+                break;
+            }
+            case Command.IDENTIFIER.REMOVE_ATTRIBUTE: remove_attribute(element, find_name(ATTRIBUTE, u16.decode(frame))); break;
+            case Command.IDENTIFIER.ADD_CLASS: element.classList.add(find_name(CLASS_NAME, u16.decode(frame))); break;
+            case Command.IDENTIFIER.REMOVE_CLASS: element.classList.remove(find_name(CLASS_NAME, u16.decode(frame))); break;
+            case Command.IDENTIFIER.SET_STYLE: {
+                const name = find_name(STYLE_PROPERTY, u16.decode(frame));
+                element.style.setProperty(name, style_value.decode(frame));
+                break;
+            }
+            case Command.IDENTIFIER.REMOVE_STYLE: element.style.removeProperty(find_name(STYLE_PROPERTY, u16.decode(frame))); break;
+            case Command.IDENTIFIER.SHOW_MODAL: element.showModal(); break;
+            case Command.IDENTIFIER.CLOSE: element.close(); break;
+            case Command.IDENTIFIER.FOCUS: element.focus(); break;
+            case Command.IDENTIFIER.JS_FN: JS_FN[find_name(JS_FN.NAME, u16.decode(frame))](element); break;
+            case Command.IDENTIFIER.READ_FILE: read_file(u32.decode(frame), element); break;
+        }
+    }
+}
+
+/**
+ * Event to app. Mirrors `Input for host::Event`.
+ */
+class Event {
+    static IDENTIFIER = Object.freeze({
+        ELEMENT: 1,
+        RESIZE: 2,
+        SCROLL: 3,
+        VISIBILITY: 4,
+        RESPONSE_CHUNK: 5,
+        FULLSCREEN: 6,
+        PAGE_HIDE: 8,
+        TIMEOUT: 9,
+    });
+
+    /**
+     * Encode 1 event.
+     *
+     * @param {Uint8Array} destination
+     * @param {number} identifier - `Event.IDENTIFIER`
+     * @param {...*} fields
+     * @returns {Uint8Array | undefined} frame, or undefined when the fields do not fit
+     */
+    static encode(destination, identifier, ...fields) {
+        const frame = new Frame(destination);
+        u8.encode(frame, identifier);
+        switch (identifier) {
+            case Event.IDENTIFIER.ELEMENT: {
+                const [event, client_x, client_y, local_x, local_y] = fields;
+                u8.encode(frame, find_number(EVENT_TYPE, event.type));
+                id.encode(frame, event.target.id ?? "");
+                u8.encode(frame, key_number(event));
+                u8.encode(frame, key_flags(event));
+                const value = TEXT_ENCODER.encode(event_value(event));
+                const value_max = frame.bytes.length - frame.offset - u16.size - 4 * f32.size - f64.size - u32.size;
+                if (value.length > value_max) {
+                    console.error(`[host] ${event.type} value: ${value.length} > ${value_max}`);
+                    return undefined;
+                }
+                bytes.encode(frame, value);
+                f32.encode(frame, client_x);
+                f32.encode(frame, client_y);
+                f32.encode(frame, local_x);
+                f32.encode(frame, local_y);
+                f64.encode(frame, event.timeStamp ?? 0);
+                u32.encode(frame, event.pointerId ?? 0);
+                break;
+            }
+            case Event.IDENTIFIER.RESIZE:
+            case Event.IDENTIFIER.SCROLL: {
+                const [x, y] = fields;
+                f32.encode(frame, x);
+                f32.encode(frame, y);
+                break;
+            }
+            case Event.IDENTIFIER.VISIBILITY: u8.encode(frame, find_number(VISIBILITY_STATE, fields[0])); break;
+            case Event.IDENTIFIER.RESPONSE_CHUNK: {
+                const [request, status, last, chunk] = fields;
+                u32.encode(frame, request);
+                u16.encode(frame, status);
+                u8.encode(frame, last ? 1 : 0);
+                bytes.encode(frame, chunk);
+                break;
+            }
+            case Event.IDENTIFIER.FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
+            case Event.IDENTIFIER.PAGE_HIDE: break;
+            case Event.IDENTIFIER.TIMEOUT: u32.encode(frame, fields[0]); break;
+            default: throw new RangeError(`identifier: ${identifier}`);
+        }
+        return frame.head();
+    }
+}
+
+
 
 const RELOAD_LOG_KEY = "app:reload-log";
 const RELOAD_WINDOW_IN_MS = 60000;
@@ -411,7 +554,7 @@ class Host {
             const length = arena.read_ring(COMMAND_RING, this.command_frame);
             if (length === 0) return;
             try {
-                execute(new Frame(this.command_frame.subarray(0, length)));
+                Command.execute(new Frame(this.command_frame.subarray(0, length)));
             } catch (error) {
                 console.error("[host] command:", error);
             }
@@ -427,12 +570,15 @@ class Host {
     }
 
     /**
-     * Write 1 event.
+     * Encode and write 1 event.
      *
-     * @param {Uint8Array} frame
-     * @returns {boolean} result
+     * @param {number} identifier - `Event.IDENTIFIER`
+     * @param {...*} fields - see `Event.encode`
+     * @returns {boolean} false when the ring is full. An event whose fields do not fit is dropped and counts as written.
      */
-    emit(frame) {
+    emit(identifier, ...fields) {
+        const frame = Event.encode(this.event_frame, identifier, ...fields);
+        if (frame === undefined) return true;
         if (!arena.write_ring(EVENT_RING, frame)) return false;
 
         arena.notify(EVENT_RING);
@@ -568,76 +714,6 @@ function update_device_pixel() {
     matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", update_device_pixel, { once: true });
 }
 
-/**
- * Execute command received from app.
- */
-function execute(frame) {
-    const identifier = u8.decode(frame);
-    if (identifier === COMMAND_IDENTIFIER.ERROR) {
-        const depth = u8.decode(frame);
-        const identifiers = [];
-        for (let index = 0; index < depth; index++) identifiers.push(u16.decode(frame));
-        console.error(`[wasm] error ${identifiers.join(".")}:`, str.decode(frame));
-        return;
-    }
-    if (identifier === COMMAND_IDENTIFIER.FETCH) {
-        const request = u32.decode(frame);
-        const method = find_name(METHOD, u8.decode(frame));
-        const path = str.decode(frame);
-        fetch_request(request, method, path, bytes.decode(frame).slice());
-        return;
-    }
-
-    if (identifier === COMMAND_IDENTIFIER.RELOAD) {
-        reload();
-        return;
-    }
-
-    if (identifier === COMMAND_IDENTIFIER.SET_QUERY_PARAMETER) {
-        const url = new URL(location.href);
-        url.search = str.decode(frame);
-        history.replaceState(history.state, "", url);
-        return;
-    }
-
-    if (identifier === COMMAND_IDENTIFIER.SET_TIMEOUT) {
-        const request = u32.decode(frame);
-        const delay_in_ms = u32.decode(frame);
-        setTimeout(() => host.emit(encode_timeout_event(host.event_frame, request)), delay_in_ms);
-        return;
-    }
-
-    const element = document.getElementById(id.decode(frame));
-    if (!element) return;
-    switch (identifier) {
-        case COMMAND_IDENTIFIER.SET_TEXT: element.textContent = str.decode(frame); break;
-        case COMMAND_IDENTIFIER.SET_VALUE: {
-            const value = str.decode(frame);
-            if (element !== composing_element) element.value = value;
-            break;
-        }
-        case COMMAND_IDENTIFIER.SET_ATTRIBUTE: {
-            const name = find_name(ATTRIBUTE, u16.decode(frame));
-            set_attribute(element, name, str.decode(frame));
-            break;
-        }
-        case COMMAND_IDENTIFIER.REMOVE_ATTRIBUTE: remove_attribute(element, find_name(ATTRIBUTE, u16.decode(frame))); break;
-        case COMMAND_IDENTIFIER.ADD_CLASS: element.classList.add(find_name(CLASS_NAME, u16.decode(frame))); break;
-        case COMMAND_IDENTIFIER.REMOVE_CLASS: element.classList.remove(find_name(CLASS_NAME, u16.decode(frame))); break;
-        case COMMAND_IDENTIFIER.SET_STYLE: {
-            const name = find_name(STYLE_PROPERTY, u16.decode(frame));
-            element.style.setProperty(name, style_value.decode(frame));
-            break;
-        }
-        case COMMAND_IDENTIFIER.REMOVE_STYLE: element.style.removeProperty(find_name(STYLE_PROPERTY, u16.decode(frame))); break;
-        case COMMAND_IDENTIFIER.SHOW_MODAL: element.showModal(); break;
-        case COMMAND_IDENTIFIER.CLOSE: element.close(); break;
-        case COMMAND_IDENTIFIER.FOCUS: element.focus(); break;
-        case COMMAND_IDENTIFIER.JS_FN: JS_FN[find_name(JS_FN.NAME, u16.decode(frame))](element); break;
-        case COMMAND_IDENTIFIER.READ_FILE: read_file(u32.decode(frame), element); break;
-    }
-}
-
 function set_attribute(element, name, value) {
     // checked: the attribute is only the default. Once the user has toggled, only the property counts.
     if (name === "checked") element.checked = true;
@@ -717,7 +793,7 @@ async function emit_response(request, status, body) {
         const chunk = body.subarray(offset, offset + chunk_size);
         offset += chunk.length;
         const last = offset >= body.length;
-        while (!host.emit(encode_response_chunk_event(host.event_frame, request, status, last, chunk))) {
+        while (!host.emit(Event.IDENTIFIER.RESPONSE_CHUNK, request, status, last, chunk)) {
             await new Promise((resolve) => setTimeout(resolve, 0));
         }
     } while (offset < body.length);
@@ -794,8 +870,7 @@ function emit_element(event) {
     const client_x = event.clientX ?? 0;
     const client_y = event.clientY ?? 0;
     const rectangle = event.clientX === undefined ? null : root.getBoundingClientRect();
-    const frame = encode_element_event(host.event_frame, event, client_x, client_y, rectangle ? client_x - rectangle.left : 0, rectangle ? client_y - rectangle.top : 0);
-    if (frame) host.emit(frame);
+    host.emit(Event.IDENTIFIER.ELEMENT, event, client_x, client_y, rectangle ? client_x - rectangle.left : 0, rectangle ? client_y - rectangle.top : 0);
 }
 
 function emit_key(event) {
@@ -812,13 +887,12 @@ function emit_key(event) {
 
 function emit_scroll(event) {
     if (event.target === document) {
-        host.emit(encode_scroll_event(host.event_frame, window.scrollX, window.scrollY));
+        host.emit(Event.IDENTIFIER.SCROLL, window.scrollX, window.scrollY);
         return;
     }
     if (!root_of(event.target)) return;
 
-    const frame = encode_element_event(host.event_frame, event, event.target.scrollLeft, event.target.scrollTop, 0, 0);
-    if (frame) host.emit(frame);
+    host.emit(Event.IDENTIFIER.ELEMENT, event, event.target.scrollLeft, event.target.scrollTop, 0, 0);
 }
 
 function key_number(event) {
@@ -850,82 +924,6 @@ function event_value(event) {
         return new URLSearchParams(new FormData(event.target)).toString();
     }
     return event.target.value ?? "";
-}
-
-function encode_element_event(destination, event, client_x, client_y, local_x, local_y) {
-    const frame = new Frame(destination);
-    u8.encode(frame, EVENT_IDENTIFIER.ELEMENT);
-    u8.encode(frame, find_number(EVENT_TYPE, event.type));
-    id.encode(frame, event.target.id ?? "");
-    u8.encode(frame, key_number(event));
-    u8.encode(frame, key_flags(event));
-    const value = TEXT_ENCODER.encode(event_value(event));
-    const value_max = frame.bytes.length - frame.offset - u16.size - 4 * f32.size - f64.size - u32.size;
-    if (value.length > value_max) {
-        console.error(`[host] ${event.type} value: ${value.length} > ${value_max}`);
-        return undefined;
-    }
-    bytes.encode(frame, value);
-    f32.encode(frame, client_x);
-    f32.encode(frame, client_y);
-    f32.encode(frame, local_x);
-    f32.encode(frame, local_y);
-    f64.encode(frame, event.timeStamp ?? 0);
-    u32.encode(frame, event.pointerId ?? 0);
-    return frame.head();
-}
-
-function encode_resize_event(destination, width, height) {
-    const frame = new Frame(destination);
-    u8.encode(frame, EVENT_IDENTIFIER.RESIZE);
-    f32.encode(frame, width);
-    f32.encode(frame, height);
-    return frame.head();
-}
-
-function encode_scroll_event(destination, x, y) {
-    const frame = new Frame(destination);
-    u8.encode(frame, EVENT_IDENTIFIER.SCROLL);
-    f32.encode(frame, x);
-    f32.encode(frame, y);
-    return frame.head();
-}
-
-function encode_visibility_event(destination, state) {
-    const frame = new Frame(destination);
-    u8.encode(frame, EVENT_IDENTIFIER.VISIBILITY);
-    u8.encode(frame, find_number(VISIBILITY_STATE, state));
-    return frame.head();
-}
-
-function encode_fullscreen_event(destination, type) {
-    const frame = new Frame(destination);
-    u8.encode(frame, EVENT_IDENTIFIER.FULLSCREEN);
-    u8.encode(frame, find_number(FULLSCREEN_EVENT, type));
-    return frame.head();
-}
-
-function encode_response_chunk_event(destination, request, status, last, chunk) {
-    const frame = new Frame(destination);
-    u8.encode(frame, EVENT_IDENTIFIER.RESPONSE_CHUNK);
-    u32.encode(frame, request);
-    u16.encode(frame, status);
-    u8.encode(frame, last ? 1 : 0);
-    bytes.encode(frame, chunk);
-    return frame.head();
-}
-
-function encode_page_hide_event(destination) {
-    const frame = new Frame(destination);
-    u8.encode(frame, EVENT_IDENTIFIER.PAGE_HIDE);
-    return frame.head();
-}
-
-function encode_timeout_event(destination, request) {
-    const frame = new Frame(destination);
-    u8.encode(frame, EVENT_IDENTIFIER.TIMEOUT);
-    u32.encode(frame, request);
-    return frame.head();
 }
 
 function bind() {
@@ -967,7 +965,7 @@ function bind() {
     window.addEventListener("resize", () => {
         clearTimeout(resize_timer);
         resize_timer = setTimeout(() => {
-            host.emit(encode_resize_event(host.event_frame, document.documentElement.clientWidth, window.innerHeight));
+            host.emit(Event.IDENTIFIER.RESIZE, document.documentElement.clientWidth, window.innerHeight);
         }, 100);
     });
 
@@ -975,17 +973,17 @@ function bind() {
 
     window.addEventListener("pagehide", (event) => {
         if (event.persisted) return;
-        host.emit(encode_page_hide_event(host.event_frame));
+        host.emit(Event.IDENTIFIER.PAGE_HIDE);
     });
 
     for (const type of FULLSCREEN_EVENT.slice(1)) {
         document.addEventListener(type, (event) => {
-            host.emit(encode_fullscreen_event(host.event_frame, event.type));
+            host.emit(Event.IDENTIFIER.FULLSCREEN, event.type);
         });
     }
 
     document.addEventListener("visibilitychange", () => {
-        host.emit(encode_visibility_event(host.event_frame, document.visibilityState));
+        host.emit(Event.IDENTIFIER.VISIBILITY, document.visibilityState);
     });
 }
 

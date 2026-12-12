@@ -61,7 +61,7 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
         .collect()
 }
 
-/// init.js::COMMAND_IDENTIFIER
+/// init.js::Command.IDENTIFIER
 ///
 /// ```
 /// # use app::host::init_js;
@@ -118,9 +118,9 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::SetQueryParameter { value: String::new() },
 ///     Command::SetTimeout { request: 0, delay_in_ms: 0 },
 /// ];
-/// let names: Vec<_> = init_js::object("COMMAND_IDENTIFIER").into_iter().map(|(name, _)| name).collect();
+/// let names: Vec<_> = init_js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
-/// assert_eq!(init_js::references("COMMAND_IDENTIFIER"), BTreeSet::from_iter(names));
+/// assert_eq!(init_js::references("Command.IDENTIFIER"), BTreeSet::from_iter(names));
 /// for command in &commands {
 ///     let mut frame = Vec::new();
 ///     command.encode(&mut frame);
@@ -946,7 +946,7 @@ crate::enumerate! {
 
 // === receive (event frame) ===
 
-/// init.js::EVENT_IDENTIFIER
+/// init.js::Event.IDENTIFIER
 ///
 /// ```
 /// # use app::host::init_js;
@@ -965,8 +965,8 @@ crate::enumerate! {
 ///         Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
 ///     }
 /// }
-/// let names: Vec<_> = init_js::object("EVENT_IDENTIFIER").into_iter().map(|(name, _)| name).collect();
-/// assert_eq!(init_js::references("EVENT_IDENTIFIER"), BTreeSet::from_iter(names.clone()));
+/// let names: Vec<_> = init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
+/// assert_eq!(init_js::references("Event.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
 /// for expected in names {
 ///     let mut frame = vec![init_js::event(expected)];
 ///     frame.resize(64, 0);
@@ -979,8 +979,8 @@ crate::enumerate! {
 impl Input<'_> for Event {
     fn decode(source: &mut &[u8]) -> Option<Self> {
         let mut input = *source;
-        let kind = u8::decode(&mut input)?;
-        let event = match kind {
+        let identifier = u8::decode(&mut input)?;
+        let event = match identifier {
             1 => Event::Element(ElementEvent {
                 event_type: EventType::from(u8::decode(&mut input)?),
                 id:         Input::decode(&mut input)?,
@@ -1063,7 +1063,7 @@ mod event_frame_tests {
     #[test]
     fn random_frames_decode_to_their_fields_and_every_proper_prefix_is_rejected() {
         let names: Vec<_> =
-            init_js::object("EVENT_IDENTIFIER").into_iter().map(|(name, _)| name).collect();
+            init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
         for seed in 0..500 {
             let mut rng = Rng::new(seed);
             match names[rng.below(names.len())] {
@@ -1192,7 +1192,7 @@ mod event_frame_tests {
 
     #[test]
     fn arbitrary_bytes_never_panic_and_unknown_kinds_are_rejected() {
-        let known: Vec<u8> = init_js::object("EVENT_IDENTIFIER")
+        let known: Vec<u8> = init_js::identifiers("Event")
             .into_iter()
             .map(|(name, _)| init_js::event(name))
             .collect();
@@ -1711,6 +1711,15 @@ pub mod init_js {
         &rest[..rest.find("\n}\n").unwrap()]
     }
 
+    /// `static IDENTIFIER` of `class {name}`.
+    pub fn identifiers(name: &str) -> Vec<(&'static str, &'static str)> {
+        let rest = after(&format!("class {name} {{\n    static IDENTIFIER = Object.freeze({{\n"));
+        rest[..rest.find("\n    });").unwrap()]
+            .lines()
+            .filter_map(|line| line.trim().trim_end_matches(',').split_once(": "))
+            .collect()
+    }
+
     pub fn namespace(name: &str) -> &'static str {
         let rest = after(&format!("const {name} = {{\n"));
         &rest[..rest.find("\n};\n").unwrap()]
@@ -1727,19 +1736,19 @@ pub mod init_js {
             .collect()
     }
 
-    fn identifier(object: &str, name: &str) -> u8 {
-        let (_, value) = self::object(object)
+    fn identifier(class: &str, name: &str) -> u8 {
+        let (_, value) = identifiers(class)
             .into_iter()
             .find(|(key, _)| *key == name)
-            .unwrap_or_else(|| panic!("{object}.{name} not found"));
+            .unwrap_or_else(|| panic!("{class}.IDENTIFIER.{name} not found"));
         value.parse().unwrap()
     }
 
     pub fn command(name: &str) -> u8 {
-        identifier("COMMAND_IDENTIFIER", name)
+        identifier("Command", name)
     }
 
     pub fn event(name: &str) -> u8 {
-        identifier("EVENT_IDENTIFIER", name)
+        identifier("Event", name)
     }
 }

@@ -151,7 +151,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | `str, [u8]` | `[bytes: u16][u8; bytes]` |
 | `[T; count]` | `[count: u16][T; count]` |
 | `lib.rs::Error` | `[depth: u8][identifier: u16; depth][detail: str]` |
-| `host::Command::Error` | `[COMMAND_IDENTIFIER.ERROR: u8][Error]` |
+| `host::Command::Error` | `[Command.IDENTIFIER.ERROR: u8][Error]` |
 
 ## Error
 
@@ -186,8 +186,8 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | app.rs | startとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。 |
 | arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。 |
 | distribution/js/arena.js | arena.rsと同じレイアウトとリングバッファのJavaScript側の実装(`Ring, Arena::{write_ring, read_ring}`)と、フレームを読み書きする`Frame`、スカラーの`decode / encode`。DOMに依存しない。`read_ring`は、arena.rsでは`f`を呼んでからreadカウンタを進めるが、こちらでは`destination`へコピーしてreadカウンタを進めたあとに、呼び出し側(`Host::drain`)がコマンドを実行する。この順序は次の3つを理由とする。(1)main threadでは、コマンドの実行(`focus`, `showModal`, `close`)が同期でDOMイベントを発火し、`emit`から`process_event`、`drain`へ再入する。readカウンタを進める前に実行すると、再入した`drain`が同じフレームをもう一度読む。(2)再入した`process_event`が`memory.grow`を起こすと、shared memoryでない場合は`buffer`がdetachされ、リング上を指すviewが無効になる。(3)`TextDecoder.decode`は、shared memory上のviewを受け取らない。再入した`drain`は外側の`command_frame`を上書きするため、`execute`はDOMを操作する前にフレームの`decode`を終える。 |
-| distribution/init.js | ブラウザ側のhost。`Host::{serve, drain, emit}`、`execute`(コマンドの実行)、DOMイベントからeventフレームへの`encode`、host.rsと対応する語彙の表。 |
-| host.rs | ホストとの境界。Command, Eventのフレーム形式(`COMMAND_IDENTIFIER` / `EVENT_IDENTIFIER`)、DOM語彙(dom::Id、Attribute、StyleProperty など)。 |
+| distribution/init.js | ブラウザ側のhost。`Host::{serve, drain, emit}`、`Command::{IDENTIFIER, execute}`(コマンドの実行)、`Event::{IDENTIFIER, encode}`(DOMイベントからeventフレームへ)、host.rsと対応する語彙の表。`Command`、`Event`はappのフレームで、DOMの`Event`はこのファイルでは`globalThis.Event`と書く。 |
+| host.rs | ホストとの境界。Command, Eventのフレーム形式(init.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`)、DOM語彙(dom::Id、Attribute、StyleProperty など)。 |
 |-|-|
 | event.rs | appが受け取るeventの型(Element / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`. |
 | credential.rs | 認証プロトコル。email の正規化、`salt` / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
@@ -275,8 +275,8 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 この形が使えるのは OPFS が同期ハンドルを返すからであり、一般解ではない。
 接続後も継続的にコールバックが来る WebSocket / WebRTC / WebGPU は外部化し、
-コールバックからイベントリングへ `EVENT_IDENTIFIER` のフレームを push する。
-Wasm からの要求は `COMMAND_IDENTIFIER` のフレームとしてコマンドリングへ出す。
+コールバックからイベントリングへ `Event.IDENTIFIER` のフレームを push する。
+Wasm からの要求は `Command.IDENTIFIER` のフレームとしてコマンドリングへ出す。
 各機能は、予測が妥当なホスト側の失敗時の復帰操作も設計する必要がある。
 
 | API | 必要なもの |
