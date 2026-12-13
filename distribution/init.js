@@ -32,6 +32,7 @@ class Command {
         READ_FILE: 16,
         SET_QUERY_PARAMETER: 17,
         SET_TIMEOUT: 18,
+        PERSIST: 19,
     });
 
     /**
@@ -73,6 +74,11 @@ class Command {
             const request = u32.decode(frame);
             const delay_in_ms = u32.decode(frame);
             setTimeout(() => host.emit(Event.IDENTIFIER.TIMEOUT, request), delay_in_ms);
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.PERSIST) {
+            persist();
             return;
         }
 
@@ -121,6 +127,8 @@ class Event {
         FULLSCREEN: 6,
         PAGE_HIDE: 8,
         TIMEOUT: 9,
+        PERSISTENT: 10,
+        BEST_EFFORT: 11,
     });
 
     /**
@@ -175,6 +183,8 @@ class Event {
             case Event.IDENTIFIER.FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
             case Event.IDENTIFIER.PAGE_HIDE: break;
             case Event.IDENTIFIER.TIMEOUT: u32.encode(frame, fields[0]); break;
+            case Event.IDENTIFIER.PERSISTENT: break;
+            case Event.IDENTIFIER.BEST_EFFORT: break;
             default: throw new RangeError(`identifier: ${identifier}`);
         }
         return frame.head();
@@ -743,6 +753,20 @@ function reload() {
     }
     location.reload();
     return true;
+}
+
+async function persist() {
+    let persistent;
+    try {
+        persistent = await navigator.storage.persist();
+    } catch (error) {
+        console.warn("[persist] failed:", error);
+        return;
+    }
+    const identifier = persistent ? Event.IDENTIFIER.PERSISTENT : Event.IDENTIFIER.BEST_EFFORT;
+    while (!host.emit(identifier)) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    }
 }
 
 function toggle_password(checkbox) {
