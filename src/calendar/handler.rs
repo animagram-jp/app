@@ -28,7 +28,7 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{
-        Attribute, CanvasEvent, Command, EventType, Keyword, StyleProperty, StyleValue, Unit,
+        Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
     },
     object::{
@@ -251,7 +251,7 @@ impl<S: FileStore> Handler<S> {
         ];
     }
 
-    fn press(&mut self, event: &CanvasEvent, target: Option<Target>) -> Vec<Command> {
+    fn press(&mut self, event: &ElementEvent, target: Option<Target>) -> Vec<Command> {
         self.drag = None;
         self.pending_tap = None;
         self.create = None;
@@ -1805,9 +1805,9 @@ impl<S: Mount> event::Handler for Handler<S> {
         (vec![], commands)
     }
 
-    fn process_canvas(
+    fn process_element(
         &mut self,
-        event: &CanvasEvent,
+        event: &ElementEvent,
         _pointer: &Pointer,
     ) -> (Vec<Event>, Vec<Command>) {
         let target = Target::from_dom(&event.id);
@@ -1864,7 +1864,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         &mut self,
         gesture: &Gesture,
         _pointer: &Pointer,
-        _origin: Option<&CanvasEvent>,
+        _origin: Option<&ElementEvent>,
     ) -> (Vec<Event>, Vec<Command>) {
         match gesture {
             Gesture::Drag { x, y } => (vec![], self.drag(*x, *y)),
@@ -2114,8 +2114,8 @@ mod tests {
     }
     const ROOT: (f64, f64) = (0.0, 40.0);
 
-    fn canvas_event(event_type: EventType, id: Id, x: f64, y: f64) -> CanvasEvent {
-        CanvasEvent {
+    fn element_event(event_type: EventType, id: Id, x: f64, y: f64) -> ElementEvent {
+        ElementEvent {
             event_type,
             id,
             key: KeyName::Other,
@@ -2191,7 +2191,7 @@ mod tests {
     fn view_radio_switches_days_columns_and_hides_the_rest() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         load(&mut handler, vec![]);
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::ThreeDays)).to_dom(),
@@ -2216,7 +2216,7 @@ mod tests {
             .collect();
         assert_eq!(checked, [Target::Axis(Axis::Day(Day::ThreeDays)).to_dom()]);
 
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -2238,7 +2238,7 @@ mod tests {
     fn view_radio_for_the_current_view_or_a_click_emits_nothing() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         assert!(
-            process_canvas(
+            process_element(
                 &mut handler,
                 EventType::Change,
                 Target::Axis(Axis::Day(Day::Week)).to_dom(),
@@ -2248,7 +2248,7 @@ mod tests {
             .is_empty()
         );
         assert!(
-            process_canvas(
+            process_element(
                 &mut handler,
                 EventType::Click,
                 Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -2318,15 +2318,17 @@ mod tests {
         })
     }
 
-    fn process_canvas<S: Mount>(
+    fn process_element<S: Mount>(
         handler: &mut Handler<S>,
         event_type: EventType,
         id: Id,
         value: &str,
     ) -> (Vec<Event>, Vec<Command>) {
-        let event =
-            CanvasEvent { value: String::from(value), ..canvas_event(event_type, id, 10.0, 10.0) };
-        handler.process_canvas(&event, &Pointer::NONE)
+        let event = ElementEvent {
+            value: String::from(value),
+            ..element_event(event_type, id, 10.0, 10.0)
+        };
+        handler.process_element(&event, &Pointer::NONE)
     }
     #[test]
     fn initial_draw_titles_the_week_from_today() {
@@ -2371,7 +2373,7 @@ mod tests {
         assert_eq!(text(&commands, Target::AxisName(Axis::Month)), "1ヶ月");
         assert_eq!(text(&commands, Target::AxisName(Axis::Day(Day::Day))), "1日");
         assert_eq!(text(&commands, Target::Step(StepButton::Today)), "本日");
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::LanguageOption(Language::En(En::Gb)).to_dom(),
@@ -2387,7 +2389,7 @@ mod tests {
     fn choosing_a_language_tags_the_document_and_redraws_the_dates() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         let english = Language::En(En::Gb);
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::LanguageOption(english).to_dom(),
@@ -2400,7 +2402,7 @@ mod tests {
             "en-GB"
         );
         assert_eq!(text_of(&commands, &Target::DayTitle(1).to_dom()).unwrap(), "Fri 2 Oct");
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::LanguageOption(Language::Ja).to_dom(),
@@ -2420,10 +2422,10 @@ mod tests {
             (StepButton::Next, 0),
             (StepButton::Next, 1),
         ] {
-            process_canvas(&mut handler, EventType::Click, Target::Step(button).to_dom(), "");
+            process_element(&mut handler, EventType::Click, Target::Step(button).to_dom(), "");
             assert_eq!(diff(today(), handler.base(), TimeUnit::Day), expected);
         }
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::Step(StepButton::Today).to_dom(),
@@ -2437,13 +2439,13 @@ mod tests {
     #[test]
     fn single_day_view_titles_one_date() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
-        process_canvas(
+        process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         );
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::Step(StepButton::Next).to_dom(),
@@ -2475,8 +2477,8 @@ mod tests {
             .copied(),
             Some(true)
         );
-        let event = canvas_event(EventType::Change, Target::Import.to_dom(), 10.0, 10.0);
-        let commands = handler.process_canvas(&event, &Pointer::NONE).1;
+        let event = element_event(EventType::Change, Target::Import.to_dom(), 10.0, 10.0);
+        let commands = handler.process_element(&event, &Pointer::NONE).1;
         assert!(matches!(
             commands.as_slice(),
             [Command::ReadFile { id, request: IMPORT_REQUEST }] if *id == Target::Import.to_dom()
@@ -2535,7 +2537,7 @@ mod tests {
     fn view_change_keeps_loaded_location_names() {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -2714,7 +2716,7 @@ mod tests {
                 .count(),
             3
         );
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -2740,7 +2742,7 @@ mod tests {
             })
             .collect();
         assert_eq!(hidden_cards, [2, 3]);
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::Step(StepButton::Next).to_dom(),
@@ -2765,7 +2767,7 @@ mod tests {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![appointment(1, &[(base, 103)], 540, 600)]);
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -2804,7 +2806,7 @@ mod tests {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![appointment(1, &[(base, 101)], 600, 660)]);
         handler.card_commands();
-        process_canvas(
+        process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -2838,7 +2840,7 @@ mod tests {
             })
         };
         assert!(shown(14) && !shown(15));
-        process_canvas(
+        process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -2910,8 +2912,8 @@ mod tests {
     fn press<S: Mount>(handler: &mut Handler<S>, n: u16) -> (f64, f64) {
         let (ox, oy) = grid_origin();
         let (x, y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
-        handler.process_canvas(
-            &canvas_event(
+        handler.process_element(
+            &element_event(
                 EventType::PointerDown,
                 Target::CardPart(n, CardPart::Title).to_dom(),
                 x,
@@ -2950,8 +2952,8 @@ mod tests {
         let (mut handler, _) = drag_fixture();
         press(&mut handler, 1);
         assert!(handler.drag.as_ref().is_some_and(|drag| drag.n == 1 && !drag.moved));
-        handler.process_canvas(
-            &canvas_event(
+        handler.process_element(
+            &element_event(
                 EventType::PointerDown,
                 Target::Axis(Axis::Day(Day::Day)).to_dom(),
                 10.0,
@@ -3023,8 +3025,8 @@ mod tests {
         let (mut handler, _) = drag_fixture();
         let (ox, oy) = grid_origin();
         let grab_y = 14.0;
-        handler.process_canvas(
-            &canvas_event(
+        handler.process_element(
+            &element_event(
                 EventType::PointerDown,
                 Target::CardPart(1, CardPart::Title).to_dom(),
                 ox + GRAB_X,
@@ -3080,7 +3082,7 @@ mod tests {
     #[test]
     fn drag_in_the_day_view_uses_the_wider_columns() {
         let (mut handler, base) = drag_fixture();
-        process_canvas(
+        process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -3089,8 +3091,8 @@ mod tests {
         handler.card_commands();
         let column_in_px = (VIEWPORT - 2.0 * AXIS_PX) / 4.0;
         let (ox, oy) = grid_origin();
-        handler.process_canvas(
-            &canvas_event(
+        handler.process_element(
+            &element_event(
                 EventType::PointerDown,
                 Target::CardPart(1, CardPart::Title).to_dom(),
                 ox + GRAB_X,
@@ -3112,15 +3114,15 @@ mod tests {
             let base = today();
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
             load(&mut handler, vec![appointment(1, &[(base, 101)], 600, 660)]);
-            process_canvas(&mut handler, EventType::Change, Target::Axis(view).to_dom(), "");
+            process_element(&mut handler, EventType::Change, Target::Axis(view).to_dom(), "");
             let axis = Grid::new(days, handler.locations, handler.clock);
             let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
             let (ox, oy) = grid_origin();
             for unit in 0..axis.columns() {
                 handler.card_commands();
                 let (grab_x, grab_y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
-                handler.process_canvas(
-                    &canvas_event(
+                handler.process_element(
+                    &element_event(
                         EventType::PointerDown,
                         Target::CardPart(1, CardPart::Title).to_dom(),
                         grab_x,
@@ -3155,14 +3157,14 @@ mod tests {
         let week = handler.grid();
         let bx = week.bbox(grid::Cell { day: 1, spatial: 1 }, at(600), at(660)).unwrap();
         assert_eq!(week.resolve(&bx).unwrap().cells, [grid::Cell { day: 1, spatial: 1 }]);
-        process_canvas(
+        process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         );
         assert!(handler.grid().resolve(&bx).is_none());
-        process_canvas(
+        process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Week)).to_dom(),
@@ -3175,7 +3177,7 @@ mod tests {
         let base = today();
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![appointment(1, &[(base, 102), (base, 103)], 600, 660)]);
-        process_canvas(&mut handler, EventType::Change, Target::Axis(axis).to_dom(), "");
+        process_element(&mut handler, EventType::Change, Target::Axis(axis).to_dom(), "");
         handler.card_commands();
         (handler, base)
     }
@@ -3184,8 +3186,8 @@ mod tests {
         let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
         let (ox, oy) = grid_origin();
         let y = oy + 4.0 * ROW_PX + GRAB_Y;
-        handler.process_canvas(
-            &canvas_event(
+        handler.process_element(
+            &element_event(
                 EventType::PointerDown,
                 Target::CardPart(n, CardPart::Title).to_dom(),
                 ox + from_unit as f64 * column_in_px + GRAB_X,
@@ -3263,7 +3265,7 @@ mod tests {
         cells.push(Cell { day: after(base, 1), spatial: Spatial(identifier(101)) });
         crossing.cells = cells;
         load(&mut handler, vec![(id, crossing)]);
-        process_canvas(
+        process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -3300,8 +3302,8 @@ mod tests {
     fn press_at<S: Mount>(handler: &mut Handler<S>, n: u16, x: f64, y: f64) -> Vec<Command> {
         let (ox, oy) = grid_origin();
         handler
-            .process_canvas(
-                &canvas_event(
+            .process_element(
+                &element_event(
                     EventType::PointerDown,
                     Target::CardPart(n, CardPart::Title).to_dom(),
                     ox + x,
@@ -3538,7 +3540,7 @@ mod tests {
             cells.push(Cell { day: after(base, 1), spatial: Spatial(identifier(101)) });
             crossing.cells = cells;
             load(&mut handler, vec![(id, crossing)]);
-            process_canvas(
+            process_element(
                 &mut handler,
                 EventType::Change,
                 Target::Axis(Axis::Day(Day::Day)).to_dom(),
@@ -3735,8 +3737,8 @@ mod tests {
         };
         let before = handler.appointment(id).unwrap().start;
         let (ox, oy) = grid_origin();
-        handler.process_canvas(
-            &canvas_event(
+        handler.process_element(
+            &element_event(
                 EventType::PointerDown,
                 Target::CardPart(1, CardPart::Title).to_dom(),
                 ox + base[0] + 40.0,
@@ -3887,8 +3889,8 @@ mod tests {
             ox + (column + 0.5) * column_in_px(VIEWPORT, handler.columns(), REM),
             oy + (slot + 0.5) * ROW_PX,
         );
-        handler.process_canvas(
-            &canvas_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
+        handler.process_element(
+            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
             &Pointer::NONE,
         );
         handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None).1
@@ -3946,8 +3948,8 @@ mod tests {
         let column = column_in_px(VIEWPORT, handler.columns(), REM);
         let at = |(c, s): (f64, f64)| (ox + (c + 0.5) * column, oy + (s + 0.5) * ROW_PX);
         let (x, y) = at(from);
-        handler.process_canvas(
-            &canvas_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
+        handler.process_element(
+            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
             &Pointer::NONE,
         );
         let (x, y) = at(to);
@@ -3993,7 +3995,7 @@ mod tests {
             "12:30",
             "14:30",
         );
-        process_canvas(&mut handler, EventType::Submit, Target::Form.to_dom(), &query);
+        process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &query);
         let all = appointments(&handler);
         let added = all.last().unwrap();
         assert_eq!(added.cells.len(), 4);
@@ -4011,8 +4013,8 @@ mod tests {
     fn cancelling_a_create_drag_hides_the_preview() {
         let (mut handler, _) = drag_fixture();
         let (ox, oy) = grid_origin();
-        handler.process_canvas(
-            &canvas_event(EventType::PointerDown, Target::Surface.to_dom(), ox + 10.0, oy + 10.0),
+        handler.process_element(
+            &element_event(EventType::PointerDown, Target::Surface.to_dom(), ox + 10.0, oy + 10.0),
             &Pointer::NONE,
         );
         drag(&mut handler, ox + 10.0, oy + 3.0 * ROW_PX);
@@ -4027,7 +4029,7 @@ mod tests {
         let (mut handler, _) = drag_fixture();
         let before = handler.placed.borrow()[0].base[1];
         let (_, commands) =
-            process_canvas(&mut handler, EventType::Input, Target::Zoom.to_dom(), "3");
+            process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "3");
         assert_eq!(
             grid_template(&commands, StyleProperty::GridTemplateRows),
             [
@@ -4041,20 +4043,22 @@ mod tests {
         let after = handler.placed.borrow()[0].base[1];
         assert_eq!(after, before / ROW_IN_REM * 3.0);
         assert!(
-            process_canvas(&mut handler, EventType::Input, Target::Zoom.to_dom(), "3").1.is_empty()
+            process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "3")
+                .1
+                .is_empty()
         );
-        process_canvas(&mut handler, EventType::Input, Target::Zoom.to_dom(), "9");
+        process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "9");
         assert_eq!(handler.row_in_rem, ZOOM_MAX);
     }
 
     #[test]
     fn a_drag_after_zooming_still_snaps_to_slots() {
         let (mut handler, _) = drag_fixture();
-        process_canvas(&mut handler, EventType::Input, Target::Zoom.to_dom(), "2.5");
+        process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "2.5");
         let (ox, oy) = grid_origin();
         let slot = 2.5 * REM;
-        handler.process_canvas(
-            &canvas_event(
+        handler.process_element(
+            &element_event(
                 EventType::PointerDown,
                 Target::Surface.to_dom(),
                 ox + 10.0,
@@ -4072,8 +4076,8 @@ mod tests {
     fn tapping_the_header_does_not_open_a_form() {
         let (mut handler, _) = drag_fixture();
         let (ox, oy) = grid_origin();
-        handler.process_canvas(
-            &canvas_event(EventType::PointerDown, Target::Surface.to_dom(), ox + 10.0, oy - 5.0),
+        handler.process_element(
+            &element_event(EventType::PointerDown, Target::Surface.to_dom(), ox + 10.0, oy - 5.0),
             &Pointer::NONE,
         );
         let (_, commands) = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None);
@@ -4095,7 +4099,7 @@ mod tests {
         );
         let query = form_query("Neo", &date, 1, &start, &end);
         let commands =
-            process_canvas(&mut handler, EventType::Submit, Target::Form.to_dom(), &query).1;
+            process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &query).1;
         let all = appointments(&handler);
         assert_eq!(all.len(), before + 1);
         let added = all.last().unwrap();
@@ -4138,7 +4142,7 @@ mod tests {
         );
         let missing = query.replace("&8=n", "");
         let commands =
-            process_canvas(&mut handler, EventType::Submit, Target::Form.to_dom(), &missing).1;
+            process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &missing).1;
         assert_eq!(text_of(&commands, &Target::Message.to_dom()).unwrap(), "入力を読み取れません");
         assert_eq!(appointments(&handler).len(), 2);
         assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
@@ -4149,7 +4153,7 @@ mod tests {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
         assert!(
-            process_canvas(&mut handler, EventType::Click, Target::Dialog.to_dom(), "")
+            process_element(&mut handler, EventType::Click, Target::Dialog.to_dom(), "")
                 .1
                 .is_empty()
         );
@@ -4157,8 +4161,8 @@ mod tests {
     }
 
     fn modal_closed<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
-        let event = canvas_event(EventType::Close, Target::Dialog.to_dom(), 0.0, 0.0);
-        handler.process_canvas(&event, &Pointer::NONE).1
+        let event = element_event(EventType::Close, Target::Dialog.to_dom(), 0.0, 0.0);
+        handler.process_element(&event, &Pointer::NONE).1
     }
 
     #[test]
@@ -4180,7 +4184,7 @@ mod tests {
             display(add(today(), at(600)).unwrap(), Language::Ja, HOUR_MINUTE, Format::Iso),
             display(add(today(), at(660)).unwrap(), Language::Ja, HOUR_MINUTE, Format::Iso),
         );
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Submit,
             Target::Form.to_dom(),
@@ -4237,8 +4241,8 @@ mod tests {
                 let commands = match (action, model) {
                     (0, 0) => {
                         let event =
-                            canvas_event(EventType::Change, Target::Unlock.to_dom(), 0.0, 0.0);
-                        let commands = handler.process_canvas(&event, &Pointer::NONE).1;
+                            element_event(EventType::Change, Target::Unlock.to_dom(), 0.0, 0.0);
+                        let commands = handler.process_element(&event, &Pointer::NONE).1;
                         let shown = matches!(commands.last(), Some(Command::ShowModal { .. }));
                         assert_eq!(shown, !unlocked, "{seed} {step}");
                         if unlocked {
@@ -4253,7 +4257,7 @@ mod tests {
                         tap_empty(&mut handler, rng.below(3) as f64, rng.below(4) as f64)
                     }
                     (2, _) => {
-                        let commands = process_canvas(
+                        let commands = process_element(
                             &mut handler,
                             EventType::Click,
                             Target::Dialog.to_dom(),
@@ -4268,7 +4272,7 @@ mod tests {
                         modal_closed(&mut handler)
                     }
                     (4, _) => {
-                        let commands = process_canvas(
+                        let commands = process_element(
                             &mut handler,
                             EventType::Submit,
                             Target::Form.to_dom(),
@@ -4291,7 +4295,7 @@ mod tests {
                         commands
                     }
                     (5, _) => {
-                        let commands = process_canvas(
+                        let commands = process_element(
                             &mut handler,
                             EventType::Submit,
                             Target::Form.to_dom(),
@@ -4372,7 +4376,7 @@ mod tests {
         import_saved(&mut handler);
         let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
         let commands =
-            process_canvas(&mut handler, EventType::Click, Target::Reload.to_dom(), "").1;
+            process_element(&mut handler, EventType::Click, Target::Reload.to_dom(), "").1;
         assert_eq!(handler.appointment(id).unwrap().start, before);
         assert_eq!(pending(&handler), 0);
         assert_eq!(
@@ -4478,13 +4482,13 @@ mod tests {
     }
 
     fn save_pressed<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
-        let event = canvas_event(
+        let event = element_event(
             EventType::Change,
             Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
             10.0,
             10.0,
         );
-        handler.process_canvas(&event, &Pointer::NONE)
+        handler.process_element(&event, &Pointer::NONE)
     }
 
     #[test]
@@ -4550,7 +4554,7 @@ mod tests {
     fn month_fixture(appointments: Vec<(u32, Record<Appointment>)>) -> Handler<MemoryStore> {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         load(&mut handler, appointments);
-        process_canvas(&mut handler, EventType::Change, Target::Axis(Axis::Month).to_dom(), "");
+        process_element(&mut handler, EventType::Change, Target::Axis(Axis::Month).to_dom(), "");
         handler
     }
 
@@ -4597,9 +4601,13 @@ mod tests {
         let (_, commands) = handler.initial_draw();
         let hour = ROW_IN_REM * CLOCK.units_per_hour() as f64;
         assert!(rule_of(&commands).unwrap().ends_with(&format!("transparent {hour}rem)")));
-        let commands =
-            process_canvas(&mut handler, EventType::Change, Target::Axis(Axis::Month).to_dom(), "")
-                .1;
+        let commands = process_element(
+            &mut handler,
+            EventType::Change,
+            Target::Axis(Axis::Month).to_dom(),
+            "",
+        )
+        .1;
         assert!(rule_of(&commands).unwrap().ends_with(&format!("transparent {ROW_IN_REM}rem)")));
         let commands = handler.zoom("3");
         assert!(rule_of(&commands).unwrap().ends_with("transparent 3rem)"));
@@ -4609,9 +4617,13 @@ mod tests {
     fn month_button_lays_out_weeks_inside_the_shared_frame() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         load(&mut handler, vec![]);
-        let commands =
-            process_canvas(&mut handler, EventType::Change, Target::Axis(Axis::Month).to_dom(), "")
-                .1;
+        let commands = process_element(
+            &mut handler,
+            EventType::Change,
+            Target::Axis(Axis::Month).to_dom(),
+            "",
+        )
+        .1;
         assert_eq!(handler.axis(), Axis::Month);
         assert_eq!(grid_template(&commands, StyleProperty::GridTemplateColumns), week_grid(7, 7));
         let count = Month::count();
@@ -4682,8 +4694,8 @@ mod tests {
         let mut handler =
             month_fixture(vec![appointment(1, &[(base, 101), (after(base, 1), 102)], 600, 660)]);
         let (x, y) = month_point(4, Some(0));
-        handler.process_canvas(
-            &canvas_event(
+        handler.process_element(
+            &element_event(
                 EventType::PointerDown,
                 Target::CardPart(1, CardPart::Title).to_dom(),
                 x,
@@ -4711,8 +4723,8 @@ mod tests {
     fn tapping_an_empty_month_cell_opens_a_new_form_on_that_day() {
         let mut handler = month_fixture(vec![]);
         let (x, y) = month_point(10, Some(2));
-        handler.process_canvas(
-            &canvas_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
+        handler.process_element(
+            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
             &Pointer::NONE,
         );
         let commands = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None).1;
@@ -4727,8 +4739,8 @@ mod tests {
     fn tapping_a_month_date_opens_its_day_and_restores_the_time_axis() {
         let mut handler = month_fixture(vec![]);
         let (x, y) = month_point(9, None);
-        handler.process_canvas(
-            &canvas_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
+        handler.process_element(
+            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
             &Pointer::NONE,
         );
         let commands = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None).1;
@@ -4747,7 +4759,7 @@ mod tests {
         let mut handler = month_fixture(vec![appointment(1, &[(today(), 101)], 600, 660)]);
         let before = card_box(&handler.card_commands(), 1).unwrap();
         let (_, commands) =
-            process_canvas(&mut handler, EventType::Input, Target::Zoom.to_dom(), "3");
+            process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "3");
         let count = Month::count();
         assert_eq!(
             grid_template(&commands, StyleProperty::GridTemplateRows),
@@ -4766,8 +4778,8 @@ mod tests {
         let (ox, oy) = grid_origin();
         let x = ox + (bx.base()[0].get() + 0.5) * column_in_px(VIEWPORT, Day::Week.days(), REM);
         let y = oy + (bx.base()[1].get() + 0.5) * 3.0 * REM;
-        handler.process_canvas(
-            &canvas_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
+        handler.process_element(
+            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
             &Pointer::NONE,
         );
         let commands = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None).1;
@@ -4780,15 +4792,15 @@ mod tests {
         for (view, page) in
             [(Axis::Day(Day::Day), 1), (Axis::Day(Day::ThreeDays), 3), (Axis::Day(Day::Week), 7)]
         {
-            process_canvas(&mut handler, EventType::Change, Target::Axis(view).to_dom(), "");
-            process_canvas(
+            process_element(&mut handler, EventType::Change, Target::Axis(view).to_dom(), "");
+            process_element(
                 &mut handler,
                 EventType::Click,
                 Target::Step(StepButton::NextPage).to_dom(),
                 "",
             );
             assert_eq!(diff(today(), handler.base(), TimeUnit::Day), page, "{view:?}");
-            process_canvas(
+            process_element(
                 &mut handler,
                 EventType::Click,
                 Target::Step(StepButton::PreviousPage).to_dom(),
@@ -4801,7 +4813,7 @@ mod tests {
     #[test]
     fn month_steps_scroll_a_week_or_a_page() {
         let mut handler = month_fixture(vec![]);
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::Step(StepButton::Next).to_dom(),
@@ -4809,7 +4821,7 @@ mod tests {
         )
         .1;
         assert_eq!(text_of(&commands, &Target::BandLabel(1).to_dom()).unwrap(), "5");
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::Step(StepButton::NextPage).to_dom(),
@@ -4817,7 +4829,7 @@ mod tests {
         )
         .1;
         assert_eq!(text_of(&commands, &Target::BandLabel(1).to_dom()).unwrap(), "9");
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::Step(StepButton::PreviousPage).to_dom(),
@@ -4825,13 +4837,13 @@ mod tests {
         )
         .1;
         assert_eq!(text_of(&commands, &Target::BandLabel(1).to_dom()).unwrap(), "5");
-        process_canvas(
+        process_element(
             &mut handler,
             EventType::Change,
             Target::Axis(Axis::Day(Day::Week)).to_dom(),
             "",
         );
-        let commands = process_canvas(
+        let commands = process_element(
             &mut handler,
             EventType::Click,
             Target::Step(StepButton::NextPage).to_dom(),
@@ -4879,7 +4891,7 @@ mod tests {
         ] {
             tap_empty(&mut handler, 0.0, 6.0);
             let commands =
-                process_canvas(&mut handler, EventType::Submit, Target::Form.to_dom(), &query).1;
+                process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &query).1;
             assert_eq!(text_of(&commands, &Target::Message.to_dom()).unwrap(), message);
         }
         assert_eq!(appointments(&handler).len(), 2);
@@ -4899,7 +4911,7 @@ mod tests {
                 let context = format!("seed {seed} step {step}");
                 match rng.below(14) {
                     0 => {
-                        process_canvas(
+                        process_element(
                             &mut handler,
                             EventType::Change,
                             Target::Axis(views[rng.below(views.len())]).to_dom(),
@@ -4907,7 +4919,7 @@ mod tests {
                         );
                     }
                     1 => {
-                        process_canvas(
+                        process_element(
                             &mut handler,
                             EventType::Click,
                             Target::Step(StepButton::LIST[1 + rng.below(5)]).to_dom(),
@@ -4941,8 +4953,8 @@ mod tests {
                             )
                         };
                         let (x, y) = at(&mut rng);
-                        handler.process_canvas(
-                            &canvas_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
+                        handler.process_element(
+                            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
                             &Pointer::NONE,
                         );
                         let (x, y) = at(&mut rng);
@@ -4959,7 +4971,7 @@ mod tests {
                             &format!("{:02}:{:02}", rng.below(24), rng.below(60)),
                             &format!("{:02}:{:02}", rng.below(24), rng.below(60)),
                         );
-                        process_canvas(
+                        process_element(
                             &mut handler,
                             EventType::Submit,
                             Target::Form.to_dom(),
@@ -4976,12 +4988,17 @@ mod tests {
                         );
                     }
                     9 => {
-                        process_canvas(&mut handler, EventType::Click, Target::Reload.to_dom(), "");
+                        process_element(
+                            &mut handler,
+                            EventType::Click,
+                            Target::Reload.to_dom(),
+                            "",
+                        );
                         assert!(!handler.dirty(), "{context}: still dirty after reload");
                     }
                     10 => {
                         let value = format!("{}", 1.0 + rng.below(9) as f64 / 4.0);
-                        process_canvas(
+                        process_element(
                             &mut handler,
                             EventType::Input,
                             Target::Zoom.to_dom(),
@@ -5029,8 +5046,8 @@ mod tests {
             (placed[0].id, placed[0].base)
         };
         let (ox, oy) = grid_origin();
-        handler.process_canvas(
-            &canvas_event(
+        handler.process_element(
+            &element_event(
                 EventType::PointerDown,
                 Target::CardPart(1, CardPart::Title).to_dom(),
                 ox + base[0] + 40.0,
@@ -5051,8 +5068,8 @@ mod tests {
             states(&commands, &Target::Delete.to_dom(), Attribute::Hidden).first().copied(),
             Some(false)
         );
-        handler.process_canvas(
-            &canvas_event(EventType::Close, Target::Dialog.to_dom(), 0.0, 0.0),
+        handler.process_element(
+            &element_event(EventType::Close, Target::Dialog.to_dom(), 0.0, 0.0),
             &Pointer::NONE,
         );
         let commands = tap_empty(&mut handler, 0.0, 0.0);
@@ -5061,7 +5078,7 @@ mod tests {
             Some(true)
         );
         assert!(
-            process_canvas(&mut handler, EventType::Click, Target::Delete.to_dom(), "")
+            process_element(&mut handler, EventType::Click, Target::Delete.to_dom(), "")
                 .1
                 .is_empty()
         );
@@ -5079,7 +5096,7 @@ mod tests {
         let before = appointments(&handler).len();
         let (id, _) = open_first_card(&mut handler);
         let commands =
-            process_canvas(&mut handler, EventType::Click, Target::Delete.to_dom(), "").1;
+            process_element(&mut handler, EventType::Click, Target::Delete.to_dom(), "").1;
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert_eq!(
             states(
@@ -5115,9 +5132,9 @@ mod tests {
         import_saved(&mut handler);
         let before = appointments(&handler).len();
         let (id, _) = open_first_card(&mut handler);
-        process_canvas(&mut handler, EventType::Click, Target::Delete.to_dom(), "");
+        process_element(&mut handler, EventType::Click, Target::Delete.to_dom(), "");
         let commands =
-            process_canvas(&mut handler, EventType::Click, Target::Reload.to_dom(), "").1;
+            process_element(&mut handler, EventType::Click, Target::Reload.to_dom(), "").1;
         assert!(handler.appointment(id).is_some());
         assert_eq!(appointments(&handler).len(), before);
         assert!(!handler.dirty());
@@ -5140,7 +5157,7 @@ mod tests {
         press(&mut handler, 1);
         handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None);
         let commands =
-            process_canvas(&mut handler, EventType::Click, Target::Delete.to_dom(), "").1;
+            process_element(&mut handler, EventType::Click, Target::Delete.to_dom(), "").1;
         assert_eq!(
             target_states(&commands, Attribute::Hidden)
                 .iter()
@@ -5174,7 +5191,7 @@ mod tests {
             1
         );
 
-        process_canvas(&mut handler, EventType::Change, Target::Axis(Axis::Month).to_dom(), "");
+        process_element(&mut handler, EventType::Change, Target::Axis(Axis::Month).to_dom(), "");
         assert_eq!(
             target_states(&handler.card_commands(), Attribute::Hidden)
                 .iter()
@@ -5198,7 +5215,7 @@ mod tests {
             "11:00",
         );
         let commands =
-            process_canvas(&mut handler, EventType::Submit, Target::Form.to_dom(), &query).1;
+            process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &query).1;
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         let cells = handler.appointment(1).unwrap().body.cells;
         assert_eq!(cells, [Cell { day: today(), spatial: Spatial(identifier(103)) }]);

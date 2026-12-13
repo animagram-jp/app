@@ -61,7 +61,7 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
         .collect()
 }
 
-/// init.js::COMMAND_IDENTIFIER
+/// init.js::Command.IDENTIFIER
 ///
 /// ```
 /// # use app::host::init_js;
@@ -118,9 +118,9 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::SetQueryParameter { value: String::new() },
 ///     Command::SetTimeout { request: 0, delay_in_ms: 0 },
 /// ];
-/// let names: Vec<_> = init_js::object("COMMAND_IDENTIFIER").into_iter().map(|(name, _)| name).collect();
+/// let names: Vec<_> = init_js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
-/// assert_eq!(init_js::references("COMMAND_IDENTIFIER"), BTreeSet::from_iter(names));
+/// assert_eq!(init_js::references("Command.IDENTIFIER"), BTreeSet::from_iter(names));
 /// for command in &commands {
 ///     let mut frame = Vec::new();
 ///     command.encode(&mut frame);
@@ -272,10 +272,10 @@ fn parse_hex(digits: &[u8]) -> Option<u8> {
     Some((high << 4 | low) as u8)
 }
 
-// === receive (canvas event) ===
+// === receive (element event) ===
 
 #[derive(Clone)]
-pub struct CanvasEvent {
+pub struct ElementEvent {
     pub event_type: EventType,
     pub id:         dom::Id,
     pub key:        KeyName,
@@ -331,7 +331,7 @@ impl Input<'_> for Flags {
     }
 }
 
-impl CanvasEvent {
+impl ElementEvent {
     pub fn root_origin(&self) -> (f64, f64) {
         (self.client_x - self.local_x, self.client_y - self.local_y)
     }
@@ -946,7 +946,7 @@ crate::enumerate! {
 
 // === receive (event frame) ===
 
-/// init.js::EVENT_IDENTIFIER
+/// init.js::Event.IDENTIFIER
 ///
 /// ```
 /// # use app::host::init_js;
@@ -954,7 +954,7 @@ crate::enumerate! {
 /// # use app::{Input, event::{Event, WindowEvent}};
 /// fn name(event: &Event) -> Option<&'static str> {
 ///     match event {
-///         Event::Canvas(_) => Some("CANVAS"),
+///         Event::Element(_) => Some("ELEMENT"),
 ///         Event::Window(WindowEvent::Resize { .. }) => Some("RESIZE"),
 ///         Event::Window(WindowEvent::Scroll { .. }) => Some("SCROLL"),
 ///         Event::Window(WindowEvent::Visibility { .. }) => Some("VISIBILITY"),
@@ -965,8 +965,8 @@ crate::enumerate! {
 ///         Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
 ///     }
 /// }
-/// let names: Vec<_> = init_js::object("EVENT_IDENTIFIER").into_iter().map(|(name, _)| name).collect();
-/// assert_eq!(init_js::references("EVENT_IDENTIFIER"), BTreeSet::from_iter(names.clone()));
+/// let names: Vec<_> = init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
+/// assert_eq!(init_js::references("Event.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
 /// for expected in names {
 ///     let mut frame = vec![init_js::event(expected)];
 ///     frame.resize(64, 0);
@@ -979,9 +979,9 @@ crate::enumerate! {
 impl Input<'_> for Event {
     fn decode(source: &mut &[u8]) -> Option<Self> {
         let mut input = *source;
-        let kind = u8::decode(&mut input)?;
-        let event = match kind {
-            1 => Event::Canvas(CanvasEvent {
+        let identifier = u8::decode(&mut input)?;
+        let event = match identifier {
+            1 => Event::Element(ElementEvent {
                 event_type: EventType::from(u8::decode(&mut input)?),
                 id:         Input::decode(&mut input)?,
                 key:        KeyName::from(u8::decode(&mut input)?),
@@ -1063,11 +1063,11 @@ mod event_frame_tests {
     #[test]
     fn random_frames_decode_to_their_fields_and_every_proper_prefix_is_rejected() {
         let names: Vec<_> =
-            init_js::object("EVENT_IDENTIFIER").into_iter().map(|(name, _)| name).collect();
+            init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
         for seed in 0..500 {
             let mut rng = Rng::new(seed);
             match names[rng.below(names.len())] {
-                "CANVAS" => {
+                "ELEMENT" => {
                     let (kind, key, flags) =
                         (rng.next_u64() as u8, rng.next_u64() as u8, rng.next_u64() as u8);
                     let (id, value) = (rng.id(), rng.string());
@@ -1076,7 +1076,7 @@ mod event_frame_tests {
                     let (time, pointer) =
                         (rng.next_u64() as i32 as f64 / 4.0, rng.next_u64() as u32);
                     let frame = pack(
-                        init_js::event("CANVAS"),
+                        init_js::event("ELEMENT"),
                         &[
                             &|f| f.push(kind),
                             &|f| id.encode(f),
@@ -1089,8 +1089,8 @@ mod event_frame_tests {
                         ],
                     );
                     assert_decodes_only_whole(&frame, seed);
-                    let Some(Event::Canvas(event)) = decode_event(&frame) else {
-                        panic!("seed {seed}: not a canvas event");
+                    let Some(Event::Element(event)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not an element event");
                     };
                     assert_eq!(event.event_type, EventType::from(kind), "seed {seed}");
                     assert_eq!(event.key, KeyName::from(key), "seed {seed}");
@@ -1192,7 +1192,7 @@ mod event_frame_tests {
 
     #[test]
     fn arbitrary_bytes_never_panic_and_unknown_kinds_are_rejected() {
-        let known: Vec<u8> = init_js::object("EVENT_IDENTIFIER")
+        let known: Vec<u8> = init_js::identifiers("Event")
             .into_iter()
             .map(|(name, _)| init_js::event(name))
             .collect();
@@ -1378,8 +1378,8 @@ mod wire_tests {
     }
 
     #[test]
-    fn canvas_event_flags_are_independent_bits() {
-        let event = |flags| CanvasEvent {
+    fn element_event_flags_are_independent_bits() {
+        let event = |flags| ElementEvent {
             event_type: EventType::KeyDown,
             id:         dom::Id::new(&[]),
             key:        KeyName::Enter,
@@ -1711,6 +1711,15 @@ pub mod init_js {
         &rest[..rest.find("\n}\n").unwrap()]
     }
 
+    /// `static IDENTIFIER` of `class {name}`.
+    pub fn identifiers(name: &str) -> Vec<(&'static str, &'static str)> {
+        let rest = after(&format!("class {name} {{\n    static IDENTIFIER = Object.freeze({{\n"));
+        rest[..rest.find("\n    });").unwrap()]
+            .lines()
+            .filter_map(|line| line.trim().trim_end_matches(',').split_once(": "))
+            .collect()
+    }
+
     pub fn namespace(name: &str) -> &'static str {
         let rest = after(&format!("const {name} = {{\n"));
         &rest[..rest.find("\n};\n").unwrap()]
@@ -1727,19 +1736,19 @@ pub mod init_js {
             .collect()
     }
 
-    fn identifier(object: &str, name: &str) -> u8 {
-        let (_, value) = self::object(object)
+    fn identifier(class: &str, name: &str) -> u8 {
+        let (_, value) = identifiers(class)
             .into_iter()
             .find(|(key, _)| *key == name)
-            .unwrap_or_else(|| panic!("{object}.{name} not found"));
+            .unwrap_or_else(|| panic!("{class}.IDENTIFIER.{name} not found"));
         value.parse().unwrap()
     }
 
     pub fn command(name: &str) -> u8 {
-        identifier("COMMAND_IDENTIFIER", name)
+        identifier("Command", name)
     }
 
     pub fn event(name: &str) -> u8 {
-        identifier("EVENT_IDENTIFIER", name)
+        identifier("Event", name)
     }
 }

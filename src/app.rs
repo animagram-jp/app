@@ -29,7 +29,7 @@ use crate::{
         gesture::{Pointer, Thresholds, detect_device},
     },
     file_store::StoreId,
-    host::{CanvasEvent, Command, EventType, PointerButton},
+    host::{Command, ElementEvent, EventType, PointerButton},
 };
 
 #[cfg(all(feature = "file_store", not(test)))]
@@ -57,7 +57,7 @@ pub struct App {
     events:     VecDeque<Event>,
     handler:    Handler<Store>,
     commands:   Vec<Command>,
-    origin:     Option<CanvasEvent>,
+    origin:     Option<ElementEvent>,
     responses:  BTreeMap<u32, Vec<u8>>,
     reopen:     Option<StoreId>,
 }
@@ -80,29 +80,29 @@ impl App {
         let Self { handler, pointer, thresholds, origin, responses, .. } = self;
 
         match event {
-            Event::Canvas(canvas_event) => {
-                if matches!(canvas_event.event_type, EventType::PointerDown | EventType::PointerUp)
-                    && canvas_event.button() != PointerButton::Main
+            Event::Element(element_event) => {
+                if matches!(element_event.event_type, EventType::PointerDown | EventType::PointerUp)
+                    && element_event.button() != PointerButton::Main
                 {
-                    return handler.process_canvas(&canvas_event, pointer);
+                    return handler.process_element(&element_event, pointer);
                 }
-                if canvas_event.event_type == EventType::PointerDown && !pointer.is_down() {
-                    *origin = Some(canvas_event.clone());
+                if element_event.event_type == EventType::PointerDown && !pointer.is_down() {
+                    *origin = Some(element_event.clone());
                 }
                 match pointer.track(
-                    &canvas_event.event_type,
-                    canvas_event.pointer_id,
-                    canvas_event.client_x,
-                    canvas_event.client_y,
-                    canvas_event.time_stamp,
+                    &element_event.event_type,
+                    element_event.pointer_id,
+                    element_event.client_x,
+                    element_event.client_y,
+                    element_event.time_stamp,
                     thresholds,
                 ) {
                     Some(gesture) => (vec![Event::Gesture(gesture)], vec![]),
-                    None => match canvas_event.event_type {
+                    None => match element_event.event_type {
                         EventType::PointerMove
                         | EventType::PointerUp
                         | EventType::PointerCancel => (vec![], vec![]),
-                        _ => handler.process_canvas(&canvas_event, pointer),
+                        _ => handler.process_element(&element_event, pointer),
                     },
                 }
             }
@@ -281,7 +281,7 @@ mod tests {
         button: PointerButton,
     ) -> Vec<u8> {
         let mut frame = Vec::new();
-        frame.push(init_js::event("CANVAS"));
+        frame.push(init_js::event("ELEMENT"));
         frame.push(event_type);
         id.encode(&mut frame);
         frame.push(0);
@@ -336,12 +336,12 @@ mod tests {
         let mut app = new_app();
         app.process(&button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main));
 
-        let Some(Event::Canvas(release)) = Event::decode(
+        let Some(Event::Element(release)) = Event::decode(
             &mut &button_frame(POINTER_UP, &section(1), 10.0, 1, 50.0, PointerButton::Main)[..],
         ) else {
-            panic!("not a canvas event");
+            panic!("not an element event");
         };
-        let (events, commands) = app.dispatch(Event::Canvas(release));
+        let (events, commands) = app.dispatch(Event::Element(release));
         assert!(matches!(events.as_slice(), [Event::Gesture(Gesture::Tap)]));
         assert!(commands.is_empty());
     }
@@ -356,10 +356,10 @@ mod tests {
             app.process(&press);
             assert_eq!(origin_id(&app), None, "{button:?} started a sequence");
 
-            let Some(Event::Canvas(release)) = Event::decode(&mut &release[..]) else {
-                panic!("not a canvas event");
+            let Some(Event::Element(release)) = Event::decode(&mut &release[..]) else {
+                panic!("not an element event");
             };
-            let (events, _) = app.dispatch(Event::Canvas(release));
+            let (events, _) = app.dispatch(Event::Element(release));
             assert!(events.is_empty(), "{button:?} produced a gesture");
         }
     }
