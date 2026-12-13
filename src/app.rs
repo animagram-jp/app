@@ -140,6 +140,8 @@ impl App {
                 handler.process_lost()
             }
             Event::Timeout(request) => handler.process_timeout(request),
+            Event::Persistent => handler.process_persistent(),
+            Event::BestEffort => handler.process_best_effort(),
             Event::Window(WindowEvent::PageHide) => {
                 RUNNING.store(false, Ordering::Relaxed);
                 (vec![], self.handler.close())
