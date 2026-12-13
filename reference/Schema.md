@@ -20,7 +20,6 @@ translations: none
 | identifier | | http://purl.org/dc/terms/identifier |
 | license | | http://purl.org/dc/terms/license |
 | modified | | http://purl.org/dc/terms/modified |
-| publisher | | http://purl.org/dc/terms/publisher |
 | source | | http://purl.org/dc/terms/source |
 | spatial | | http://purl.org/dc/terms/spatial |
 | title | | http://purl.org/dc/terms/title |
