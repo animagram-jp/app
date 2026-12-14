@@ -37,6 +37,7 @@ pub enum Command {
     ReadFile { id: dom::Id, request: u32 },
     SetQueryParameter { value: String },
     SetTimeout { request: u32, delay_in_ms: u32 },
+    Persist,
 }
 
 #[cfg(test)]
@@ -91,6 +92,7 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///         Command::ReadFile { .. } => "READ_FILE",
 ///         Command::SetQueryParameter { .. } => "SET_QUERY_PARAMETER",
 ///         Command::SetTimeout { .. } => "SET_TIMEOUT",
+///         Command::Persist => "PERSIST",
 ///     }
 /// }
 /// let id = dom::Id::new(&[(dom::Tag::Body, 0)]);
@@ -117,6 +119,7 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::ReadFile { id: id.clone(), request: 0 },
 ///     Command::SetQueryParameter { value: String::new() },
 ///     Command::SetTimeout { request: 0, delay_in_ms: 0 },
+///     Command::Persist,
 /// ];
 /// let names: Vec<_> = init_js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
@@ -215,6 +218,7 @@ impl Output for Command {
                 request.encode(frame);
                 delay_in_ms.encode(frame);
             }
+            Command::Persist => frame.push(19),
         }
     }
 }
@@ -962,6 +966,8 @@ crate::enumerate! {
 ///         Event::Window(WindowEvent::Fullscreen(_)) => Some("FULLSCREEN"),
 ///         Event::Window(WindowEvent::PageHide) => Some("PAGE_HIDE"),
 ///         Event::Timeout(_) => Some("TIMEOUT"),
+///         Event::Persistent => Some("PERSISTENT"),
+///         Event::BestEffort => Some("BEST_EFFORT"),
 ///         Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
 ///     }
 /// }
@@ -1016,6 +1022,8 @@ impl Input<'_> for Event {
             )?))),
             8 => Event::Window(WindowEvent::PageHide),
             9 => Event::Timeout(Input::decode(&mut input)?),
+            10 => Event::Persistent,
+            11 => Event::BestEffort,
             _ => return None,
         };
         *source = input;
@@ -1184,6 +1192,14 @@ mod event_frame_tests {
                 "PAGE_HIDE" => assert!(matches!(
                     decode_event(&[init_js::event("PAGE_HIDE")]),
                     Some(Event::Window(WindowEvent::PageHide))
+                )),
+                "PERSISTENT" => assert!(matches!(
+                    decode_event(&[init_js::event("PERSISTENT")]),
+                    Some(Event::Persistent)
+                )),
+                "BEST_EFFORT" => assert!(matches!(
+                    decode_event(&[init_js::event("BEST_EFFORT")]),
+                    Some(Event::BestEffort)
                 )),
                 name => panic!("{name} not decoded"),
             }
@@ -1627,6 +1643,7 @@ mod wire_tests {
             encode(Command::SetTimeout { request: 258, delay_in_ms: 1500 }),
             [18, 2, 1, 0, 0, 220, 5, 0, 0]
         );
+        assert_eq!(encode(Command::Persist), [19]);
         assert_eq!(
             encode(Command::Fetch {
                 request: 258,
