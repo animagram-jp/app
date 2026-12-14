@@ -61,6 +61,8 @@ pub enum Event {
     Response(Response),
     StoreLost(StoreId),
     Timeout(u32),
+    Persistent,
+    BestEffort,
 }
 
 pub type Opened<S> = Result<<S as FileStore>::Handle, FileStoreError>;
@@ -240,6 +242,14 @@ pub trait Handler: Sized {
     }
 
     fn process_timeout(&mut self, _request: u32) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_persistent(&mut self) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_best_effort(&mut self) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
