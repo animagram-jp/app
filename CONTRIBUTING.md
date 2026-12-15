@@ -165,12 +165,12 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | 4 | FileStore | - | 1 InvalidState, 2 QuotaExceeded, 3 Unsupported, 4 InvalidName, 5 Unknown, 6 NotFound, 7 NoModificationAllowed |
 | 5 | Frame | - | 1 Decode |
 | 6 | Http | server | 1 RequestLine, 4 Version, 5 Header, 6 HeaderTooLarge, 7 BodyTooLarge, 8 ContentLength, 9 TransferEncoding |
-| 7 | Credential | credential | 1 Email, 2 Password, 3 Parameters |
+| 7 | Credential | credential | 1 Email, 2 Password, 3 Parameters, 4 Ceremony, 5 Output |
 | 8 | Session | server | 1 Random, 2 Frame, 3 Store, 4 Record |
-| 9 | Account | server | 1 Email, 2 Protocol, 3 WrappedRoot, 4 NotAllowed, 5 AlreadyRegistered, 6 Unauthorized, 7 Record, 8 Store |
+| 9 | Account | server | 1 Email, 2 Protocol, 3 WrappedRoot, 4 NotAllowed, 5 AlreadyRegistered, 6 Unauthorized, 7 Record, 8 Store, 9 Identity, 10 Full |
 | 10 | Meet | meet | 2 Payload, 3 SelfAddressed, 4 Full |
 | 11 | Sync | sync | 2 Store, 3 Record, 4 Ciphertext, 6 PushCount |
-| 12 | Vault | vault | 1 Random, 2 Length, 3 Integrity |
+| 12 | Vault | vault | 1 Random, 2 Length, 3 Integrity, 4 Generation |
 
 # Source files
 
@@ -190,8 +190,8 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | host.rs | ホストとの境界。Command, Eventのフレーム形式(init.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`)、DOM語彙(dom::Id、Attribute、StyleProperty など)。 |
 |-|-|
 | event.rs | appが受け取るeventの型(Element / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`. |
-| credential.rs | 認証プロトコル。email の正規化、`salt` / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
-| vault.rs | `root_key` の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、`identifier` を AAD に束ねる)。 |
+| credential.rs | 認証プロトコル。email の正規化、`salt` / `extract`(PRF出力) / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
+| vault.rs | `Root`(`generation`と`root_key`)の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、先頭に`generation`を置き、`generation`と`identifier` を AAD に束ねる)。 |
 |-|-|
 | coc7th.rs, coc7th/ | CoC7thアプリ。coc7th.rs(`Kind`)、investigator(`object::Body`を実装する`Investigator`。`Score`(能力値)、`Points`(技能の各ポイント、`SkillValue`のbit配置で直列化)、`Specialty` / `Specialization`(専門分野と自由記入の技能)、`Memo`を本体に持つ。`Section`, `Profile`, `Characteristic`, `SecondaryAttribute`, `Skill`, `Backstory`などのenumは、言語別の`display`とDOM id の`number` / `row` / `dom`を定義する。`Dice`と`dice`(表示・ロール)を含む)、import(JSONから`Record<Investigator>`を組む)、handler(DOMを操作する、ドメイン固有のステートを持つHandler定義。`Record<Investigator>`のフィールドとhostのdom::Idを相互にバルクマッピングして、DOMと内部データを相互変換する)、roll(ロール種別と成功度) |
 | calendar.rs, calendar/ | カレンダーアプリ(feature `calendar`)。calendar.rs(`Kind`, `Parent`と、`object::Body`を実装する`Tag` / `Appointment`、`Appointment`が持つ`Cell`(`day`と`Spatial`)、`tags`(`position`の昇順。0はNoneとして末尾。同値は保存順) / `check`、JSONの`import` / `export`、`parse_time` / `parse_date`。FileStoreのidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う)、grid / target(座標・レーン・DOM対応)、handler(`Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断はhandler)。 |
@@ -199,7 +199,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | server/ | [Server.md](./reference/Server.md). feature `meet, sync`, feature `server`: `account, app, event, handler, host, http, session, Principal, Action, Resource, authorize`. |
 | server/meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. P2P シグナリングのワイヤ(`Kind` / `Signal` と poll の encode)。feature `server` ではサーバー側の `Board`(`target` ごとの待ち行列、寿命、在席)を含む. |
 | server/sync.rs | feature `sync`. 同期レコードのワイヤ(`Record, Entry, Flags, Status, Outcome` と pull / push の encode)。feature `server` ではサーバー側の `Collection<S>`(`identifier` と `version` の索引、`pull` の分割、`push` の版照合)を含む. |
-| server/account.rs | feature `server`。`Record`(`protocol, email, verifier, wrapped_root, last_device`)と `Account<S>`(有効化、ログイン、パスワード変更)。`parse_allowlist`. |
+| server/account.rs | feature `server`。`Record`(`email, wrappers, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root`)と `Account<S>`(有効化、ログイン、パスワード変更、wrapperの追加)。`parse_allowlist`. |
 | server/http.rs | feature `server`。HTTP/1.1 の厳格な部分集合。`frame` がバッファから1リクエストの長さと keep-alive を区切る(不完全なら `None`、上限超過と区切れないものは `HttpError`)。`Message` の `Input`(メソッド、パス、ヘッダ、本文)と `Response` の `Output`。 |
 | server/app.rs | feature `server`。`App<S: Open>`。events と commands の2つのキューを持つ。`process` が1フレームを `Event::Request` に decode し(失敗は `Command::reject`)、`run` が events を消費するまで `dispatch` を繰り返す。`Request::Session` は `Handler::admit`(認証と認可)が `Event::Session`(`session` を持つ)として積み直し、`dispatch` が `Handler::process_*` へ移譲する。`process_*` は client と同じ `(Vec<Event>, Vec<Command>)` を返す。 |
 | server/event.rs | feature `server`。`Event`(`Request { cookie, request } / Session { session, request } / Maintain`)、`Credential`、`Request`(`Health / Activate / Issue / Revoke / Session`)。`Event::decode` は `Message` のメソッドとパスで variant を決め、本文を wire format で読む。`cookie` は Cookie ヘッダの値で、無ければ 0...0。失敗は `None`。 |

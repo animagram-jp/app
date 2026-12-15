@@ -6,20 +6,22 @@ use alloc::{
 };
 use core::{
     fmt::{self, Display, Formatter},
-    option::Option::{self, Some},
+    iter::Iterator,
+    option::Option::{self, None, Some},
     primitive::{str, u8, u16, u32, u64, usize},
     result::Result::{self, Err, Ok},
 };
 
 use crate::{
     Input, Output, WireError,
-    credential::{self, CredentialError, Key, PROTOCOL},
+    credential::{self, CredentialError, IDENTITY_MAX, Key, PASSKEY_PROTOCOL, PROTOCOL},
     file_store::{FileStore, FileStoreError},
-    server::Principal,
+    server::{Principal, event::Credential},
 };
 
 pub const WRAPPED_ROOT_MIN: usize = 48;
 pub const WRAPPED_ROOT_MAX: usize = 256;
+pub const WRAPPER_MAX: usize = 16;
 
 #[derive(Debug, PartialEq)]
 pub enum AccountError {
@@ -31,6 +33,8 @@ pub enum AccountError {
     Unauthorized,
     Record(u32),
     Store(String),
+    Identity(usize),
+    Full,
 }
 
 impl Display for AccountError {
@@ -53,6 +57,8 @@ impl WireError for AccountError {
             AccountError::Unauthorized => path.push(6),
             AccountError::Record(_) => path.push(7),
             AccountError::Store(_) => path.push(8),
+            AccountError::Identity(_) => path.push(9),
+            AccountError::Full => path.push(10),
         }
     }
 
@@ -73,22 +79,49 @@ impl From<FileStoreError> for AccountError {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Record {
+pub struct Wrapper {
     pub protocol:     u8,
-    pub email:        String,
+    pub identity:     Vec<u8>,
     pub verifier:     Key,
     pub wrapped_root: Vec<u8>,
     pub created:      u64,
-    pub changed:      u64,
-    pub last_device:  u16,
+}
+
+impl Output for Wrapper {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.protocol.encode(output);
+        self.identity.encode(output);
+        self.verifier.encode(output);
+        self.wrapped_root.encode(output);
+        self.created.encode(output);
+    }
+}
+
+impl Input<'_> for Wrapper {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        Some(Self {
+            protocol:     Input::decode(input)?,
+            identity:     Input::decode(input)?,
+            verifier:     Input::decode(input)?,
+            wrapped_root: Input::decode(input)?,
+            created:      Input::decode(input)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Record {
+    pub email:       String,
+    pub wrappers:    Vec<Wrapper>,
+    pub created:     u64,
+    pub changed:     u64,
+    pub last_device: u16,
 }
 
 impl Output for Record {
     fn encode(&self, output: &mut Vec<u8>) {
-        self.protocol.encode(output);
         self.email.encode(output);
-        self.verifier.encode(output);
-        self.wrapped_root.encode(output);
+        self.wrappers.encode(output);
         self.created.encode(output);
         self.changed.encode(output);
         self.last_device.encode(output);
@@ -98,23 +131,25 @@ impl Output for Record {
 impl Input<'_> for Record {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         Some(Self {
-            protocol:     Input::decode(input)?,
-            email:        Input::decode(input)?,
-            verifier:     Input::decode(input)?,
-            wrapped_root: Input::decode(input)?,
-            created:      Input::decode(input)?,
-            changed:      Input::decode(input)?,
-            last_device:  Input::decode(input)?,
+            email:       Input::decode(input)?,
+            wrappers:    Input::decode(input)?,
+            created:     Input::decode(input)?,
+            changed:     Input::decode(input)?,
+            last_device: Input::decode(input)?,
+        })
+    }
+}
+
+impl Record {
+    fn position(&self, protocol: u8, identity: &[u8]) -> Option<usize> {
+        self.wrappers.iter().position(|w| {
+            w.protocol == protocol && (protocol == PROTOCOL || w.identity == identity)
         })
     }
 }
 
 pub fn parse_allowlist(text: &str) -> BTreeSet<String> {
     text.lines().filter_map(|line| credential::normalize(line).ok()).collect()
-}
-
-fn check_protocol(protocol: u8) -> Result<(), AccountError> {
-    if protocol == PROTOCOL { Ok(()) } else { Err(AccountError::Protocol(protocol)) }
 }
 
 fn check_wrapped_root(wrapped_root: &[u8]) -> Result<(), AccountError> {
@@ -125,21 +160,38 @@ fn check_wrapped_root(wrapped_root: &[u8]) -> Result<(), AccountError> {
     }
 }
 
+fn check_identity(credential: &Credential) -> Result<(), AccountError> {
+    let length = credential.identity.len();
+    match credential.protocol {
+        PROTOCOL if length == 0 => Ok(()),
+        PASSKEY_PROTOCOL if (1..=IDENTITY_MAX).contains(&length) => Ok(()),
+        PROTOCOL | PASSKEY_PROTOCOL => Err(AccountError::Identity(length)),
+        protocol => Err(AccountError::Protocol(protocol)),
+    }
+}
+
 pub struct Account<S: FileStore> {
-    pub(crate) store:    S,
-    pub(crate) by_email: BTreeMap<String, u32>,
-    dummy:               Key,
+    pub(crate) store:       S,
+    pub(crate) by_email:    BTreeMap<String, u32>,
+    pub(crate) by_identity: BTreeMap<Vec<u8>, u32>,
+    dummy:                  Key,
 }
 
 impl<S: FileStore> Account<S> {
     pub fn new(store: S, pepper: &[u8]) -> Result<Self, AccountError> {
         let mut by_email = BTreeMap::new();
+        let mut by_identity = BTreeMap::new();
         for (id, bytes) in store.range(0, u32::MAX) {
             let account = Record::from_bytes(bytes).map_err(|_| AccountError::Record(id))?;
+            for wrapper in &account.wrappers {
+                if wrapper.protocol == PASSKEY_PROTOCOL {
+                    by_identity.insert(wrapper.identity.clone(), id);
+                }
+            }
             by_email.insert(account.email, id);
         }
         let dummy = credential::verifier(pepper, &[0u8; credential::KEY_LENGTH]);
-        Ok(Self { store, by_email, dummy })
+        Ok(Self { store, by_email, by_identity, dummy })
     }
 
     pub fn get(&self, user: u32) -> Option<Record> {
@@ -150,18 +202,46 @@ impl<S: FileStore> Account<S> {
         self.by_email.get(&credential::normalize(email).ok()?).copied()
     }
 
+    fn wrap(
+        &self,
+        pepper: &[u8],
+        now: u64,
+        credential: &Credential,
+        wrapped_root: &[u8],
+    ) -> Result<Wrapper, AccountError> {
+        check_identity(credential)?;
+        check_wrapped_root(wrapped_root)?;
+        if self.by_identity.contains_key(&credential.identity) {
+            return Err(AccountError::AlreadyRegistered);
+        }
+        Ok(Wrapper {
+            protocol:     credential.protocol,
+            identity:     credential.identity.clone(),
+            verifier:     credential::verifier(pepper, &credential.authentication_key),
+            wrapped_root: wrapped_root.to_vec(),
+            created:      now,
+        })
+    }
+
+    fn index(&mut self, user: u32, wrapper: &Wrapper) {
+        if wrapper.protocol == PASSKEY_PROTOCOL {
+            self.by_identity.insert(wrapper.identity.clone(), user);
+        }
+    }
+
     pub fn activate(
         &mut self,
         allowlist: &BTreeSet<String>,
         pepper: &[u8],
         now: u64,
-        protocol: u8,
         email: &str,
-        authentication_key: &Key,
+        credential: &Credential,
         wrapped_root: &[u8],
     ) -> Result<u32, AccountError> {
-        check_protocol(protocol)?;
-        check_wrapped_root(wrapped_root)?;
+        if credential.protocol != PROTOCOL {
+            return Err(AccountError::Protocol(credential.protocol));
+        }
+        let wrapper = self.wrap(pepper, now, credential, wrapped_root)?;
         let email = credential::normalize(email).map_err(AccountError::Email)?;
         if !allowlist.contains(&email) {
             return Err(AccountError::NotAllowed);
@@ -169,40 +249,52 @@ impl<S: FileStore> Account<S> {
         if self.by_email.contains_key(&email) {
             return Err(AccountError::AlreadyRegistered);
         }
+        let user = self.store.issue_id();
+        self.index(user, &wrapper);
         let account = Record {
-            protocol,
-            email: email.clone(),
-            verifier: credential::verifier(pepper, authentication_key),
-            wrapped_root: wrapped_root.to_vec(),
-            created: now,
-            changed: now,
+            email:       email.clone(),
+            wrappers:    Vec::from([wrapper]),
+            created:     now,
+            changed:     now,
             last_device: 0,
         };
-        let user = self.store.issue_id();
         self.store.encode(user, &account);
         self.by_email.insert(email, user);
         Ok(user)
     }
 
+    fn locate(&self, credential: &Credential) -> Option<(u32, Record, usize)> {
+        let user = match credential.protocol {
+            PROTOCOL => {
+                core::str::from_utf8(&credential.identity).ok().and_then(|email| self.find(email))
+            }
+            PASSKEY_PROTOCOL => self.by_identity.get(&credential.identity).copied(),
+            _ => None,
+        }?;
+        let account = self.get(user)?;
+        let index = account.position(credential.protocol, &credential.identity)?;
+        Some((user, account, index))
+    }
+
     pub fn authenticate(
         &mut self,
         pepper: &[u8],
-        protocol: u8,
-        email: &str,
-        authentication_key: &Key,
+        credential: &Credential,
     ) -> Result<(Principal, Vec<u8>), AccountError> {
-        check_protocol(protocol)?;
-        let found = credential::normalize(email)
-            .ok()
-            .and_then(|email| self.by_email.get(&email).copied())
-            .and_then(|user| Some((user, self.get(user)?)));
-        let stored = found.as_ref().map_or(&self.dummy, |(_, account)| &account.verifier);
-        let matched = credential::verify(pepper, authentication_key, stored);
+        if !matches!(credential.protocol, PROTOCOL | PASSKEY_PROTOCOL) {
+            return Err(AccountError::Protocol(credential.protocol));
+        }
+        let found = self.locate(credential);
+        let stored = found
+            .as_ref()
+            .map_or(&self.dummy, |(_, account, index)| &account.wrappers[*index].verifier);
+        let matched = credential::verify(pepper, &credential.authentication_key, stored);
         match found {
-            Some((user, mut account)) if matched && account.protocol == protocol => {
+            Some((user, mut account, index)) if matched => {
                 account.last_device = account.last_device.wrapping_add(1).max(1);
                 self.store.encode(user, &account);
-                Ok((Principal { user, device: account.last_device }, account.wrapped_root))
+                let wrapped_root = account.wrappers.swap_remove(index).wrapped_root;
+                Ok((Principal { user, device: account.last_device }, wrapped_root))
             }
             _ => Err(AccountError::Unauthorized),
         }
@@ -219,11 +311,36 @@ impl<S: FileStore> Account<S> {
     ) -> Result<(), AccountError> {
         check_wrapped_root(wrapped_root)?;
         let mut account = self.get(user).ok_or(AccountError::Unauthorized)?;
-        if !credential::verify(pepper, current_key, &account.verifier) {
+        let index = account.position(PROTOCOL, &[]).ok_or(AccountError::Unauthorized)?;
+        let wrapper = &mut account.wrappers[index];
+        if !credential::verify(pepper, current_key, &wrapper.verifier) {
             return Err(AccountError::Unauthorized);
         }
-        account.verifier = credential::verifier(pepper, next_key);
-        account.wrapped_root = wrapped_root.to_vec();
+        wrapper.verifier = credential::verifier(pepper, next_key);
+        wrapper.wrapped_root = wrapped_root.to_vec();
+        account.changed = now;
+        self.store.encode(user, &account);
+        Ok(())
+    }
+
+    pub fn add(
+        &mut self,
+        pepper: &[u8],
+        now: u64,
+        user: u32,
+        credential: &Credential,
+        wrapped_root: &[u8],
+    ) -> Result<(), AccountError> {
+        if credential.protocol != PASSKEY_PROTOCOL {
+            return Err(AccountError::Protocol(credential.protocol));
+        }
+        let wrapper = self.wrap(pepper, now, credential, wrapped_root)?;
+        let mut account = self.get(user).ok_or(AccountError::Unauthorized)?;
+        if account.wrappers.len() >= WRAPPER_MAX {
+            return Err(AccountError::Full);
+        }
+        self.index(user, &wrapper);
+        account.wrappers.push(wrapper);
         account.changed = now;
         self.store.encode(user, &account);
         Ok(())
@@ -240,6 +357,8 @@ impl<S: FileStore> Account<S> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
     use crate::{
         FrameError, block_on,
@@ -248,9 +367,39 @@ mod tests {
 
     const PEPPER: &[u8] = b"pepper pepper pepper pepper pepper";
     const ROOT: [u8; 72] = [7u8; 72];
+    const PASSKEY_ROOT: [u8; 72] = [8u8; 72];
 
     fn allowlist() -> BTreeSet<String> {
         parse_allowlist("Alice@Example.jp\n\nnot an email\n bob@example.jp \n")
+    }
+
+    fn password(key: Key) -> Credential {
+        Credential {
+            protocol:           PROTOCOL,
+            identity:           Vec::new(),
+            authentication_key: key,
+        }
+    }
+
+    fn login(email: &str, key: Key) -> Credential {
+        Credential {
+            protocol:           PROTOCOL,
+            identity:           email.as_bytes().to_vec(),
+            authentication_key: key,
+        }
+    }
+
+    fn passkey(identity: u8, key: Key) -> Credential {
+        Credential {
+            protocol:           PASSKEY_PROTOCOL,
+            identity:           vec![identity; 16],
+            authentication_key: key,
+        }
+    }
+
+    fn open(name: &'static str) -> Account<MemoryStore> {
+        Account::new(block_on(mount::<MemoryStore>(StoreId { name, version: "0" })), PEPPER)
+            .unwrap()
     }
 
     #[test]
@@ -263,14 +412,22 @@ mod tests {
 
     #[test]
     fn a_record_round_trips_through_the_wire() {
-        let account = Record {
-            protocol:     PROTOCOL,
-            email:        "alice@example.jp".to_string(),
-            verifier:     [3u8; 32],
+        let wrapper = |protocol: u8, identity: Vec<u8>| Wrapper {
+            protocol,
+            identity,
+            verifier: [3u8; 32],
             wrapped_root: ROOT.to_vec(),
-            created:      10,
-            changed:      20,
-            last_device:  4,
+            created: 10,
+        };
+        let account = Record {
+            email:       "alice@example.jp".to_string(),
+            wrappers:    vec![
+                wrapper(PROTOCOL, Vec::new()),
+                wrapper(PASSKEY_PROTOCOL, vec![1; 16]),
+            ],
+            created:     10,
+            changed:     20,
+            last_device: 4,
         };
         let bytes = account.to_bytes();
         assert_eq!(Record::from_bytes(&bytes), Ok(account.clone()));
@@ -281,102 +438,191 @@ mod tests {
     }
 
     #[test]
-    fn activate_enforces_protocol_allow_list_and_uniqueness() {
-        let id = StoreId {
-            name:    "account_activate_enforces_protocol_allow_list_and_uniqueness",
-            version: "0",
-        };
-        let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
+    fn activate_enforces_protocol_identity_allow_list_and_uniqueness() {
+        let mut accounts =
+            open("account_activate_enforces_protocol_identity_allow_list_and_uniqueness");
         let allowlist = allowlist();
         let key = [1u8; 32];
+        let mut unknown = password(key);
+        unknown.protocol = 9;
         assert_eq!(
-            accounts.activate(&allowlist, PEPPER, 1, 9, "alice@example.jp", &key, &ROOT),
+            accounts.activate(&allowlist, PEPPER, 1, "alice@example.jp", &unknown, &ROOT),
             Err(AccountError::Protocol(9))
         );
         assert_eq!(
-            accounts.activate(&allowlist, PEPPER, 1, PROTOCOL, "alice@example.jp", &key, &[0; 10]),
+            accounts.activate(&allowlist, PEPPER, 1, "alice@example.jp", &login("x", key), &ROOT),
+            Err(AccountError::Identity(1))
+        );
+        assert_eq!(
+            accounts.activate(&allowlist, PEPPER, 1, "alice@example.jp", &passkey(1, key), &ROOT),
+            Err(AccountError::Protocol(PASSKEY_PROTOCOL))
+        );
+        assert_eq!(
+            accounts.activate(&allowlist, PEPPER, 1, "alice@example.jp", &password(key), &[0; 10]),
             Err(AccountError::WrappedRoot(10))
         );
         assert_eq!(
-            accounts.activate(&allowlist, PEPPER, 1, PROTOCOL, "carol@example.jp", &key, &ROOT),
+            accounts.activate(&allowlist, PEPPER, 1, "carol@example.jp", &password(key), &ROOT),
             Err(AccountError::NotAllowed)
         );
         assert_eq!(
-            accounts.activate(&allowlist, PEPPER, 1, PROTOCOL, "alice", &key, &ROOT),
+            accounts.activate(&allowlist, PEPPER, 1, "alice", &password(key), &ROOT),
             Err(AccountError::Email(CredentialError::Email))
         );
         let user =
-            accounts.activate(&allowlist, PEPPER, 1, PROTOCOL, " ALICE@example.jp", &key, &ROOT);
+            accounts.activate(&allowlist, PEPPER, 1, " ALICE@example.jp", &password(key), &ROOT);
         assert_eq!(user, Ok(1));
         assert_eq!(
-            accounts.activate(&allowlist, PEPPER, 2, PROTOCOL, "alice@example.jp", &key, &ROOT),
+            accounts.activate(&allowlist, PEPPER, 2, "alice@example.jp", &password(key), &ROOT),
             Err(AccountError::AlreadyRegistered)
         );
         assert_eq!(accounts.find("Alice@Example.JP"), Some(1));
         assert_eq!(accounts.by_email.len(), 1);
+        assert!(accounts.by_identity.is_empty());
     }
 
     #[test]
     fn authenticate_normalizes_the_address_and_rejects_every_mismatch() {
-        let id = StoreId {
-            name:    "account_authenticate_normalizes_the_address_and_rejects_every_mismatch",
-            version: "0",
-        };
-        let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
+        let mut accounts =
+            open("account_authenticate_normalizes_the_address_and_rejects_every_mismatch");
         let key = [1u8; 32];
         accounts
-            .activate(&allowlist(), PEPPER, 1, PROTOCOL, "alice@example.jp", &key, &ROOT)
+            .activate(&allowlist(), PEPPER, 1, "alice@example.jp", &password(key), &ROOT)
             .unwrap();
 
-        let first = accounts.authenticate(PEPPER, PROTOCOL, "alice@example.jp", &key).unwrap();
+        let first = accounts.authenticate(PEPPER, &login("alice@example.jp", key)).unwrap();
         assert_eq!(first, (Principal { user: 1, device: 1 }, ROOT.to_vec()));
-        let second = accounts.authenticate(PEPPER, PROTOCOL, "Alice@example.jp ", &key).unwrap();
+        let second = accounts.authenticate(PEPPER, &login("Alice@example.jp ", key)).unwrap();
         assert_eq!(second.0.device, 2);
 
+        for (pepper, credential) in [
+            (PEPPER, login("alice@example.jp", [2u8; 32])),
+            (PEPPER, login("nobody@example.jp", key)),
+            (b"other".as_slice(), login("alice@example.jp", key)),
+            (PEPPER, login("", key)),
+            (
+                PEPPER,
+                Credential {
+                    protocol:           PROTOCOL,
+                    identity:           vec![0xff],
+                    authentication_key: key,
+                },
+            ),
+            (PEPPER, passkey(1, key)),
+        ] {
+            assert_eq!(
+                accounts.authenticate(pepper, &credential),
+                Err(AccountError::Unauthorized),
+                "{credential:?}"
+            );
+        }
+        let mut unknown = login("alice@example.jp", key);
+        unknown.protocol = 3;
+        assert_eq!(accounts.authenticate(PEPPER, &unknown), Err(AccountError::Protocol(3)));
+    }
+
+    #[test]
+    fn a_passkey_authenticates_by_its_identity_alone() {
+        let mut accounts = open("account_a_passkey_authenticates_by_its_identity_alone");
+        let key = [4u8; 32];
+        let user = accounts
+            .activate(&allowlist(), PEPPER, 1, "bob@example.jp", &password([1u8; 32]), &ROOT)
+            .unwrap();
+        accounts.add(PEPPER, 1, user, &passkey(1, key), &PASSKEY_ROOT).unwrap();
         assert_eq!(
-            accounts.authenticate(PEPPER, PROTOCOL, "alice@example.jp", &[2u8; 32]),
+            accounts.authenticate(PEPPER, &passkey(1, key)),
+            Ok((Principal { user, device: 1 }, PASSKEY_ROOT.to_vec()))
+        );
+        assert_eq!(
+            accounts.authenticate(PEPPER, &passkey(2, key)),
             Err(AccountError::Unauthorized)
         );
         assert_eq!(
-            accounts.authenticate(PEPPER, PROTOCOL, "nobody@example.jp", &key),
+            accounts.authenticate(PEPPER, &passkey(1, [5u8; 32])),
             Err(AccountError::Unauthorized)
         );
         assert_eq!(
-            accounts.authenticate(b"other", PROTOCOL, "alice@example.jp", &key),
+            accounts.authenticate(PEPPER, &login("bob@example.jp", key)),
             Err(AccountError::Unauthorized)
         );
+    }
+
+    #[test]
+    fn add_attaches_passkeys_up_to_the_limit_each_opening_its_own_wrapped_root() {
+        let mut accounts =
+            open("account_add_attaches_passkeys_up_to_the_limit_each_opening_its_own_wrapped_root");
+        let key = [1u8; 32];
+        let alice = accounts
+            .activate(&allowlist(), PEPPER, 1, "alice@example.jp", &password(key), &ROOT)
+            .unwrap();
+        let bob = accounts
+            .activate(&allowlist(), PEPPER, 1, "bob@example.jp", &password(key), &ROOT)
+            .unwrap();
+        accounts.add(PEPPER, 1, bob, &passkey(9, key), &ROOT).unwrap();
+        let mut empty = passkey(1, key);
+        empty.identity.clear();
+        assert_eq!(accounts.add(PEPPER, 2, alice, &empty, &ROOT), Err(AccountError::Identity(0)));
+        let mut long = passkey(1, key);
+        long.identity = vec![1; IDENTITY_MAX + 1];
         assert_eq!(
-            accounts.authenticate(PEPPER, 2, "alice@example.jp", &key),
-            Err(AccountError::Protocol(2))
+            accounts.add(PEPPER, 2, alice, &long, &ROOT),
+            Err(AccountError::Identity(IDENTITY_MAX + 1))
+        );
+
+        assert_eq!(
+            accounts.add(PEPPER, 2, alice, &password([2u8; 32]), &PASSKEY_ROOT),
+            Err(AccountError::Protocol(PROTOCOL))
         );
         assert_eq!(
-            accounts.authenticate(PEPPER, PROTOCOL, "", &key),
+            accounts.add(PEPPER, 2, alice, &passkey(9, key), &PASSKEY_ROOT),
+            Err(AccountError::AlreadyRegistered)
+        );
+        assert_eq!(
+            accounts.add(PEPPER, 2, alice + bob, &passkey(1, key), &PASSKEY_ROOT),
             Err(AccountError::Unauthorized)
         );
+        accounts.add(PEPPER, 2, alice, &passkey(1, [6u8; 32]), &PASSKEY_ROOT).unwrap();
+        assert_eq!(
+            accounts.authenticate(PEPPER, &passkey(1, [6u8; 32])),
+            Ok((Principal { user: alice, device: 1 }, PASSKEY_ROOT.to_vec()))
+        );
+        assert_eq!(
+            accounts.authenticate(PEPPER, &login("alice@example.jp", key)),
+            Ok((Principal { user: alice, device: 2 }, ROOT.to_vec()))
+        );
+        for identity in 20..18 + WRAPPER_MAX as u8 {
+            accounts.add(PEPPER, 3, alice, &passkey(identity, key), &PASSKEY_ROOT).unwrap();
+        }
+        assert_eq!(accounts.get(alice).unwrap().wrappers.len(), WRAPPER_MAX);
+        assert_eq!(
+            accounts.add(PEPPER, 3, alice, &passkey(100, key), &PASSKEY_ROOT),
+            Err(AccountError::Full)
+        );
+        assert_eq!(accounts.get(alice).unwrap().changed, 3);
     }
 
     #[test]
     fn the_dummy_verifier_never_matches_a_zero_key() {
-        let id = StoreId { name: "account_decoy_never_matches_zero_key", version: "0" };
-        let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
+        let mut accounts = open("account_decoy_never_matches_zero_key");
         assert_eq!(
-            accounts.authenticate(PEPPER, PROTOCOL, "nobody@example.jp", &[0u8; 32]),
+            accounts.authenticate(PEPPER, &login("nobody@example.jp", [0u8; 32])),
+            Err(AccountError::Unauthorized)
+        );
+        assert_eq!(
+            accounts.authenticate(PEPPER, &passkey(1, [0u8; 32])),
             Err(AccountError::Unauthorized)
         );
     }
 
     #[test]
-    fn change_password_replaces_the_verifier_and_wrapped_root() {
-        let id = StoreId {
-            name:    "account_change_password_replaces_the_verifier_and_wrapped_root",
-            version: "0",
-        };
-        let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
+    fn change_password_replaces_only_the_password_wrapper() {
+        let mut accounts = open("account_change_password_replaces_only_the_password_wrapper");
         let old = [1u8; 32];
         let new = [2u8; 32];
         let user = accounts
-            .activate(&allowlist(), PEPPER, 1, PROTOCOL, "bob@example.jp", &old, &ROOT)
+            .activate(&allowlist(), PEPPER, 1, "bob@example.jp", &password(old), &ROOT)
             .unwrap();
+        accounts.add(PEPPER, 1, user, &passkey(1, old), &PASSKEY_ROOT).unwrap();
         assert_eq!(
             accounts.change_password(PEPPER, 5, user, &new, &new, &[9u8; 72]),
             Err(AccountError::Unauthorized)
@@ -391,14 +637,16 @@ mod tests {
         );
         accounts.change_password(PEPPER, 5, user, &old, &new, &[9u8; 72]).unwrap();
         assert_eq!(
-            accounts.authenticate(PEPPER, PROTOCOL, "bob@example.jp", &old),
+            accounts.authenticate(PEPPER, &login("bob@example.jp", old)),
             Err(AccountError::Unauthorized)
         );
         let (_, wrapped_root) =
-            accounts.authenticate(PEPPER, PROTOCOL, "bob@example.jp", &new).unwrap();
+            accounts.authenticate(PEPPER, &login("bob@example.jp", new)).unwrap();
         assert_eq!(wrapped_root, [9u8; 72].to_vec());
+        let (_, wrapped_root) = accounts.authenticate(PEPPER, &passkey(1, old)).unwrap();
+        assert_eq!(wrapped_root, PASSKEY_ROOT.to_vec());
         let account = accounts.get(user).unwrap();
-        assert_eq!((account.created, account.changed, account.last_device), (1, 5, 1));
+        assert_eq!((account.created, account.changed, account.last_device), (1, 5, 2));
     }
 
     #[test]
@@ -406,16 +654,16 @@ mod tests {
         let id = StoreId { name: "account_accounts_survive_reopen", version: "0" };
         let key = [1u8; 32];
         let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
-        accounts
-            .activate(&allowlist(), PEPPER, 1, PROTOCOL, "alice@example.jp", &key, &ROOT)
+        let user = accounts
+            .activate(&allowlist(), PEPPER, 1, "alice@example.jp", &password(key), &ROOT)
             .unwrap();
-        accounts.authenticate(PEPPER, PROTOCOL, "alice@example.jp", &key).unwrap();
+        accounts.add(PEPPER, 1, user, &passkey(1, key), &PASSKEY_ROOT).unwrap();
+        accounts.authenticate(PEPPER, &login("alice@example.jp", key)).unwrap();
         accounts.save().unwrap();
 
         let mut reopened = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
         assert_eq!(reopened.find("alice@example.jp"), Some(1));
-        let (principal, _) =
-            reopened.authenticate(PEPPER, PROTOCOL, "alice@example.jp", &key).unwrap();
+        let (principal, _) = reopened.authenticate(PEPPER, &passkey(1, key)).unwrap();
         assert_eq!(principal.device, 2);
     }
 

@@ -19,7 +19,9 @@ use sha2::{Digest, Sha256};
 use crate::WireError;
 
 pub const PROTOCOL: u8 = 1;
+pub const PASSKEY_PROTOCOL: u8 = 2;
 pub const KEY_LENGTH: usize = 32;
+pub const IDENTITY_MAX: usize = 1023;
 pub const SALT_LENGTH: usize = 16;
 pub const EMAIL_MAX: usize = 254;
 pub const PASSWORD_MIN: usize = 8;
@@ -27,16 +29,20 @@ pub const PASSWORD_MAX: usize = 128;
 pub const STRETCH_MEMORY: u32 = 19 * 1024;
 pub const STRETCH_TIME: u32 = 2;
 pub const STRETCH_LANES: u32 = 1;
+pub const PRF_SALT: &[u8] = b"animagram/credential/2/prf";
 
 const SALT_INFO: &[u8] = b"animagram/credential/1/salt";
 const AUTHENTICATION_INFO: &[u8] = b"animagram/credential/1/auth";
 const WRAP_INFO: &[u8] = b"animagram/credential/1/wrap";
+const EXTRACT_INFO: &[u8] = b"animagram/credential/2/extract";
 
 #[derive(Debug, PartialEq)]
 pub enum CredentialError {
     Email,
     Password,
     Parameters,
+    Ceremony(String),
+    Output(usize),
 }
 
 impl Display for CredentialError {
@@ -51,6 +57,8 @@ impl WireError for CredentialError {
             CredentialError::Email => 1,
             CredentialError::Password => 2,
             CredentialError::Parameters => 3,
+            CredentialError::Ceremony(_) => 4,
+            CredentialError::Output(_) => 5,
         });
     }
 
@@ -102,6 +110,12 @@ pub fn stretch(email: &str, password: &str) -> Result<Key, CredentialError> {
         .hash_password_into(password.as_bytes(), &salt(email), &mut output)
         .map_err(|_| CredentialError::Parameters)?;
     Ok(output)
+}
+
+pub fn extract(output: &Key) -> Key {
+    let mut stretch = [0u8; KEY_LENGTH];
+    derive(output, &[], EXTRACT_INFO, &mut stretch);
+    stretch
 }
 
 pub fn authentication_key(stretch: &Key) -> Key {
@@ -182,6 +196,15 @@ mod tests {
         let stretch = [7u8; KEY_LENGTH];
         assert_ne!(authentication_key(&stretch), wrap_key(&stretch));
         assert_eq!(authentication_key(&stretch), authentication_key(&stretch));
+    }
+
+    #[test]
+    fn extract_separates_a_prf_output_from_the_same_bytes_as_a_stretch() {
+        let output = [7u8; KEY_LENGTH];
+        assert_eq!(extract(&output), extract(&output));
+        assert_ne!(extract(&output), output);
+        assert_ne!(authentication_key(&extract(&output)), authentication_key(&output));
+        assert_ne!(extract(&output), extract(&[8u8; KEY_LENGTH]));
     }
 
     #[test]

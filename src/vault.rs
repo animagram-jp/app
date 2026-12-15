@@ -23,8 +23,11 @@ use crate::{
 
 pub const NONCE_LENGTH: usize = 24;
 pub const TAG_LENGTH: usize = 16;
-pub const PLAINTEXT_SIZE_MAX: usize = CIPHERTEXT_SIZE_MAX - NONCE_LENGTH - TAG_LENGTH;
-pub const WRAPPED_ROOT_LENGTH: usize = NONCE_LENGTH + KEY_LENGTH + TAG_LENGTH;
+pub const GENERATION_LENGTH: usize = 1;
+pub const FIRST_GENERATION: u8 = 1;
+pub const PLAINTEXT_SIZE_MAX: usize =
+    CIPHERTEXT_SIZE_MAX - GENERATION_LENGTH - NONCE_LENGTH - TAG_LENGTH;
+pub const WRAPPED_ROOT_LENGTH: usize = NONCE_LENGTH + GENERATION_LENGTH + KEY_LENGTH + TAG_LENGTH;
 
 const ROOT_INFO: &[u8] = b"animagram/vault/1/root";
 const STORE_INFO: &[u8] = b"animagram/vault/1/store/";
@@ -35,6 +38,7 @@ pub enum VaultError {
     Random(getrandom::Error),
     Length(usize),
     Integrity,
+    Generation(u8),
 }
 
 impl Display for VaultError {
@@ -49,6 +53,7 @@ impl WireError for VaultError {
             VaultError::Random(_) => 1,
             VaultError::Length(_) => 2,
             VaultError::Integrity => 3,
+            VaultError::Generation(_) => 4,
         });
     }
 
@@ -85,22 +90,39 @@ fn decrypt(key: &Key, associated_data: &[u8], envelope: &[u8]) -> Result<Vec<u8>
         .map_err(|_| VaultError::Integrity)
 }
 
-pub fn generate_root() -> Result<Key, VaultError> {
-    let mut root = [0u8; KEY_LENGTH];
-    getrandom::fill(&mut root).map_err(VaultError::Random)?;
-    Ok(root)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Root {
+    pub generation: u8,
+    pub key:        Key,
 }
 
-pub fn wrap_root(wrap_key: &Key, root: &Key) -> Result<Vec<u8>, VaultError> {
-    encrypt(wrap_key, ROOT_INFO, root)
+fn check_generation(generation: u8) -> Result<u8, VaultError> {
+    if generation == 0 { Err(VaultError::Generation(generation)) } else { Ok(generation) }
 }
 
-pub fn unwrap_root(wrap_key: &Key, wrapped: &[u8]) -> Result<Key, VaultError> {
+pub fn generate_root() -> Result<Root, VaultError> {
+    let mut key = [0u8; KEY_LENGTH];
+    getrandom::fill(&mut key).map_err(VaultError::Random)?;
+    Ok(Root { generation: FIRST_GENERATION, key })
+}
+
+pub fn wrap_root(wrap_key: &Key, root: &Root) -> Result<Vec<u8>, VaultError> {
+    let mut plaintext = [0u8; GENERATION_LENGTH + KEY_LENGTH];
+    plaintext[0] = check_generation(root.generation)?;
+    plaintext[GENERATION_LENGTH..].copy_from_slice(&root.key);
+    encrypt(wrap_key, ROOT_INFO, &plaintext)
+}
+
+pub fn unwrap_root(wrap_key: &Key, wrapped: &[u8]) -> Result<Root, VaultError> {
     if wrapped.len() != WRAPPED_ROOT_LENGTH {
         return Err(VaultError::Length(wrapped.len()));
     }
-    let root = decrypt(wrap_key, ROOT_INFO, wrapped)?;
-    root.as_slice().try_into().map_err(|_| VaultError::Length(root.len()))
+    let plaintext = decrypt(wrap_key, ROOT_INFO, wrapped)?;
+    let (generation, key) = plaintext.split_at(GENERATION_LENGTH);
+    Ok(Root {
+        generation: check_generation(generation[0])?,
+        key:        key.try_into().map_err(|_| VaultError::Length(plaintext.len()))?,
+    })
 }
 
 pub fn store_key(root: &Key, name: &str) -> Key {
@@ -114,19 +136,32 @@ pub fn store_key(root: &Key, name: &str) -> Key {
     output
 }
 
-fn record_associated_data(identifier: &[u8]) -> Vec<u8> {
-    let mut associated_data = Vec::with_capacity(RECORD_INFO.len() + identifier.len());
+fn record_associated_data(generation: u8, identifier: &[u8]) -> Vec<u8> {
+    let mut associated_data =
+        Vec::with_capacity(RECORD_INFO.len() + GENERATION_LENGTH + identifier.len());
     associated_data.extend_from_slice(RECORD_INFO);
+    associated_data.push(generation);
     associated_data.extend_from_slice(identifier);
     associated_data
 }
 
+pub fn read_generation(envelope: &[u8]) -> Result<u8, VaultError> {
+    let generation = *envelope.first().ok_or(VaultError::Length(envelope.len()))?;
+    check_generation(generation)
+}
+
 pub fn encrypt_record(
     store_key: &Key,
+    generation: u8,
     identifier: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, VaultError> {
-    encrypt(store_key, &record_associated_data(identifier), plaintext)
+    let generation = check_generation(generation)?;
+    let sealed = encrypt(store_key, &record_associated_data(generation, identifier), plaintext)?;
+    let mut envelope = Vec::with_capacity(GENERATION_LENGTH + sealed.len());
+    envelope.push(generation);
+    envelope.extend_from_slice(&sealed);
+    Ok(envelope)
 }
 
 pub fn decrypt_record(
@@ -134,7 +169,9 @@ pub fn decrypt_record(
     identifier: &[u8],
     envelope: &[u8],
 ) -> Result<Vec<u8>, VaultError> {
-    decrypt(store_key, &record_associated_data(identifier), envelope)
+    let generation = read_generation(envelope)?;
+    let sealed = &envelope[GENERATION_LENGTH..];
+    decrypt(store_key, &record_associated_data(generation, identifier), sealed)
 }
 
 #[cfg(test)]
@@ -147,6 +184,7 @@ mod tests {
         let stretch = [5u8; KEY_LENGTH];
         let wrap = credential::wrap_key(&stretch);
         let root = generate_root().unwrap();
+        assert_eq!(root.generation, FIRST_GENERATION);
         let wrapped = wrap_root(&wrap, &root).unwrap();
         assert_eq!(wrapped.len(), WRAPPED_ROOT_LENGTH);
         assert_eq!(unwrap_root(&wrap, &wrapped), Ok(root));
@@ -163,9 +201,14 @@ mod tests {
         assert_eq!(unwrap_root(&wrap, &tampered), Err(VaultError::Integrity));
 
         let new_wrap = credential::wrap_key(&[6u8; KEY_LENGTH]);
-        let rewrapped = wrap_root(&new_wrap, &root).unwrap();
+        let next = Root { generation: 2, ..root };
+        let rewrapped = wrap_root(&new_wrap, &next).unwrap();
         assert_ne!(rewrapped, wrapped);
-        assert_eq!(unwrap_root(&new_wrap, &rewrapped), Ok(root));
+        assert_eq!(unwrap_root(&new_wrap, &rewrapped), Ok(next));
+        assert_eq!(
+            wrap_root(&wrap, &Root { generation: 0, ..root }),
+            Err(VaultError::Generation(0))
+        );
     }
 
     #[test]
@@ -178,24 +221,39 @@ mod tests {
     }
 
     #[test]
-    fn a_record_decrypts_only_with_its_own_store_and_identifier() {
+    fn a_record_decrypts_only_with_its_own_store_identifier_and_generation() {
         let store = store_key(&[3u8; KEY_LENGTH], "calendar");
         let identifier = [9u8; 16];
-        let envelope = encrypt_record(&store, &identifier, b"plain").unwrap();
-        assert_eq!(envelope.len(), NONCE_LENGTH + 5 + TAG_LENGTH);
+        let envelope = encrypt_record(&store, 2, &identifier, b"plain").unwrap();
+        assert_eq!(envelope.len(), GENERATION_LENGTH + NONCE_LENGTH + 5 + TAG_LENGTH);
+        assert_eq!(read_generation(&envelope), Ok(2));
         assert_eq!(decrypt_record(&store, &identifier, &envelope), Ok(b"plain".to_vec()));
         assert_eq!(decrypt_record(&store, &[8u8; 16], &envelope), Err(VaultError::Integrity));
         assert_eq!(
             decrypt_record(&store_key(&[3u8; KEY_LENGTH], "memo"), &identifier, &envelope),
             Err(VaultError::Integrity)
         );
+        let mut relabeled = envelope.clone();
+        relabeled[0] = 3;
+        assert_eq!(decrypt_record(&store, &identifier, &relabeled), Err(VaultError::Integrity));
+        relabeled[0] = 0;
+        assert_eq!(decrypt_record(&store, &identifier, &relabeled), Err(VaultError::Generation(0)));
+        assert_eq!(decrypt_record(&store, &identifier, &[]), Err(VaultError::Length(0)));
         assert_eq!(
-            decrypt_record(&store, &identifier, &envelope[..NONCE_LENGTH + TAG_LENGTH - 1]),
+            decrypt_record(
+                &store,
+                &identifier,
+                &envelope[..GENERATION_LENGTH + NONCE_LENGTH + TAG_LENGTH - 1]
+            ),
             Err(VaultError::Length(39))
         );
-        let empty = encrypt_record(&store, &identifier, b"").unwrap();
+        assert_eq!(
+            encrypt_record(&store, 0, &identifier, b"plain"),
+            Err(VaultError::Generation(0))
+        );
+        let empty = encrypt_record(&store, 1, &identifier, b"").unwrap();
         assert_eq!(decrypt_record(&store, &identifier, &empty), Ok(Vec::new()));
-        let again = encrypt_record(&store, &identifier, b"plain").unwrap();
+        let again = encrypt_record(&store, 2, &identifier, b"plain").unwrap();
         assert_ne!(again, envelope);
     }
 }
