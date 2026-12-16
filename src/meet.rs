@@ -400,19 +400,18 @@ impl Meet {
                     }
                 }
             }
-            Some((Fetch::Signal { peer, connection, kind }, _)) => {
+            Some((Fetch::Signal { peer, connection, kind }, _))
                 if response.status != STATUS_NO_CONTENT
                     && kind != Kind::Candidate
                     && self
                         .peers
                         .get(&peer)
-                        .is_some_and(|entry| entry.connection == connection && !entry.open)
-                {
-                    commands.extend(self.discard(peer));
-                    notices.push(Notice::State(peer, ConnectionState::Failed));
-                }
+                        .is_some_and(|entry| entry.connection == connection && !entry.open) =>
+            {
+                commands.extend(self.discard(peer));
+                notices.push(Notice::State(peer, ConnectionState::Failed));
             }
-            None => {}
+            Some((Fetch::Signal { .. }, _)) | None => {}
         }
         Some((notices, commands))
     }
@@ -663,7 +662,7 @@ mod tests {
         fn new(seed: u64, count: usize) -> Self {
             let mut world = Self {
                 rng:     Rng::new(seed),
-                ice:     (seed % 4 != 0).then(|| format!("{{\"iceServers\":[{seed}]}}")),
+                ice:     (!seed.is_multiple_of(4)).then(|| format!("{{\"iceServers\":[{seed}]}}")),
                 now:     0,
                 order:   0,
                 serial:  0,

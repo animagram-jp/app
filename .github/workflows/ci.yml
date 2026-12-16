@@ -50,10 +50,12 @@ jobs:
                   persist-credentials: false
 
             - name: "install toolchain"
-              run: rustup toolchain install
+              run: |
+                  rustup toolchain install
+                  rustup toolchain install nightly --profile minimal --component rustfmt
 
             - name: "cargo fmt"
-              run: cargo fmt --check
+              run: cargo +nightly fmt --check
 
             - name: "cargo clippy"
               run: cargo clippy --locked --all-targets --all-features
@@ -63,6 +65,7 @@ jobs:
 
             - name: "cargo clippy (wasm)"
               env:
+                  RUSTC_BOOTSTRAP: "1"
                   RUSTFLAGS: "-Ctarget-feature=+atomics,+bulk-memory"
               run: cargo clippy --locked --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
 

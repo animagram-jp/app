@@ -143,7 +143,7 @@ pub fn to_hexadecimal(bytes: &[u8]) -> String {
 }
 
 pub fn from_hexadecimal(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     text.as_bytes()

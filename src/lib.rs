@@ -388,7 +388,7 @@ impl<T: Decimal> Output for T {
             return;
         }
         let mut width = FRACTION_WIDTH;
-        while fraction % 10 == 0 {
+        while fraction.is_multiple_of(10) {
             fraction /= 10;
             width -= 1;
         }

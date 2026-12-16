@@ -64,11 +64,11 @@ const _: () = {
     assert!(COUNTER_WRITE_OFFSET == 0);
     assert!(COUNTER_READ_OFFSET >= COUNTER_WRITE_OFFSET + size_of::<u32>());
     assert!(DATA_OFFSET >= COUNTER_READ_OFFSET + size_of::<u32>());
-    assert!(COUNTER_WRITE_OFFSET % 64 == 0);
-    assert!(COUNTER_READ_OFFSET % 64 == 0);
-    assert!(DATA_OFFSET % 64 == 0);
-    assert!(EVENT_RING.start % 64 == 0);
-    assert!(COMMAND_RING.start % 64 == 0);
+    assert!(COUNTER_WRITE_OFFSET.is_multiple_of(64));
+    assert!(COUNTER_READ_OFFSET.is_multiple_of(64));
+    assert!(DATA_OFFSET.is_multiple_of(64));
+    assert!(EVENT_RING.start.is_multiple_of(64));
+    assert!(COMMAND_RING.start.is_multiple_of(64));
     assert!(EVENT_RING.data_size.is_power_of_two());
     assert!(COMMAND_RING.data_size.is_power_of_two());
     assert!(EVENT_RING.record_size(EVENT_RING.frame_max) * 2 <= EVENT_RING.data_size);
