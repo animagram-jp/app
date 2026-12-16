@@ -41,7 +41,7 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 
 - Setup: `rustup toolchain install` (Require nightly)
 - Formatting: `cargo fmt`
-- Check: `cargo clippy --all-targets --all-features`
+- Check: `cargo clippy --all-targets --all-features`, `cargo clippy --all-features --test host`
 - Check (wasm): `RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
 - Download from animagram-jp/css: `sh reference/css.sh` (`VERSION`と`SHA256`を固定し、`reference/build.sh`も実行する)
 
@@ -64,6 +64,8 @@ cargo test --features server --lib # server feature (sync, meet, account, sessio
 cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" --locked
 
 geckodriver --port 8000 & RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-memory -Clink-arg=--shared-memory -Clink-arg=--max-memory=134217728 -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base" GECKODRIVER_REMOTE=http://127.0.0.1:8000 WASM_BINDGEN_TEST_TIMEOUT=60 cargo test --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --lib --tests
+
+GECKODRIVER_REMOTE=http://127.0.0.1:8000 cargo test --test host # init.js on a page (tests/host.rs)
 
 pkill -f "geckodriver --port 8000"
 ```
@@ -189,6 +191,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | distribution/init.js | ブラウザ側のhost。`Host::{serve, drain, emit, queue}`、`Command::{IDENTIFIER, execute}`(コマンドの実行)、`Event::{IDENTIFIER, encode}`(DOMイベントからeventフレームへ)、host.rsと対応する語彙の表。`Command`、`Event`はappのフレームで、DOMの`Event`はこのファイルでは`globalThis.Event`と書く。 |
 | distribution/js/connection.js | [Meet.md](./reference/Meet.md). `bind`と、`host::ConnectionCommand`のvariantと同名の`create`, `negotiate`, `description`, `candidate`, `data`, `discard`。`connection`ごとの`RTCPeerConnection`とデータチャネル、操作の直列化、`Data`の待ち行列。init.jsの`Command.execute`から呼ばれ、結果を`Host.queue`へ渡す。 |
 | host.rs | ホストとの境界。Command, Eventのフレーム形式(init.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`。識別子の名前はvariantのパスから`init_js::address`で決まる)、DOM語彙(dom::Id、Attribute、StylePropertyなど)、接続の語彙(ConnectionCommand、Description、Candidate、SdpType、ConnectionState)。 |
+| tests/host.rs, tests/host/ | init.jsをブラウザの実ページで動かすテスト。`Site`がdistributionのJavaScriptと`tests/host/index.html`を配信し、appの代わりの`tests/host/app.js`がeventフレームを同期XHRでテスト側へ渡す。テスト側のクロージャが`Event`を受けて`Command`を返し、`Browser`がWebDriver(`GECKODRIVER_REMOTE`)でページを操作する。 |
 |-|-|
 | event.rs | appが受け取るeventの型(Element / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout / Connection), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`. |
 | credential.rs | 認証プロトコル。email の正規化、`salt` / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |

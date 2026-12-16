@@ -58,6 +58,9 @@ jobs:
             - name: "cargo clippy"
               run: cargo clippy --locked --all-targets --all-features
 
+            - name: "cargo clippy (tests/host.rs)"
+              run: cargo clippy --locked --all-features --test host
+
             - name: "cargo clippy (wasm)"
               env:
                   RUSTFLAGS: "-Ctarget-feature=+atomics,+bulk-memory"
