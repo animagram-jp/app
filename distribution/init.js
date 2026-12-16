@@ -1,4 +1,5 @@
 import { bind as bind_style } from "./js/style.js?v={version}";
+import { Connections } from "./js/meet.js?v={version}";
 import {
     ARENA_SIZE, Arena, COMMAND_RING, EVENT_RING, Frame, TEXT_ENCODER,
     bytes, f32, f64, i32, str, u16, u32, u8,
@@ -33,6 +34,11 @@ class Command {
         SET_QUERY_PARAMETER: 17,
         SET_TIMEOUT: 18,
         PERSIST: 19,
+        OPEN_CONNECTION: 20,
+        SET_REMOTE_DESCRIPTION: 21,
+        ADD_CANDIDATE: 22,
+        SEND_DATA: 23,
+        CLOSE_CONNECTION: 24,
     });
 
     /**
@@ -79,6 +85,38 @@ class Command {
 
         if (identifier === Command.IDENTIFIER.PERSIST) {
             persist();
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.OPEN_CONNECTION) {
+            const connection = u32.decode(frame);
+            connections.open(connection, find_name(ROLE, u8.decode(frame)));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.SET_REMOTE_DESCRIPTION) {
+            const connection = u32.decode(frame);
+            const type = find_name(SDP_TYPE, u8.decode(frame));
+            connections.set_remote_description(connection, type, str.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.ADD_CANDIDATE) {
+            const connection = u32.decode(frame);
+            const media_line = u16.decode(frame);
+            const media_id = str.decode(frame);
+            connections.add_candidate(connection, media_line, media_id, str.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.SEND_DATA) {
+            const connection = u32.decode(frame);
+            connections.send(connection, bytes.decode(frame).slice());
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.CLOSE_CONNECTION) {
+            connections.close(u32.decode(frame));
             return;
         }
 
@@ -129,6 +167,10 @@ class Event {
         TIMEOUT: 9,
         PERSISTENT: 10,
         BEST_EFFORT: 11,
+        DESCRIPTION: 12,
+        CANDIDATE: 13,
+        DATA: 14,
+        CONNECTION_STATE: 15,
     });
 
     /**
@@ -185,6 +227,33 @@ class Event {
             case Event.IDENTIFIER.TIMEOUT: u32.encode(frame, fields[0]); break;
             case Event.IDENTIFIER.PERSISTENT: break;
             case Event.IDENTIFIER.BEST_EFFORT: break;
+            case Event.IDENTIFIER.DESCRIPTION: {
+                const [connection, type, sdp] = fields;
+                u32.encode(frame, connection);
+                u8.encode(frame, find_number(SDP_TYPE, type));
+                str.encode(frame, sdp);
+                break;
+            }
+            case Event.IDENTIFIER.CANDIDATE: {
+                const [connection, media_line, media_id, candidate] = fields;
+                u32.encode(frame, connection);
+                u16.encode(frame, media_line);
+                str.encode(frame, media_id);
+                str.encode(frame, candidate);
+                break;
+            }
+            case Event.IDENTIFIER.DATA: {
+                const [connection, data] = fields;
+                u32.encode(frame, connection);
+                bytes.encode(frame, data);
+                break;
+            }
+            case Event.IDENTIFIER.CONNECTION_STATE: {
+                const [connection, state] = fields;
+                u32.encode(frame, connection);
+                u8.encode(frame, find_number(CONNECTION_STATE, state));
+                break;
+            }
             default: throw new RangeError(`identifier: ${identifier}`);
         }
         return frame.head();
@@ -453,6 +522,29 @@ const METHOD = [
     "PUT",
 ];
 
+const ROLE = [
+    null,
+    "offerer",
+    "answerer",
+];
+
+const SDP_TYPE = [
+    null,
+    "offer",
+    "answer",
+];
+
+const CONNECTION_STATE = [
+    null,
+    "connecting",
+    "open",
+    "closed",
+    "failed",
+];
+
+const ICE_PATH = "/api/v1/meet/ice";
+const CONNECTION_EVENT_SIZE_MAX = 16777216;
+
 const KEYWORD = [
     null,
     "default",
@@ -602,6 +694,10 @@ class Host {
 
 const arena = new Arena();
 const host = new Host();
+const connections = new Connections(emit_connection, load_ice_servers);
+const connection_events = [];
+let connection_events_size = 0;
+let connection_events_serving = false;
 
 const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
 
@@ -792,6 +888,53 @@ async function fetch_request(request, method, path, body) {
         response_body = TEXT_ENCODER.encode(String(error?.message ?? error));
     }
     await emit_response(request, status, response_body);
+}
+
+async function load_ice_servers() {
+    try {
+        const response = await fetch(`${API_BASE}${ICE_PATH}`, { credentials: "same-origin" });
+        if (!response.ok) return [];
+        const { iceServers } = await response.json();
+        return Array.isArray(iceServers) ? iceServers : [];
+    } catch (error) {
+        console.warn("[meet] ice servers:", error);
+        return [];
+    }
+}
+
+function emit_connection(name, connection, ...fields) {
+    const size = name === "data" ? fields[0].length : 0;
+    if (connection_events_size + size > CONNECTION_EVENT_SIZE_MAX) {
+        console.warn("[meet] event queue:", connection, connection_events_size + size);
+        connections.fail(connection);
+        return;
+    }
+    connection_events_size += size;
+    connection_events.push([Event.IDENTIFIER[name.toUpperCase()], connection, fields, size]);
+    serve_connection_events();
+}
+
+async function serve_connection_events() {
+    if (connection_events_serving) return;
+    connection_events_serving = true;
+    while (connection_events.length > 0) {
+        const [identifier, connection, fields, size] = connection_events[0];
+        let written;
+        try {
+            written = host.emit(identifier, connection, ...fields);
+        } catch (error) {
+            console.warn("[meet] event:", connection, error);
+            written = true;
+            connections.fail(connection);
+        }
+        if (written) {
+            connection_events.shift();
+            connection_events_size -= size;
+        } else {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+    }
+    connection_events_serving = false;
 }
 
 async function read_file(request, element) {

@@ -1,6 +1,8 @@
 use alloc::{format, string::String, vec::Vec};
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
 use core::arch::wasm32::{memory_atomic_notify, memory_atomic_wait32};
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
+use core::primitive::u64;
 use core::{
     assert,
     cell::UnsafeCell,
@@ -262,6 +264,37 @@ pub(crate) fn flush(commands: &[Command]) {
     }
 }
 
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
+pub(crate) struct Timers(Vec<(u64, u32)>);
+
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
+impl Timers {
+    pub(crate) const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(crate) fn hold(&mut self, commands: &mut Vec<Command>, now_in_ms: u64) {
+        commands.retain(|command| match *command {
+            Command::SetTimeout { request, delay_in_ms } => {
+                self.0.push((now_in_ms + u64::from(delay_in_ms), request));
+                false
+            }
+            _ => true,
+        });
+    }
+
+    pub(crate) fn next_due(&self) -> Option<u64> {
+        self.0.iter().map(|(due_in_ms, _)| *due_in_ms).min()
+    }
+
+    pub(crate) fn take_due(&mut self, now_in_ms: u64) -> Vec<u32> {
+        let mut due: Vec<(u64, u32)> =
+            self.0.extract_if(.., |(due_in_ms, _)| *due_in_ms <= now_in_ms).collect();
+        due.sort_by_key(|(due_in_ms, _)| *due_in_ms);
+        due.into_iter().map(|(_, request)| request).collect()
+    }
+}
+
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
 pub const REOPEN_INTERVAL_IN_MS: u64 = 250;
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
@@ -273,11 +306,17 @@ pub async fn serve_event() {
     let mut retry: Option<(StoreId, u32, u64)> = None;
     while RUNNING.load(Ordering::Relaxed) {
         process_event();
+        let timer_due;
         {
             let slot: *mut Option<App> = &raw mut APP;
             // SAFETY: same as `process_event`; the reference is dropped before the `await`
             // and taken again after it.
-            let wanted = unsafe { (*slot).as_mut() }.and_then(App::reopen_wanted);
+            let (wanted, due) = unsafe { (*slot).as_mut() }.map_or((None, None), |app| {
+                app.fire_timers(now_in_ms());
+                flush(&app.take_commands());
+                (app.reopen_wanted(), app.next_timer())
+            });
+            timer_due = due;
             if let Some(id) = wanted {
                 retry = Some((id, 0, 0));
             }
@@ -302,9 +341,11 @@ pub async fn serve_event() {
         }
         let write = ARENA.get_write_count(EVENT_RING);
         if RUNNING.load(Ordering::Relaxed) && ARENA.get_read_count(EVENT_RING) == write {
-            let timeout_in_ns = retry.map_or(-1, |(_, _, due_in_ms)| {
-                (due_in_ms.saturating_sub(now_in_ms()) * 1_000_000) as i64
-            });
+            let due = [retry.map(|(_, _, due_in_ms)| due_in_ms), timer_due];
+            let timeout_in_ns =
+                due.into_iter().flatten().min().map_or(-1, |due_in_ms| {
+                    (due_in_ms.saturating_sub(now_in_ms()) * 1_000_000) as i64
+                });
             // SAFETY: the counter pointer is 4-aligned shared memory (see `counter_at`), and
             // `serve_event` only runs on the dedicated worker, where `memory.atomic.wait32`
             // is permitted (the main thread would trap).
@@ -598,6 +639,30 @@ mod ring_tests {
     #[should_panic(expected = "command frame too large")]
     fn emit_panics_over_the_frame_limit() {
         emit(&vec![0; COMMAND_RING.frame_max + 1]);
+    }
+
+    #[test]
+    fn timers_hold_set_timeout_and_fire_in_due_order() {
+        let mut timers = Timers::new();
+        assert_eq!(timers.next_due(), None);
+        let mut commands = vec![
+            Command::SetTimeout { request: 1, delay_in_ms: 300 },
+            Command::Persist,
+            Command::SetTimeout { request: 2, delay_in_ms: 100 },
+            Command::Reload,
+            Command::SetTimeout { request: 3, delay_in_ms: 100 },
+        ];
+        timers.hold(&mut commands, 1_000);
+        assert!(matches!(commands[..], [Command::Persist, Command::Reload]));
+        assert_eq!(timers.next_due(), Some(1_100));
+        assert!(timers.take_due(1_099).is_empty());
+        assert_eq!(timers.take_due(1_100), [2, 3]);
+        assert_eq!(timers.next_due(), Some(1_300));
+        let mut commands = vec![Command::SetTimeout { request: 4, delay_in_ms: 0 }];
+        timers.hold(&mut commands, 1_200);
+        assert!(commands.is_empty());
+        assert_eq!(timers.take_due(5_000), [4, 1]);
+        assert_eq!(timers.next_due(), None);
     }
 }
 

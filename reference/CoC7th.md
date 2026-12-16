@@ -101,6 +101,21 @@ Calculate {count: i8} *Rand(1..{side: u8}) + {count: i8} *Rand(1..{side: u8}) + 
 - ロールした結果、技能値を超過しているか、96~100の範囲であれば、上達する。1d10を追加で処理して、判定としては`上達 n`という出力になる。
 - 通常の「失敗」「成功」という概念と違うので、Judge::{Developed,Undeveloped}を使う。labelは「上達」「上達なし」。
 
+## ブラウザ拡張としての動作
+
+冒頭の2.1と3の前提になるブラウザの挙動。Manifest V3の拡張(manifestに`cross_origin_embedder_policy`(`require-corp`)と`cross_origin_opener_policy`(`same-origin`)を指定)を、Chromium 158とFirefox 162で確かめた値。
+
+| 文脈 | Chromium 158 | Firefox 162 |
+|-|-|-|
+| 拡張のページを最上位で開く | `crossOriginIsolated`がtrue。shared memory、worker、OPFSが使える | 確かめていない |
+| 拡張のページを既存サービスのページにiframeで埋め込む | `crossOriginIsolated`はfalse。`SharedArrayBuffer`、shared memory、worker、`Atomics.wait`、OPFSは使える。OPFSは最上位で開いた拡張のページと同じもの | `crossOriginIsolated`がfalseで`SharedArrayBuffer`が無い。埋め込み先がCOOPとCOEPを返すページのときだけ使える |
+| content script | 拡張のURLからworkerを作れない。`runtime.sendMessage`、ページの`textarea`への値の設定、`input`イベントの発火はできる | 同左 |
+
+- content scriptの中では、worker構成(feature `file_store`)のappは動かない。content scriptはチャットボックスの指定と読み書き、拡張のページとの中継を受け持ち、app本体は拡張のページに置く。
+- iframeで埋め込む場合、init.jsは`crossOriginIsolated`がfalseだと起動を止める。Chromiumでは`SharedArrayBuffer`の有無で判定すれば動く。Firefoxではfeature `file_store`を外したビルド(main thread、保存なし)になる。
+- manifestはブラウザで異なる。Chromiumは`background.service_worker`、Firefoxは`background.scripts`と`browser_specific_settings.gecko.id`が要る。ruffle-rs/ruffleの`web/packages/extension/build.ts`は、1つの`manifest.json5`から両方を作り分けている。
+- スマートフォンでソフトウェアキーボードが出たときの表示領域は`window.innerHeight`に反映されないことがある。init.jsの`RESIZE`は`window`の`resize`と`innerHeight`だけを見ている。`visualViewport`の`resize`と`height`を使う例がunkernelの`web/src/components/App.tsx`にある。実機では確かめていない。
+
 ## Specification (仕様)
 
 ### Limitation (制限事項)

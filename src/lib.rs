@@ -56,6 +56,8 @@ pub mod credential;
 pub mod event;
 pub mod file_store;
 pub mod host;
+#[cfg(feature = "meet")]
+pub mod meet;
 pub mod object;
 pub mod server;
 pub mod time;
@@ -696,6 +698,13 @@ mod error_tests {
             assert_eq!(error.detail(), detail, "{error}");
         }
     }
+}
+
+#[cfg(test)]
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01B3)
+    })
 }
 
 #[cfg(test)]

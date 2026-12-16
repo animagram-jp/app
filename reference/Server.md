@@ -146,10 +146,20 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 
 - `from` はサーバーがセッションから埋め、クライアントは詐称できない。`target` は任意の `peer` で、受け入れるかは相手側が決める。
 - インメモリ。`target` ごとに `VecDeque`(上限`SERVER_MEET_QUEUE_MAX`件)、寿命`SERVER_MEET_LIFETIME_SECONDS`。ディスクには書かない。
-- `kind` は 1 offer、2 answer、3 candidate。`payload` は SDP の文字列、または `[media_line: u16][media_id: str][candidate: str]`。
+- `kind`は1 offer、2 answer、3 candidate。`payload`は`PAYLOAD_MAX`(16KiB)以下のバイト列で、serverは長さだけを検査する。中身の形式は[Meet.md](./Meet.md)のワイヤ節にある。
 - `/v1/meet/poll` はオンライン申告を兼ね、`last_seen` を更新する。
 - TURN 資格情報は前段が提供元から取得する。server は `GET /v1/session` で `auth_request` に答えるだけで、HTTPS クライアントを持たない。
-- ポーリング間隔が負担になった時は、接続ごとに 1 スレッドを使う長時間ポーリングか WebSocket を `host.rs` に足す。core の `meet.rs` は変えない。
+- ポーリング間隔が負担になった時は、接続ごとに1スレッドを使う長時間ポーリングかWebSocketを`host.rs`に足す。coreの`meet.rs`は変えない。
+
+| | 長時間ポーリング | WebSocket |
+|-|-|-|
+| HTTPの追加実装 | 無し。`/v1/meet/poll`の応答を、signalが届くか保留時間が切れるまで遅らせる | `Upgrade`の受理、`Sec-WebSocket-Accept`(SHA-1とbase64)、フレームの読み書き(マスク解除、分割、ping / pong、close) |
+| 依存 | 増えない | SHA-1の実装が要る。`Cargo.lock`にあるのは`sha2`と`base64ct`(間接依存)で、SHA-1は無い |
+| 接続スレッド | 待っている端末1台につき1本を占有する | 接続中の端末1台につき1本を占有する |
+| 端末側 | `Meet`がpollの応答を受けた直後に次のpollを出す。`Command` / `Event`は増えない | WebSocketを開く、送る、閉じる`Command`と、受信の`Event`、init.jsの実行部が要る |
+| 前段 | 保留時間を前段の読み取りタイムアウトより短くする | `Upgrade`を通す設定が要る |
+
+どちらも、下の並行モデル(`SERVER_CONNECTION_THREAD_COUNT`本のスレッドが`accept`から接続の終了までを受け持つ)のままでは、待っている端末の数がスレッド数で頭打ちになる。待ちを受け持つ仕組みを`host.rs`に足すことが前提になる。
 
 # Sync
 

@@ -12,7 +12,7 @@ use arbitrary_int::{traits::Integer, u1, u2};
 
 use crate::{
     Error, Input, Output, bit,
-    event::{Event, ResponseChunk, WindowEvent},
+    event::{ConnectionEvent, Event, ResponseChunk, WindowEvent},
 };
 
 // === send commands ===
@@ -38,6 +38,11 @@ pub enum Command {
     SetQueryParameter { value: String },
     SetTimeout { request: u32, delay_in_ms: u32 },
     Persist,
+    OpenConnection { connection: u32, role: Role },
+    SetRemoteDescription { connection: u32, kind: SdpType, sdp: String },
+    AddCandidate { connection: u32, media_line: u16, media_id: String, candidate: String },
+    SendData { connection: u32, data: Vec<u8> },
+    CloseConnection { connection: u32 },
 }
 
 #[cfg(test)]
@@ -70,7 +75,9 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 /// # use app::{
 /// #     Error, Output,
 /// #     event::EventError,
-/// #     host::{Attribute, ClassName, Command, FnName, Method, StyleProperty, StyleValue, dom},
+/// #     host::{
+/// #         Attribute, ClassName, Command, FnName, Method, Role, SdpType, StyleProperty, StyleValue, dom,
+/// #     },
 /// # };
 /// fn name(command: &Command) -> &'static str {
 ///     match command {
@@ -93,6 +100,11 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///         Command::SetQueryParameter { .. } => "SET_QUERY_PARAMETER",
 ///         Command::SetTimeout { .. } => "SET_TIMEOUT",
 ///         Command::Persist => "PERSIST",
+///         Command::OpenConnection { .. } => "OPEN_CONNECTION",
+///         Command::SetRemoteDescription { .. } => "SET_REMOTE_DESCRIPTION",
+///         Command::AddCandidate { .. } => "ADD_CANDIDATE",
+///         Command::SendData { .. } => "SEND_DATA",
+///         Command::CloseConnection { .. } => "CLOSE_CONNECTION",
 ///     }
 /// }
 /// let id = dom::Id::new(&[(dom::Tag::Body, 0)]);
@@ -120,6 +132,16 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::SetQueryParameter { value: String::new() },
 ///     Command::SetTimeout { request: 0, delay_in_ms: 0 },
 ///     Command::Persist,
+///     Command::OpenConnection { connection: 0, role: Role::Offerer },
+///     Command::SetRemoteDescription { connection: 0, kind: SdpType::Offer, sdp: String::new() },
+///     Command::AddCandidate {
+///         connection: 0,
+///         media_line: 0,
+///         media_id:   String::new(),
+///         candidate:  String::new(),
+///     },
+///     Command::SendData { connection: 0, data: Vec::new() },
+///     Command::CloseConnection { connection: 0 },
 /// ];
 /// let names: Vec<_> = init_js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
@@ -219,11 +241,38 @@ impl Output for Command {
                 delay_in_ms.encode(frame);
             }
             Command::Persist => frame.push(19),
+            Command::OpenConnection { connection, role } => {
+                frame.push(20);
+                connection.encode(frame);
+                role.encode(frame);
+            }
+            Command::SetRemoteDescription { connection, kind, ref sdp } => {
+                frame.push(21);
+                connection.encode(frame);
+                kind.encode(frame);
+                str::encode(sdp, frame);
+            }
+            Command::AddCandidate { connection, media_line, ref media_id, ref candidate } => {
+                frame.push(22);
+                connection.encode(frame);
+                media_line.encode(frame);
+                str::encode(media_id, frame);
+                str::encode(candidate, frame);
+            }
+            Command::SendData { connection, ref data } => {
+                frame.push(23);
+                connection.encode(frame);
+                <[u8]>::encode(data, frame);
+            }
+            Command::CloseConnection { connection } => {
+                frame.push(24);
+                connection.encode(frame);
+            }
         }
     }
 }
 
-crate::wire_enum!(u16: Attribute, ClassName, FnName, Keyword, StyleProperty; u8: Method, Unit);
+crate::wire_enum!(u16: Attribute, ClassName, FnName, Keyword, StyleProperty; u8: Method, Role, SdpType, Unit);
 
 /// ```
 /// # use app::host::parse_url_search_params;
@@ -948,6 +997,68 @@ crate::enumerate! {
     }
 }
 
+crate::enumerate! {
+    /// init.js::ROLE
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::Role;
+    /// let js = init_js::array("ROLE");
+    /// assert_eq!(js[0], "");
+    /// for (i, name) in js.iter().enumerate().skip(1) {
+    ///     assert_eq!(&format!("{:?}", Role::from(i as u8)).to_lowercase(), name, "index {i}");
+    /// }
+    /// assert_eq!(Role::from(js.len() as u8), Role::Other);
+    /// ```
+    pub Role(u8) {
+        Other,
+        Offerer,
+        Answerer,
+    }
+}
+
+crate::enumerate! {
+    /// init.js::CONNECTION_STATE
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::ConnectionState;
+    /// let js = init_js::array("CONNECTION_STATE");
+    /// assert_eq!(js[0], "");
+    /// for (i, name) in js.iter().enumerate().skip(1) {
+    ///     assert_eq!(&format!("{:?}", ConnectionState::from(i as u8)).to_lowercase(), name, "index {i}");
+    /// }
+    /// assert_eq!(ConnectionState::from(js.len() as u8), ConnectionState::Other);
+    /// ```
+    pub ConnectionState(u8) {
+        Other,
+        Connecting,
+        Open,
+        Closed,
+        Failed,
+    }
+}
+
+crate::enumerate! {
+    /// init.js::SDP_TYPE
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::SdpType;
+    /// let js = init_js::array("SDP_TYPE");
+    /// assert_eq!(js[0], "");
+    /// for (i, name) in js.iter().enumerate().skip(1) {
+    ///     assert_eq!(&format!("{:?}", SdpType::from(i as u8)).to_lowercase(), name, "index {i}");
+    /// }
+    /// assert_eq!(SdpType::from(js.len() as u8), SdpType::Other);
+    /// ```
+    pub SdpType(u8) {
+        Other,
+        Offer,
+        Answer,
+    }
+}
+
 // === receive (event frame) ===
 
 /// init.js::Event.IDENTIFIER
@@ -955,7 +1066,7 @@ crate::enumerate! {
 /// ```
 /// # use app::host::init_js;
 /// # use std::collections::BTreeSet;
-/// # use app::{Input, event::{Event, WindowEvent}};
+/// # use app::{Input, event::{ConnectionEvent, Event, WindowEvent}};
 /// fn name(event: &Event) -> Option<&'static str> {
 ///     match event {
 ///         Event::Element(_) => Some("ELEMENT"),
@@ -968,6 +1079,10 @@ crate::enumerate! {
 ///         Event::Timeout(_) => Some("TIMEOUT"),
 ///         Event::Persistent => Some("PERSISTENT"),
 ///         Event::BestEffort => Some("BEST_EFFORT"),
+///         Event::Connection(ConnectionEvent::Description { .. }) => Some("DESCRIPTION"),
+///         Event::Connection(ConnectionEvent::Candidate { .. }) => Some("CANDIDATE"),
+///         Event::Connection(ConnectionEvent::Data { .. }) => Some("DATA"),
+///         Event::Connection(ConnectionEvent::State { .. }) => Some("CONNECTION_STATE"),
 ///         Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
 ///     }
 /// }
@@ -1024,6 +1139,25 @@ impl Input<'_> for Event {
             9 => Event::Timeout(Input::decode(&mut input)?),
             10 => Event::Persistent,
             11 => Event::BestEffort,
+            12 => Event::Connection(ConnectionEvent::Description {
+                connection: Input::decode(&mut input)?,
+                kind:       SdpType::from(u8::decode(&mut input)?),
+                sdp:        Input::decode(&mut input)?,
+            }),
+            13 => Event::Connection(ConnectionEvent::Candidate {
+                connection: Input::decode(&mut input)?,
+                media_line: Input::decode(&mut input)?,
+                media_id:   Input::decode(&mut input)?,
+                candidate:  Input::decode(&mut input)?,
+            }),
+            14 => Event::Connection(ConnectionEvent::Data {
+                connection: Input::decode(&mut input)?,
+                data:       Input::decode(&mut input)?,
+            }),
+            15 => Event::Connection(ConnectionEvent::State {
+                connection: Input::decode(&mut input)?,
+                state:      ConnectionState::from(u8::decode(&mut input)?),
+            }),
             _ => return None,
         };
         *source = input;
@@ -1201,6 +1335,75 @@ mod event_frame_tests {
                     decode_event(&[init_js::event("BEST_EFFORT")]),
                     Some(Event::BestEffort)
                 )),
+                "DESCRIPTION" => {
+                    let (connection, kind) = (rng.next_u64() as u32, rng.next_u64() as u8);
+                    let sdp = rng.string();
+                    let frame = pack(
+                        init_js::event("DESCRIPTION"),
+                        &[&|f| connection.encode(f), &|f| f.push(kind), &|f| str::encode(&sdp, f)],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::Connection(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a connection event");
+                    };
+                    assert_eq!(
+                        decoded,
+                        ConnectionEvent::Description { connection, kind: SdpType::from(kind), sdp },
+                        "seed {seed}"
+                    );
+                }
+                "CANDIDATE" => {
+                    let (connection, media_line) = (rng.next_u64() as u32, rng.next_u64() as u16);
+                    let (media_id, candidate) = (rng.string(), rng.string());
+                    let frame = pack(
+                        init_js::event("CANDIDATE"),
+                        &[
+                            &|f| connection.encode(f),
+                            &|f| media_line.encode(f),
+                            &|f| str::encode(&media_id, f),
+                            &|f| str::encode(&candidate, f),
+                        ],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::Connection(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a connection event");
+                    };
+                    assert_eq!(
+                        decoded,
+                        ConnectionEvent::Candidate { connection, media_line, media_id, candidate },
+                        "seed {seed}"
+                    );
+                }
+                "DATA" => {
+                    let connection = rng.next_u64() as u32;
+                    let length = rng.below(40);
+                    let data = rng.bytes(length);
+                    let frame = pack(
+                        init_js::event("DATA"),
+                        &[&|f| connection.encode(f), &|f| <[u8]>::encode(&data, f)],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::Connection(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a connection event");
+                    };
+                    assert_eq!(decoded, ConnectionEvent::Data { connection, data }, "seed {seed}");
+                }
+                "CONNECTION_STATE" => {
+                    let (connection, state) = (rng.next_u64() as u32, rng.next_u64() as u8);
+                    let frame = pack(
+                        init_js::event("CONNECTION_STATE"),
+                        &[&|f| connection.encode(f), &|f| f.push(state)],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::Connection(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a connection event");
+                    };
+                    assert_eq!(
+                        decoded,
+                        ConnectionEvent::State { connection, state: ConnectionState::from(state) },
+                        "seed {seed}"
+                    );
+                }
                 name => panic!("{name} not decoded"),
             }
         }

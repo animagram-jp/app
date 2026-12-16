@@ -29,7 +29,7 @@ use crate::{
 };
 
 pub struct Log;
-const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2" };
+pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2" };
 const INVESTIGATOR_LIST: List =
     List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
 const IMPORT_REQUEST: u32 = 1;
