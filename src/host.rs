@@ -38,6 +38,8 @@ pub enum Command {
     SetQueryParameter { value: String },
     SetTimeout { request: u32, delay_in_ms: u32 },
     Persist,
+    CreateCredential { request: u32, user: Vec<u8>, name: String, salt: Vec<u8> },
+    GetCredential { request: u32, allow: Vec<Vec<u8>>, salt: Vec<u8> },
 }
 
 #[cfg(test)]
@@ -93,6 +95,8 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///         Command::SetQueryParameter { .. } => "SET_QUERY_PARAMETER",
 ///         Command::SetTimeout { .. } => "SET_TIMEOUT",
 ///         Command::Persist => "PERSIST",
+///         Command::CreateCredential { .. } => "CREATE_CREDENTIAL",
+///         Command::GetCredential { .. } => "GET_CREDENTIAL",
 ///     }
 /// }
 /// let id = dom::Id::new(&[(dom::Tag::Body, 0)]);
@@ -120,6 +124,8 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::SetQueryParameter { value: String::new() },
 ///     Command::SetTimeout { request: 0, delay_in_ms: 0 },
 ///     Command::Persist,
+///     Command::CreateCredential { request: 0, user: Vec::new(), name: String::new(), salt: Vec::new() },
+///     Command::GetCredential { request: 0, allow: Vec::new(), salt: Vec::new() },
 /// ];
 /// let names: Vec<_> = init_js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
@@ -219,6 +225,22 @@ impl Output for Command {
                 delay_in_ms.encode(frame);
             }
             Command::Persist => frame.push(19),
+            Command::CreateCredential { request, ref user, ref name, ref salt } => {
+                frame.push(20);
+                request.encode(frame);
+                <[u8]>::encode(user, frame);
+                str::encode(name, frame);
+                <[u8]>::encode(salt, frame);
+            }
+            Command::GetCredential { request, ref allow, ref salt } => {
+                frame.push(21);
+                request.encode(frame);
+                u16::try_from(allow.len()).expect("allow length exceeds u16").encode(frame);
+                for identity in allow {
+                    <[u8]>::encode(identity, frame);
+                }
+                <[u8]>::encode(salt, frame);
+            }
         }
     }
 }
@@ -408,6 +430,7 @@ crate::enumerate! {
 ///     (Attribute::Href as usize, "href"),
 ///     (Attribute::Lang as usize, "lang"),
 ///     (Attribute::Max as usize, "max"),
+///     (Attribute::Required as usize, "required"),
 ///     (Attribute::Src as usize, "src"),
 ///     (Attribute::Type as usize, "type"),
 /// ];
@@ -431,6 +454,7 @@ pub enum Attribute {
     Href,
     Lang,
     Max,
+    Required,
     Src,
     Type,
 }
@@ -1652,6 +1676,23 @@ mod wire_tests {
                 body:    vec![9, 8],
             }),
             [14, 2, 1, 0, 0, 3, 2, 0, b'/', b'a', 2, 0, 9, 8]
+        );
+        assert_eq!(
+            encode(Command::CreateCredential {
+                request: 258,
+                user:    vec![7],
+                name:    String::from("a"),
+                salt:    vec![9, 8],
+            }),
+            [20, 2, 1, 0, 0, 1, 0, 7, 1, 0, b'a', 2, 0, 9, 8]
+        );
+        assert_eq!(
+            encode(Command::GetCredential {
+                request: 258,
+                allow:   vec![vec![5], vec![6, 7]],
+                salt:    vec![9],
+            }),
+            [21, 2, 1, 0, 0, 2, 0, 1, 0, 5, 2, 0, 6, 7, 1, 0, 9]
         );
         assert_eq!(
             &panic[6..],
