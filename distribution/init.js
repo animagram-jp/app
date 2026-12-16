@@ -208,8 +208,6 @@ class Event {
     }
 }
 
-
-
 const RELOAD_LOG_KEY = "app:reload-log";
 const RELOAD_WINDOW_IN_MS = 60000;
 const RELOAD_LIMIT = 3;
@@ -623,8 +621,6 @@ class Host {
 const arena = new Arena();
 const host = new Host();
 
-const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
-
 let composing_element = null;
 
 const service_worker_registration = SERVICE_WORKER_URL !== null && "serviceWorker" in navigator
@@ -788,6 +784,8 @@ async function persist() {
         await new Promise((resolve) => setTimeout(resolve, 0));
     }
 }
+
+const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
 
 function toggle_password(checkbox) {
     const element = document.getElementById(checkbox.getAttribute("aria-controls"));
