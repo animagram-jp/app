@@ -60,6 +60,8 @@ pub mod host;
 pub mod meet;
 pub mod object;
 pub mod server;
+#[cfg(feature = "sync")]
+pub mod sync;
 pub mod time;
 #[cfg(feature = "vault")]
 pub mod vault;

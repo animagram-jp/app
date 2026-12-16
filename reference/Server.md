@@ -171,6 +171,27 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 - 削除は `flags` の bit 0 を立てた tombstone で、`ciphertext` は空にして保持する。compact 方針は運用で決める。
 - `sync.rs` の `two_devices_converge` が、2 端末がランダムに push / pull を繰り返しても最後の pull で全員がサーバーと一致することを、seed 固定の乱数で確かめている。
 
+## 端末側
+
+`src/sync.rs`の`Replica`が、store1つ分の端末側の状態(`since`と、`identifier`ごとの`base`、内容、未送信の印)を持つ。I/Oと暗号は持たず、内容は不透明なバイト列(`None`は削除)。calendarとcoc7thのhandlerはまだ`Replica`を使っていない。
+
+- `set`は内容を置き換えて未送信にする。`CIPHERTEXT_SIZE_MAX`を超える内容は受け取らない。
+- `request`は、未送信があれば`identifier`順に`PUSH_COUNT_MAX`件までの`Request::Push`、無ければ`Request::Pull { since }`を返す。`Request::body`がAPI表の本文になる。
+- `respond`は、応答の本文を全て復号できたときだけ状態を変える。戻り値は、pullの最後のページを受け取り、未送信が無いときに`Standing::Settled`。pushの後は必ず`Unsettled`で、次のpullで他の端末の変更を受け取る。
+- pullしたレコードの`version`が`base`以下なら読み飛ばす。自分のpushが受理された版を、後のpullで受け取り直す場合がこれに当たる。
+- pushが受理されると`base`をその版にする。送った後に内容が変わっていれば未送信のままにする。
+- 競合(pushの`status`2、または未送信の内容があるところへpullで新しい版が届く)では、サーバーの内容と手元の内容が同じなら未送信を解くだけにする。pushの応答が失われて同じ内容を送り直した場合がこれに当たる。違えば、呼び出し側の`merge(identifier, 手元, サーバー)`の結果を手元の内容にし、`base`をサーバーの版にして、結果がサーバーの内容と違うときだけ未送信にする。
+- 競合の`version`が0(サーバーにレコードが無い)なら`base`を0に戻し、次のpushで作り直す。
+- `sync::simulation`の3つのテストは、端末、実物の`Collection`、ワイヤの符号化を通し、seed固定の乱数で編集、往復、要求と応答の欠落、応答の遅着、サーバーの開き直しを流す。静止後に、未送信が残らないこと、全端末の`since`が`head`に等しいこと、全端末の内容と`base`がサーバーと一致することを別々に検査する。両側を残すマージでは`set`した内容が1つも失われないこと、欠落の無い単独の端末では`merge`が呼ばれずサーバーが最後の内容を持つことも検査する。`SEED=<n>`で1件だけ再現できる。
+
+決めていないこと。
+
+- `Replica`の状態(`since`、`base`、未送信)の保存先。FileStoreのレコードは`base`を持たない。
+- objectごとの`merge`の中身。
+- サーバーの`head`が端末の`since`より小さいとき(サーバーのデータが巻き戻ったとき)の扱い。
+- 再送のたびに暗号化し直すと暗号文が変わり、応答が失われたpushの再送が「同じ内容」と判定されず`merge`に回る。`merge`は同じ平文に対して同じ結果を返す必要がある。
+- 端末側のtombstoneを消す時期。
+
 # FileStore
 
 `file_store.rs` の `FsStore`(`std::fs`、unix)を使う。`OpfsStore` との対応は次のとおり。
