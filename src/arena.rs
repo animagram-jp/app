@@ -839,6 +839,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         environment.push(&JsValue::from_f64(0.0));
         environment.push(&JsValue::from_str("light"));
         environment.push(&JsValue::from_str(""));
+        environment.push(&JsValue::from_f64(2.0));
         set(&payload, "environment", &environment);
         set(&payload, "app_url", &JsValue::from_str(&SCRIPT_URL.with(String::clone)));
         let message = Object::new();
