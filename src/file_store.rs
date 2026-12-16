@@ -394,6 +394,11 @@ impl StoreId {
     pub fn file(&self, extension: &str) -> String {
         format!("{}.{}.{}", self.name, self.version, extension)
     }
+
+    pub fn version_in<'a>(name: &str, file: &'a str) -> Option<&'a str> {
+        let (version, _) = file.strip_prefix(name)?.strip_prefix('.')?.rsplit_once('.')?;
+        Some(version)
+    }
 }
 
 pub trait FileStore: Sized {
@@ -707,6 +712,22 @@ pub trait Mount: FileStore {
         id: StoreId,
         create: bool,
     ) -> impl Future<Output = Result<Self::Handle, FileStoreError>>;
+
+    fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>>;
+
+    fn versions(name: &str) -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
+        async move {
+            let names = Self::names().await?;
+            let mut versions: Vec<String> = names
+                .iter()
+                .filter_map(|file| StoreId::version_in(name, file))
+                .map(String::from)
+                .collect();
+            versions.sort();
+            versions.dedup();
+            Ok(versions)
+        }
+    }
 }
 
 #[cfg(feature = "file_store")]
@@ -869,20 +890,12 @@ impl FileStore for OpfsStore {
 #[cfg(feature = "file_store")]
 impl Mount for OpfsStore {
     async fn open(id: StoreId, create: bool) -> Result<OpfsHandles, FileStoreError> {
-        let worker: WorkerGlobalScope = js_sys::global()
-            .dyn_into()
-            .map_err(|_| FileStoreError::Unknown("not in WorkerGlobalScope".to_string()))?;
-
-        let root = JsFuture::from(worker.navigator().storage().get_directory())
-            .await
-            .map_err(|e| classify("getDirectory", e))?;
-
-        let dir = root.unchecked_ref::<FileSystemDirectoryHandle>();
+        let dir = directory().await?;
         let options = FileSystemGetFileOptions::new();
         options.set_create(create);
 
-        let snapshot = open(dir, &id.file("snap"), &options, create).await?;
-        let log = match open(dir, &id.file("log"), &options, create).await {
+        let snapshot = open(&dir, &id.file("snap"), &options, create).await?;
+        let log = match open(&dir, &id.file("log"), &options, create).await {
             Ok(log) => log,
             Err(error) => {
                 snapshot.close();
@@ -891,6 +904,33 @@ impl Mount for OpfsStore {
         };
         Ok(OpfsHandles { snapshot, log })
     }
+
+    async fn names() -> Result<Vec<String>, FileStoreError> {
+        let keys = directory().await?.keys();
+        let mut names = Vec::new();
+        loop {
+            let next = keys.next().map_err(|e| classify("keys", e))?;
+            let next: js_sys::IteratorNext =
+                JsFuture::from(next).await.map_err(|e| classify("keys", e))?.unchecked_into();
+            if next.done() {
+                break;
+            }
+            names.extend(next.value().as_string());
+        }
+        names.sort();
+        Ok(names)
+    }
+}
+
+#[cfg(feature = "file_store")]
+async fn directory() -> Result<FileSystemDirectoryHandle, FileStoreError> {
+    let worker: WorkerGlobalScope = js_sys::global()
+        .dyn_into()
+        .map_err(|_| FileStoreError::Unknown("not in WorkerGlobalScope".to_string()))?;
+    let root = JsFuture::from(worker.navigator().storage().get_directory())
+        .await
+        .map_err(|e| classify("getDirectory", e))?;
+    Ok(root.unchecked_into())
 }
 
 struct MemoryFileState {
@@ -1049,6 +1089,17 @@ impl Mount for FsStore {
     fn open(id: StoreId, create: bool) -> impl Future<Output = Result<FsHandles, FileStoreError>> {
         ready(ROOT.with(|root| Self::open(root.borrow().as_ref().unwrap(), id, create)))
     }
+
+    fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
+        ready(ROOT.with(|root| {
+            let entries = fs::read_dir(root.borrow().as_ref().unwrap())
+                .map_err(|error| classify_io("read_dir", error))?;
+            let mut names: Vec<String> =
+                entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok()).collect();
+            names.sort();
+            Ok(names)
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -1158,6 +1209,14 @@ impl Mount for MemoryStore {
         create: bool,
     ) -> impl Future<Output = Result<MemoryHandles, FileStoreError>> {
         ready(Self::handles(id, create))
+    }
+
+    fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
+        #[cfg(test)]
+        let names = DISKS.with(|disks| disks.borrow().keys().cloned().collect());
+        #[cfg(not(test))]
+        let names = Vec::new();
+        ready(Ok(names))
     }
 }
 
@@ -1332,6 +1391,10 @@ pub mod cases {
             create: bool,
         ) -> impl Future<Output = Result<S::Handle, FileStoreError>> {
             S::open(id, create)
+        }
+
+        fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
+            S::names()
         }
     }
 
@@ -1891,6 +1954,20 @@ pub mod cases {
 
     // === recorded behavior ===
 
+    pub async fn list_versions<S: Mount>(name: &'static str) {
+        let ids = [StoreId { name, version: "0.1" }, StoreId { name, version: "0.2" }];
+        mount::<S>(ids[0]).await.close();
+        let held = mount::<S>(ids[1]).await;
+
+        assert_eq!(S::versions(name).await.unwrap(), ["0.1", "0.2"]);
+        assert!(S::versions(&name[1..]).await.unwrap().is_empty());
+        let names = S::names().await.unwrap();
+        assert!(names.iter().any(|file| StoreId::version_in(name, file) == Some("0.2")));
+        assert!(names.is_sorted());
+
+        held.close();
+    }
+
     /// `compact` has no delta path, so a snapshot nobody touched is still
     /// truncated and rewritten in full.
     pub async fn pin_compact_rewrite<S: Mount>(name: &'static str) {
@@ -2179,6 +2256,25 @@ mod memory_tests {
     fn compact_rewrites_an_untouched_snapshot_in_full() {
         block_on(cases::pin_compact_rewrite::<MemoryStore>("untouched"));
     }
+
+    // === names ===
+
+    #[test]
+    fn the_versions_of_a_store_are_listed_while_one_is_open() {
+        block_on(cases::list_versions::<MemoryStore>("versions"));
+    }
+
+    #[test]
+    fn a_file_name_gives_the_version_only_for_its_own_store() {
+        assert_eq!(StoreId::version_in("calendar", "calendar.0.5.snap"), Some("0.5"));
+        assert_eq!(StoreId::version_in("calendar", "calendar.5.log"), Some("5"));
+        assert_eq!(StoreId::version_in("calendar", "calendar_2.0.5.snap"), None);
+        assert_eq!(StoreId::version_in("calendar", "calendar.snap"), None);
+        assert_eq!(StoreId::version_in("calendar", "calendar"), None);
+        assert_eq!(StoreId::version_in("calendar", "investigators.0.2.snap"), None);
+        let id = StoreId { name: "calendar", version: "0.5" };
+        assert_eq!(StoreId::version_in(id.name, &id.file("snap")), Some(id.version));
+    }
 }
 
 #[cfg(all(test, target_arch = "wasm32", feature = "file_store"))]
@@ -2289,6 +2385,13 @@ mod opfs_tests {
     #[wasm_bindgen_test]
     async fn compact_rewrites_an_untouched_snapshot_in_full() {
         cases::pin_compact_rewrite::<OpfsStore>("opfs_untouched").await;
+    }
+
+    // === names ===
+
+    #[wasm_bindgen_test]
+    async fn the_versions_of_a_store_are_listed_while_one_is_open() {
+        cases::list_versions::<OpfsStore>("opfs_versions").await;
     }
 }
 
@@ -2429,5 +2532,13 @@ mod fs_tests {
     fn compact_rewrites_an_untouched_snapshot_in_full() {
         let _root = Root::new("untouched");
         block_on(cases::pin_compact_rewrite::<FsStore>("fs_untouched"));
+    }
+
+    // === names ===
+
+    #[test]
+    fn the_versions_of_a_store_are_listed_while_one_is_open() {
+        let _root = Root::new("versions");
+        block_on(cases::list_versions::<FsStore>("fs_versions"));
     }
 }

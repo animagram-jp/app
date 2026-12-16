@@ -80,6 +80,8 @@ pub trait FileStore: Sized {
 
 pub trait Mount: FileStore {
     fn open(id: StoreId, create: bool) -> impl Future<Output = Result<Self::Handle, FileStoreError>>;
+    fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>>;
+    fn versions(name: &str) -> impl Future<Output = Result<Vec<String>, FileStoreError>> { /* デフォルト実装 */ }
 }
 
 /// OPFS実装
@@ -127,6 +129,8 @@ pub struct MemoryHandles {
 | `OpfsStore` | feature `file_store` | `Mount::open`（非同期） | ブラウザのdedicated worker。`app::Store`は、feature `file_store`が有効でテストでないとき`OpfsStore` |
 | `FsStore` | `cfg(unix)` | 同期の固有メソッド`FsStore::open(root, id, create)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー（`server::Open`経由） |
 | `MemoryStore` | 常に | `MemoryStore::handles(id, create)`と、それを包む`Mount::open` | `app::Store`の残りの場合（feature `file_store`無し、またはテスト）と、サーバーのテスト |
+
+`Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`（テスト）はrootの`read_dir`、`MemoryStore`はテストで保持している名前（テスト以外は空）。`Mount::versions(name)`は、その名前から`StoreId::version_in`で`<name>.<version>.<拡張子>`の`<version>`を取り出し、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。
 
 `MemoryStore::handles`は、テストでは`StoreId`ごとのバイト列をスレッドローカルに保持して共有する。テスト以外では毎回新しい空のハンドルを返し、`create: false`は常に`NotFound`になる。
 
@@ -457,6 +461,8 @@ seed固定の疑似乱数（`Rng`）で、同じseedは常に同じ入力列に�
 | `replay_keeps_every_record_before_the_first_damage` | ランダムなset / delete列をsnapshotとlogとして組み、logのあらゆる切り詰め位置と、ランダムな1バイト破損で、`build_memory`の結果と消費バイト数が「完全なレコードの接頭辞」を適用したoracleと一致する |
 | `open_creates_a_missing_store_only_when_asked` | `create = false`で存在しないstoreは`NotFound`で、作られもしない |
 | `versions_of_a_store_do_not_share_data` | 同名でversionが違うstoreは別ファイル |
+| `the_versions_of_a_store_are_listed_while_one_is_open` | 同名で版の違うstoreを2つ作り、片方を開いたまま`Mount::versions`が両方の版を返す。名前の違うstoreの版は返さない |
+| `a_file_name_gives_the_version_only_for_its_own_store` | `StoreId::version_in`は`StoreId::file`の逆で、別のstoreの名前や版の無い名前からは`None` |
 | `a_reopened_store_replays_the_pending_diff_exactly` | 再オープンしたstoreに未保存の差分を`replay`すると、元の現在値と未保存の差分が一致する |
 | `short_reads_and_writes_are_looped_to_completion` | `read_all` / `append`のループ。1回のread / writeを3バイトまでに制限しても、`save` / `compact` / `discard`とreopenの結果が変わらない |
 | `stalled_io_fails_as_unknown_instead_of_looping` | 進捗0を返し続けるread / writeで、`save` / `discard` / `compact`が`Unknown`で失敗し（ループしない）、RAMと未保存の差分が変わらない |
@@ -473,6 +479,11 @@ seed固定の疑似乱数（`Rng`）で、同じseedは常に同じ入力列に�
 - `discard`は`next_id`を巻き戻さない。`save`は、callerが直接`set`したidで`next_id`を押し上げる。
 - `compact`は未保存の差分に触れない。
 
+実OPFS（Chromium 158、Firefox 162）で確かめた挙動:
+
+- `FileSystemSyncAccessHandle`を開いたままのファイルも、ディレクトリの列挙（`keys()` / `entries()`）に現れ、`getFile()`で`size`を読める。開いているのが同じworkerでも、別のページのworkerでも同じで、windowからもworkerからも読める。
+- ハンドルを持つページが閉じる、再読み込みする、ほかへ移ると、別のページで待っていた`navigator.locks.request`は約20ms以内に取得でき、その直後の`createSyncAccessHandle`は1回目で成功する。
+
 ## Opfs integration tests
 
 `cases`の本体を`OpfsStore`で実行する。`opfs_tests`の関数は`memory_tests`と同じ名前で、`cases`の同じ本体（`walk`、`sweep`、`pin_compact_rewrite`、`trickle_io`、`stall_io`、`shrink_log`）を呼ぶ。故障注入は`FaultInjector`がtraitの層で行うので、全探索もシナリオも実OPFSで行える。torn断片は、storeをcloseした上でテストがraw SyncAccessHandleを開いてlog末尾に注入する。`cases`を通らないテストは次の2つ。
@@ -481,6 +492,7 @@ seed固定の疑似乱数（`Rng`）で、同じseedは常に同じ入力列に�
 |-|-|
 | `open_creates_a_missing_store_only_when_asked` | `create = false`で存在しないstoreは`NotFound` |
 | `a_reopened_store_inherits_the_pending_diff_of_a_closed_one` | close済みのstoreは`InvalidState`で失敗し、再オープンしたstoreが未保存の差分を引き継いでsaveできる |
+| `the_versions_of_a_store_are_listed_while_one_is_open` | 同名で版の違うstoreを2つ作り、片方を開いたまま`Mount::versions`が両方の版を返す。名前の違うstoreの版は返さない |
 
 ## Fs integration tests
 
