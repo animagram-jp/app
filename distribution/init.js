@@ -44,7 +44,6 @@ class Command {
 
     /**
      * Decode and execute 1 command.
-     * The frame is decoded before the DOM is touched, since the DOM may re-enter `Host::drain`.
      *
      * @param {Frame} frame
      */
@@ -646,18 +645,25 @@ class Host {
     process_event = null;
     event_frame = new Uint8Array(EVENT_RING.frame_max);
     command_frame = new Uint8Array(COMMAND_RING.frame_max);
+    draining = false;
     queued = [];
     queue_serving = false;
 
     drain() {
-        for (;;) {
-            const length = arena.read_ring(COMMAND_RING, this.command_frame);
-            if (length === 0) return;
-            try {
-                Command.execute(new Frame(this.command_frame.subarray(0, length)));
-            } catch (error) {
-                console.error("[host] command:", error);
+        if (this.draining) return;
+        this.draining = true;
+        try {
+            for (;;) {
+                const length = arena.read_ring(COMMAND_RING, this.command_frame);
+                if (length === 0) return;
+                try {
+                    Command.execute(new Frame(this.command_frame.subarray(0, length)));
+                } catch (error) {
+                    console.error("[host] command:", error);
+                }
             }
+        } finally {
+            this.draining = false;
         }
     }
 

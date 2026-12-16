@@ -220,7 +220,7 @@ impl Drop for Browser {
 }
 
 #[test]
-fn commands_run_once_in_ring_order_while_dom_events_reenter_the_drain() {
+fn commands_run_once_in_ring_order_when_commands_fire_dom_events() {
     let button = Id::new(&[(Tag::Main, 0), (Tag::Button, 0)]);
     let inputs =
         [Id::new(&[(Tag::Main, 0), (Tag::Input, 1)]), Id::new(&[(Tag::Main, 0), (Tag::Input, 2)])];
@@ -228,10 +228,10 @@ fn commands_run_once_in_ring_order_while_dom_events_reenter_the_drain() {
     let output = Id::new(&[(Tag::Main, 0), (Tag::Output, 0)]);
 
     let text_count = Arc::new(Mutex::new(0u32));
-    let reentries = Arc::new(Mutex::new(Vec::new()));
+    let amid_drain = Arc::new(Mutex::new(Vec::new()));
     let site = Site::serve({
-        let (inputs, text_count, reentries) =
-            (inputs.clone(), Arc::clone(&text_count), Arc::clone(&reentries));
+        let (inputs, text_count, amid_drain) =
+            (inputs.clone(), Arc::clone(&text_count), Arc::clone(&amid_drain));
         move |Exchange { event, unread_size }| {
             let mut text_count = text_count.lock().unwrap();
             let mut text = || {
@@ -245,7 +245,7 @@ fn commands_run_once_in_ring_order_while_dom_events_reenter_the_drain() {
                 return Vec::new();
             };
             if unread_size > 0 {
-                reentries.lock().unwrap().push((element.event_type, element.id.clone()));
+                amid_drain.lock().unwrap().push((element.event_type, element.id.clone()));
             }
             match element.event_type {
                 EventType::Click if element.id == button => vec![
@@ -275,8 +275,44 @@ fn commands_run_once_in_ring_order_while_dom_events_reenter_the_drain() {
         (1..=*text_count.lock().unwrap()).map(|text| text.to_string()).collect();
     assert_eq!(texts, json!(expected));
 
-    let reentries = reentries.lock().unwrap();
+    let amid_drain = amid_drain.lock().unwrap();
     for input in &inputs {
-        assert!(reentries.contains(&(EventType::FocusIn, input.clone())), "{reentries:?}");
+        assert!(amid_drain.contains(&(EventType::FocusIn, input.clone())), "{amid_drain:?}");
     }
+}
+
+#[test]
+fn a_command_completes_before_the_next_one_starts() {
+    let button = Id::new(&[(Tag::Main, 0), (Tag::Button, 0)]);
+    let input = Id::new(&[(Tag::Main, 0), (Tag::Input, 1)]);
+    let dialog = Id::new(&[(Tag::Dialog, 0)]);
+    let dialog_input = Id::new(&[(Tag::Dialog, 0), (Tag::Input, 0)]);
+    let output = Id::new(&[(Tag::Main, 0), (Tag::Output, 0)]);
+
+    let focused = Arc::new(Mutex::new(Vec::new()));
+    let site = Site::serve({
+        let focused = Arc::clone(&focused);
+        move |Exchange { event, .. }| match event {
+            None => vec![Command::SetText { id: output.clone(), value: "1".to_string() }],
+            Some(Event::Element(element)) => match element.event_type {
+                EventType::Click if element.id == button => vec![
+                    Command::Focus { id: input.clone() },
+                    Command::ShowModal { id: dialog.clone() },
+                    Command::Close { id: dialog.clone() },
+                ],
+                EventType::FocusIn => {
+                    focused.lock().unwrap().push(element.id);
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            },
+            Some(_) => Vec::new(),
+        }
+    });
+
+    let browser = Browser::open(&format!("{}/", site.origin));
+    browser.wait("return take_texts()", |texts| texts == &json!(["1"]));
+    browser.execute("document.getElementById('main_button').click()");
+
+    assert!(focused.lock().unwrap().contains(&dialog_input), "{:?}", focused.lock().unwrap());
 }
