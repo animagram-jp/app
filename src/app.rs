@@ -29,9 +29,10 @@ use crate::{
     event::{
         Event, EventError, Handler as _, Opened, Response, WindowEvent,
         gesture::{Pointer, Thresholds, detect_device},
+        store,
     },
-    file_store::StoreId,
-    host::{Command, ElementEvent, EventType, PointerButton},
+    file_store::{FileStoreError, StoreId},
+    host::{Command, ElementEvent, EventType, PointerButton, VisibilityState},
 };
 
 #[cfg(all(feature = "file_store", not(test)))]
@@ -62,6 +63,9 @@ pub struct App {
     origin:     Option<ElementEvent>,
     responses:  BTreeMap<u32, Vec<u8>>,
     reopen:     Option<StoreId>,
+    awaited:    Option<StoreId>,
+    vacant:     Option<StoreId>,
+    visibility: VisibilityState,
     #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
     timeouts:   Timeouts,
 }
@@ -77,6 +81,9 @@ impl App {
             origin: None,
             responses: BTreeMap::new(),
             reopen: None,
+            awaited: None,
+            vacant: None,
+            visibility: VisibilityState::Visible,
             #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
             timeouts: Timeouts::new(),
         }
@@ -119,7 +126,11 @@ impl App {
             Event::Window(WindowEvent::Scroll { x_in_px, y_in_px }) => {
                 handler.process_scroll(x_in_px, y_in_px)
             }
-            Event::Window(WindowEvent::Visibility { state }) => handler.process_visibility(state),
+            Event::Window(WindowEvent::Visibility { state }) => {
+                self.visibility = state;
+                self.claim();
+                self.handler.process_visibility(state)
+            }
             Event::Window(WindowEvent::Fullscreen(event)) => handler.process_fullscreen(event),
             Event::ResponseChunk(chunk) => {
                 let body = responses.entry(chunk.request).or_default();
@@ -151,10 +162,25 @@ impl App {
             Event::Connection { connection, event } => {
                 handler.process_connection(connection, event)
             }
+            Event::Vacancy { name } => {
+                if self.awaited.is_some_and(|id| store::tenancy(id) == name) {
+                    self.vacant = self.awaited.take();
+                }
+                self.claim();
+                (vec![], vec![])
+            }
             Event::Window(WindowEvent::PageHide) => {
                 RUNNING.store(false, Ordering::Relaxed);
                 (vec![], self.handler.close())
             }
+        }
+    }
+
+    fn claim(&mut self) {
+        if self.visibility == VisibilityState::Visible
+            && let Some(id) = self.vacant.take()
+        {
+            self.reopen = Some(id);
         }
     }
 
@@ -184,7 +210,15 @@ impl App {
         not(any(test, all(target_arch = "wasm32", target_feature = "atomics"))),
         expect(dead_code, reason = "only the worker loop in arena.rs drives the reopen flow")
     )]
-    pub(crate) fn opened(&mut self, opened: Opened<Store>) {
+    pub(crate) fn opened(&mut self, id: StoreId, opened: Opened<Store>) {
+        match &opened {
+            Ok(_) => self.commands.push(store::occupancy(id)),
+            Err(FileStoreError::NoModificationAllowed(_)) => {
+                self.awaited = Some(id);
+                self.commands.push(store::vacancy(id));
+            }
+            Err(_) => {}
+        }
         let (events, commands) = self.handler.process_opened(opened);
         self.commands.extend(commands);
         for event in events {
@@ -236,6 +270,7 @@ impl App {
         timezone_offset_minutes: i32,
         color_scheme: String,
         query: String,
+        visibility_state: u8,
     ) {
         let mut app = App::new(
             pointer_coarse,
@@ -250,6 +285,8 @@ impl App {
             )
             .await,
         );
+
+        app.visibility = VisibilityState::from(visibility_state);
 
         let (events, commands) = app.handler.initial_draw();
         app.commands.extend(commands);
@@ -582,7 +619,48 @@ mod tests {
         app.run(Event::StoreLost(id));
         assert_eq!(app.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", "0.0")));
         assert!(app.reopen_wanted().is_none());
-        app.opened(block_on(Store::open(id, true)));
+        app.opened(id, block_on(Store::open(id, true)));
         assert!(app.events.is_empty());
+    }
+
+    #[test]
+    fn a_store_another_page_occupies_is_reopened_once_vacant_while_this_page_is_visible() {
+        let visibility = |state| Event::Window(WindowEvent::Visibility { state });
+        let mut app = new_app();
+        app.take_commands();
+        let id = StoreId { name: "x", version: "0.0" };
+
+        app.opened(id, Err(FileStoreError::NoModificationAllowed(String::new())));
+        assert!(app.take_commands().contains(&store::vacancy(id)));
+        assert!(app.reopen_wanted().is_none());
+
+        app.run(Event::Vacancy { name: String::from("y.0.0.tenancy") });
+        assert!(app.reopen_wanted().is_none());
+
+        app.run(visibility(VisibilityState::Hidden));
+        app.run(Event::Vacancy { name: store::tenancy(id) });
+        assert!(app.reopen_wanted().is_none());
+        app.run(visibility(VisibilityState::Visible));
+        assert_eq!(app.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", "0.0")));
+        app.run(visibility(VisibilityState::Hidden));
+        app.run(visibility(VisibilityState::Visible));
+        app.run(Event::Vacancy { name: store::tenancy(id) });
+        assert!(app.reopen_wanted().is_none());
+
+        app.take_commands();
+        app.opened(id, block_on(Store::open(id, true)));
+        assert!(app.take_commands().contains(&store::occupancy(id)));
+    }
+
+    #[test]
+    fn a_store_that_fails_for_another_reason_is_not_awaited() {
+        let mut app = new_app();
+        app.take_commands();
+        let id = StoreId { name: "x", version: "0.0" };
+
+        app.opened(id, Err(FileStoreError::InvalidState(String::new())));
+        assert!(!app.take_commands().contains(&store::vacancy(id)));
+        app.run(Event::Vacancy { name: store::tenancy(id) });
+        assert!(app.reopen_wanted().is_none());
     }
 }

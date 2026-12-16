@@ -1773,7 +1773,8 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Language.number()[0] },
             { Header::Language.number()[1] },
         >::draw_options());
-        let events = store::startup(STORE, &self.startup);
+        let (events, occupancy) = store::startup(STORE, &self.startup);
+        commands.extend(occupancy);
         let failed = !self.startup.is_empty() || self.damaged.is_some();
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
         commands.extend(self.damaged_commands());

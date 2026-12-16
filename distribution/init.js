@@ -40,6 +40,8 @@ class Command {
         CONNECTION_CANDIDATE: 23,
         CONNECTION_DATA: 24,
         CONNECTION_DISCARD: 25,
+        OCCUPANCY: 26,
+        VACANCY: 27,
     });
 
     /**
@@ -125,6 +127,16 @@ class Command {
             return;
         }
 
+        if (identifier === Command.IDENTIFIER.OCCUPANCY) {
+            occupancy(str.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.VACANCY) {
+            vacancy(str.decode(frame));
+            return;
+        }
+
         const element = document.getElementById(id.decode(frame));
         if (!element) return;
         switch (identifier) {
@@ -176,6 +188,7 @@ class Event {
         CONNECTION_CANDIDATE: 13,
         CONNECTION_DATA: 14,
         CONNECTION_STATE: 15,
+        VACANCY: 16,
     });
 
     /**
@@ -259,6 +272,7 @@ class Event {
                 u8.encode(frame, find_number(CONNECTION_STATE, state));
                 break;
             }
+            case Event.IDENTIFIER.VACANCY: str.encode(frame, fields[0]); break;
             default: throw new RangeError(`identifier: ${identifier}`);
         }
         return frame.head();
@@ -836,6 +850,7 @@ function read_environment() {
         -new Date().getTimezoneOffset(),
         preferred_color_scheme(),
         location.search.slice(1),
+        find_number(VISIBILITY_STATE, document.visibilityState),
     ];
 }
 
@@ -891,6 +906,22 @@ async function persist() {
         return;
     }
     await host.queue(persistent ? Event.IDENTIFIER.PERSISTENT : Event.IDENTIFIER.BEST_EFFORT);
+}
+
+const occupancies = new Map();
+
+function occupancy(name) {
+    if (occupancies.has(name)) return;
+    const vacated = new Promise((resolve) => occupancies.set(name, resolve));
+    navigator.locks?.request(name, { mode: "shared" }, () => vacated)
+        .catch((error) => console.warn("[occupancy] failed:", error));
+}
+
+function vacancy(name) {
+    occupancies.get(name)?.();
+    occupancies.delete(name);
+    navigator.locks?.request(name, () => host.queue(Event.IDENTIFIER.VACANCY, name))
+        .catch((error) => console.warn("[vacancy] failed:", error));
 }
 
 function toggle_password(checkbox) {

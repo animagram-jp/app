@@ -331,7 +331,7 @@ pub async fn serve_event() {
                         retry = None;
                         // SAFETY: same as above; nothing else borrows `APP` across the `await`.
                         if let Some(app) = unsafe { (*slot).as_mut() } {
-                            app.opened(opened);
+                            app.opened(id, opened);
                             flush(&app.take_commands());
                         }
                     }

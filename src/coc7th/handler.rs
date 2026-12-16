@@ -236,8 +236,7 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let events = store::startup(CHARACTER_STORE, &self.startup);
-        let mut commands = Vec::new();
+        let (events, mut commands) = store::startup(CHARACTER_STORE, &self.startup);
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
         commands.push(
             object::Language::<
@@ -561,7 +560,7 @@ mod tests {
     async fn process_event_emits_one_frame_per_command() {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
-        App::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new()).await;
+        App::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
         while ARENA.read_ring(COMMAND_RING, |_| ()).is_some() {}
 
         let mut frame = Vec::new();
@@ -667,6 +666,8 @@ mod handler_tests {
         ));
         let (events, commands) = handler.initial_draw();
         assert!(events.is_empty());
+        let (occupancy, commands) = commands.split_first().unwrap();
+        assert_eq!(*occupancy, store::occupancy(CHARACTER_STORE));
         let (texts, tail) = commands.split_at(commands.len() - 2);
         let (lock, reveal) = tail.split_at(1);
         let expected: Vec<_> = tagged(Page::Html, Language::Ja)

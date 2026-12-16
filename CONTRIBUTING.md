@@ -185,7 +185,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | file_store.rs | [FileStore.md](./reference/FileStore.md). `trait FileStore, trait Mount::open -> Future, struct OpfsStore, FsStore, MemoryStore`. |
 | object.rs | [Object.md](./reference/Object.md). `Identifier, Created, Modified, Head::{stamp, touch}, trait Body::{Kind, KIND}, Record<B>::{head, body, decode}`と、`[kind: u8][Head][B]`を[Wire format](#wire-format)で並べるその`Output`。`FileStore`上のレコード操作`ids, list, exists`と`new_identifier`。 |
 |-|-|
-| app.rs | startとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。 |
+| app.rs | startとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。 |
 | arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。shared memoryのビルドでは、`Command::SetTimeout`を`App::take_commands`が`Timeouts`に取り込み、`serve_event`がイベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
 | distribution/js/arena.js | arena.rsと同じレイアウトとリングバッファのJavaScript側の実装(`Ring, Arena::{write_ring, read_ring}`)と、フレームを読み書きする`Frame`、スカラーの`decode / encode`。DOMに依存しない。`read_ring`は、arena.rsでは`f`を呼んでからreadカウンタを進めるが、こちらでは`destination`へコピーしてreadカウンタを進めたあとに、呼び出し側(`Host::drain`)がコマンドを実行する。この順序は次の3つを理由とする。(1)main threadでは、コマンドの実行(`focus`, `showModal`, `close`)が同期でDOMイベントを発火し、`emit`から`process_event`、`drain`へ再入する。readカウンタを進める前に実行すると、再入した`drain`が同じフレームをもう一度読む。(2)再入した`process_event`が`memory.grow`を起こすと、shared memoryでない場合は`buffer`がdetachされ、リング上を指すviewが無効になる。(3)`TextDecoder.decode`は、shared memory上のviewを受け取らない。再入した`drain`は外側の`command_frame`を上書きするため、`execute`はDOMを操作する前にフレームの`decode`を終える。 |
 | distribution/init.js | ブラウザ側のhost。`Host::{serve, drain, emit, queue}`、`Command::{IDENTIFIER, execute}`(コマンドの実行)、`Event::{IDENTIFIER, encode}`(DOMイベントからeventフレームへ)、host.rsと対応する語彙の表。`Command`、`Event`はappのフレームで、DOMの`Event`はこのファイルでは`globalThis.Event`と書く。 |
@@ -193,7 +193,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | host.rs | ホストとの境界。Command, Eventのフレーム形式(init.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`。識別子の名前はvariantのパスから`init_js::address`で決まる)、DOM語彙(dom::Id、Attribute、StylePropertyなど)、接続の語彙(ConnectionCommand、Description、Candidate、SdpType、ConnectionState)。 |
 | tests/host.rs, tests/host/ | init.jsをブラウザの実ページで動かすテスト。`Site`がdistributionのJavaScriptと`tests/host/index.html`を配信し、appの代わりの`tests/host/app.js`がeventフレームを同期XHRでテスト側へ渡す。テスト側のクロージャが`Event`を受けて`Command`を返し、`Browser`がWebDriver(`GECKODRIVER_REMOTE`)でページを操作する。 |
 |-|-|
-| event.rs | appが受け取るeventの型(Element / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout / Connection), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`. |
+| event.rs | appが受け取るeventの型(Element / Gesture / Window / ResponseChunk / Response / StoreLost / Timeout / Connection / Vacancy), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`、ページ間のstoreの占有`store::{tenancy, occupancy, vacancy}`. |
 | credential.rs | 認証プロトコル。email の正規化、`salt` / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
 | vault.rs | `root_key` の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、`identifier` を AAD に束ねる)。 |
 |-|-|
@@ -267,6 +267,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | `getrandom::fill` | feature wasm_js | feature default |
 | `http::Response` | `init.js::fetch` | `std::net::{TcpListener, TcpStream}` |
 | File | `web_sys::FileSystemSyncAccessHandle` | `std::{fs::File, os::unix::fs::FileExt}` |
+| Occupancy, Vacancy | `init.js::{occupancy, vacancy}`(`navigator.locks`) | - |
 | Spawn | - | `thread::Builder::spawn`, `thread::JoinHandle::{is_finished, join}` |
 | Wait | `core::arch::wasm32::memory_atomic_wait32` | `thread::sleep` |
 | Notify | `core::arch::wasm32::memory_atomic_notify` | - |

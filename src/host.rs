@@ -39,6 +39,8 @@ pub enum Command {
     SetTimeout { request: u32, delay_in_ms: u32 },
     Persist,
     Connection { connection: u32, command: ConnectionCommand },
+    Occupancy { name: String },
+    Vacancy { name: String },
 }
 
 #[derive(Debug, PartialEq)]
@@ -163,6 +165,8 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///         Command::Connection { command: ConnectionCommand::Candidate(_), .. },
 ///         Command::Connection { command: ConnectionCommand::Data(_), .. },
 ///         Command::Connection { command: ConnectionCommand::Discard, .. },
+///         Command::Occupancy { .. },
+///         Command::Vacancy { .. },
 ///     )
 /// }
 /// let id = dom::Id::new(&[(dom::Tag::Body, 0)]);
@@ -204,6 +208,8 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     })),
 ///     connection(ConnectionCommand::Data(Vec::new())),
 ///     connection(ConnectionCommand::Discard),
+///     Command::Occupancy { name: String::new() },
+///     Command::Vacancy { name: String::new() },
 /// ];
 /// let names: Vec<_> = init_js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
@@ -331,6 +337,14 @@ impl Output for Command {
                     ConnectionCommand::Data(ref data) => <[u8]>::encode(data, frame),
                     ConnectionCommand::Negotiate | ConnectionCommand::Discard => {}
                 }
+            }
+            Command::Occupancy { ref name } => {
+                frame.push(26);
+                str::encode(name, frame);
+            }
+            Command::Vacancy { ref name } => {
+                frame.push(27);
+                str::encode(name, frame);
             }
         }
     }
@@ -1137,6 +1151,7 @@ crate::enumerate! {
 ///         Event::Connection { event: ConnectionEvent::Candidate(_), .. },
 ///         Event::Connection { event: ConnectionEvent::Data(_), .. },
 ///         Event::Connection { event: ConnectionEvent::State(_), .. },
+///         Event::Vacancy { .. },
 ///     )
 /// }
 /// let names: Vec<_> = init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
@@ -1202,6 +1217,7 @@ impl Input<'_> for Event {
                 };
                 Event::Connection { connection, event }
             }
+            16 => Event::Vacancy { name: Input::decode(&mut input)? },
             _ => return None,
         };
         *source = input;
@@ -1450,6 +1466,15 @@ mod event_frame_tests {
                         (connection, ConnectionEvent::State(ConnectionState::from(state))),
                         "seed {seed}"
                     );
+                }
+                "VACANCY" => {
+                    let name = rng.string();
+                    let frame = pack(init_js::event("VACANCY"), &[&|f| str::encode(&name, f)]);
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::Vacancy { name: decoded }) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a vacancy event");
+                    };
+                    assert_eq!(decoded, name, "seed {seed}");
                 }
                 name => panic!("{name} not decoded"),
             }
@@ -1917,6 +1942,8 @@ mod wire_tests {
         );
         assert_eq!(connection(ConnectionCommand::Data(vec![9, 8])), [24, 2, 1, 0, 0, 2, 0, 9, 8]);
         assert_eq!(connection(ConnectionCommand::Discard), [25, 2, 1, 0, 0]);
+        assert_eq!(encode(Command::Occupancy { name: String::from("a") }), [26, 1, 0, b'a']);
+        assert_eq!(encode(Command::Vacancy { name: String::from("a") }), [27, 1, 0, b'a']);
         assert_eq!(
             encode(Command::Fetch {
                 request: 258,

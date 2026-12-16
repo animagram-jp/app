@@ -235,6 +235,9 @@ whatwg/fs specによれば、`FileSystemSyncAccessHandle`系メソッドが投�
 - `save`/`discard`/`compact`は失敗しても`unsaved`/`deleted`を維持するので、同じ呼び出しの再試行は冪等。
 - ブラウザ側のcallerは再試行せず、storeを開き直す。`event::store::retryable`が`InvalidState`と`NoModificationAllowed`を対象とし、`event::store::failed`が`Event::StoreLost`を出す。`process_lost`が`pending()`で未保存の差分を取り出して`close()`し、workerのループ（`arena::serve_event`）が`Mount::open`を呼び直し、`process_opened`が`new`のあと`replay`で差分を積み直す。
 - 開き直しの`Mount::open`が`NoModificationAllowed`を返す間は、`REOPEN_INTERVAL_IN_MS`（250）間隔で`REOPEN_ATTEMPTS`（40）回まで呼び直す。それ以外の失敗と、回数を使い切ったあとの失敗は`Command::Error`になり、`NoModificationAllowed`以外では`Command::Reload`も出す。
+- 回数を使い切ったあとの失敗が`NoModificationAllowed`の時は、`App::opened`が`Command::Vacancy`を出して、ほかのページがそのstoreを手放すのを待つ。storeを開いたページは`Command::Occupancy`を出している（起動時は`event::store::startup`、開き直しの成功時は`App::opened`）。名前は`event::store::tenancy`（`{name}.{version}.tenancy`）で、両方に同じものを使う。
+- `Occupancy`を出したページがすべて無くなる（閉じる、再読み込み、ほかへ移る）と、待っているページに`Event::Vacancy`が届く。`App`は、ページが`visible`ならすぐ開き直しに入り、`hidden`なら`visible`になるまで保留する。再読み込みしたページが、隠れているページより先にstoreを開き直せるようにするため。両方が`visible`の時は、待っていたページが先に開く。
+- init.jsは`navigator.locks`を使う。`Occupancy`は共有モードで取得してページが終わるまで持ち、`Vacancy`は排他モードで取得できた時に`Event::Vacancy`を書いて手放す。`Vacancy`を出したページは、同じ名前の`Occupancy`をやめる。`navigator.locks`が無い時（secure contextでない時）は何もせず、`Event::Vacancy`は届かない。
 - `InvalidState`が`close()`後の経路で発生する場合は、close済みhandleへの誤操作というプログラムバグを疑う（テスト:`a_reopened_store_inherits_the_pending_diff_of_a_closed_one`）。
 
 | `FileStoreError`バリアント | OPFS実装（`classify`/`classify_get_file_handle`） | Fs実装（`classify_io`/`locate`） | 共通ロジック |

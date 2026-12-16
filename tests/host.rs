@@ -204,6 +204,26 @@ impl Browser {
             thread::sleep(Duration::from_millis(50));
         }
     }
+
+    fn window(&self) -> Value {
+        self.command("GET", "/window", None)
+    }
+
+    fn open_window(&self, url: &str) -> Value {
+        let window =
+            self.command("POST", "/window/new", Some(&json!({ "type": "tab" })))["handle"].take();
+        self.switch_window(&window);
+        self.command("POST", "/url", Some(&json!({ "url": url })));
+        window
+    }
+
+    fn switch_window(&self, window: &Value) {
+        self.command("POST", "/window", Some(&json!({ "handle": window })));
+    }
+
+    fn close_window(&self) {
+        self.command("DELETE", "/window", None);
+    }
 }
 
 impl Drop for Browser {
@@ -315,4 +335,89 @@ fn a_command_completes_before_the_next_one_starts() {
     browser.execute("document.getElementById('main_button').click()");
 
     assert!(focused.lock().unwrap().contains(&dialog_input), "{:?}", focused.lock().unwrap());
+}
+
+fn wait(passes: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !passes() {
+        assert!(start.elapsed() < WAIT_LIMIT);
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_vacancy_is_told_once_every_occupant_is_gone() {
+    let output = Id::new(&[(Tag::Main, 0), (Tag::Output, 0)]);
+    let name = "a_vacancy_is_told_once_every_occupant_is_gone";
+
+    let vacancies = Arc::new(Mutex::new(Vec::new()));
+    let site = Site::serve({
+        let vacancies = Arc::clone(&vacancies);
+        let mut start_count = 0;
+        move |Exchange { event, .. }| match event {
+            None => {
+                start_count += 1;
+                let command = match start_count {
+                    1 | 2 => Command::Occupancy { name: name.to_string() },
+                    _ => Command::Vacancy { name: name.to_string() },
+                };
+                vec![command, Command::SetText { id: output.clone(), value: "1".to_string() }]
+            }
+            Some(Event::Vacancy { name }) => {
+                vacancies.lock().unwrap().push(name);
+                Vec::new()
+            }
+            Some(_) => Vec::new(),
+        }
+    });
+
+    let url = format!("{}/", site.origin);
+    let browser = Browser::open(&url);
+    let mut windows = vec![browser.window()];
+    browser.wait("return take_texts()", |texts| texts == &json!(["1"]));
+    for _ in 0..2 {
+        windows.push(browser.open_window(&url));
+        browser.wait("return take_texts()", |texts| texts == &json!(["1"]));
+    }
+
+    browser.switch_window(&windows[0]);
+    browser.close_window();
+    browser.switch_window(&windows[2]);
+    browser.execute("return new Promise((resolve) => setTimeout(resolve, 500))");
+    assert!(vacancies.lock().unwrap().is_empty());
+
+    browser.switch_window(&windows[1]);
+    browser.close_window();
+    browser.switch_window(&windows[2]);
+    wait(|| !vacancies.lock().unwrap().is_empty());
+    assert_eq!(*vacancies.lock().unwrap(), [name]);
+}
+
+#[test]
+fn a_page_that_awaits_a_vacancy_stops_occupying() {
+    let output = Id::new(&[(Tag::Main, 0), (Tag::Output, 0)]);
+    let name = "a_page_that_awaits_a_vacancy_stops_occupying";
+
+    let vacancies = Arc::new(Mutex::new(Vec::new()));
+    let site = Site::serve({
+        let vacancies = Arc::clone(&vacancies);
+        move |Exchange { event, .. }| match event {
+            None => vec![
+                Command::Occupancy { name: name.to_string() },
+                Command::Occupancy { name: name.to_string() },
+                Command::Vacancy { name: name.to_string() },
+                Command::SetText { id: output.clone(), value: "1".to_string() },
+            ],
+            Some(Event::Vacancy { name }) => {
+                vacancies.lock().unwrap().push(name);
+                Vec::new()
+            }
+            Some(_) => Vec::new(),
+        }
+    });
+
+    let browser = Browser::open(&format!("{}/", site.origin));
+    browser.wait("return take_texts()", |texts| texts == &json!(["1"]));
+    wait(|| !vacancies.lock().unwrap().is_empty());
+    assert_eq!(*vacancies.lock().unwrap(), [name]);
 }
