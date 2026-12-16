@@ -800,7 +800,7 @@ async function start() {
         return;
     }
 
-    if (!crossOriginIsolated) {
+    if (typeof SharedArrayBuffer === "undefined") {
         try_recover_to_worker_thread().then((reloading) => {
             if (!reloading) console.error("[init] cross-origin isolation unavailable");
         });
