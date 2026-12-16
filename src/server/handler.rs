@@ -187,6 +187,7 @@ impl<S: Open> Handler<S> {
     pub fn process_activate(
         &mut self,
         now: u64,
+        email: &str,
         credential: &Credential,
         wrapped_root: &[u8],
     ) -> (Vec<Event>, Vec<Command>) {
@@ -194,9 +195,8 @@ impl<S: Open> Handler<S> {
             &self.allowlist,
             &self.pepper,
             now,
-            credential.protocol,
-            &credential.email,
-            &credential.authentication_key,
+            email,
+            credential,
             wrapped_root,
         );
         match result.and_then(|user| self.account.save().map(|_| user)) {
@@ -210,12 +210,7 @@ impl<S: Open> Handler<S> {
         now: u64,
         credential: &Credential,
     ) -> (Vec<Event>, Vec<Command>) {
-        let (principal, wrapped_root) = match self.account.authenticate(
-            &self.pepper,
-            credential.protocol,
-            &credential.email,
-            &credential.authentication_key,
-        ) {
+        let (principal, wrapped_root) = match self.account.authenticate(&self.pepper, credential) {
             Ok(authenticated) => authenticated,
             Err(error) => return reject(Error::Account(error)),
         };
@@ -277,6 +272,20 @@ impl<S: Open> Handler<S> {
             return reject(Error::Session(error));
         }
         respond(STATUS_NO_CONTENT, Some(Cookie::ZERO), Vec::new())
+    }
+
+    pub fn process_add_wrapper(
+        &mut self,
+        now: u64,
+        user: u32,
+        credential: &Credential,
+        wrapped_root: &[u8],
+    ) -> (Vec<Event>, Vec<Command>) {
+        let result = self.account.add(&self.pepper, now, user, credential, wrapped_root);
+        match result.and_then(|()| self.account.save()) {
+            Ok(()) => respond(STATUS_NO_CONTENT, None, Vec::new()),
+            Err(error) => reject(Error::Account(error)),
+        }
     }
 
     pub fn process_poll(&mut self, now: u64, peer: u64) -> (Vec<Event>, Vec<Command>) {
@@ -346,7 +355,8 @@ impl<S: Open> Handler<S> {
 mod tests {
     use super::*;
     use crate::{
-        credential::{self, PROTOCOL},
+        credential::{self, PASSKEY_PROTOCOL, PROTOCOL},
+        event::{STATUS_CONFLICT, STATUS_UNAUTHORIZED},
         file_store::{File, MemoryStore},
         server::account::parse_allowlist,
     };
@@ -354,10 +364,10 @@ mod tests {
     const PEPPER: &[u8] = b"pepper pepper pepper pepper pepper";
     const ROOT: [u8; 72] = [7u8; 72];
 
-    fn credential(email: &str) -> Credential {
+    fn credential(protocol: u8, identity: &[u8]) -> Credential {
         Credential {
-            protocol:           PROTOCOL,
-            email:              String::from(email),
+            protocol,
+            identity: identity.to_vec(),
             authentication_key: credential::authentication_key(&[1u8; 32]),
         }
     }
@@ -380,9 +390,9 @@ mod tests {
     #[test]
     fn maintain_purges_expired_sessions() {
         let mut handler = open(100);
-        handler.process_activate(100, &credential("alice@example.jp"), &ROOT);
+        handler.process_activate(100, "alice@example.jp", &credential(PROTOCOL, b""), &ROOT);
         assert!(matches!(
-            handler.process_issue(100, &credential("alice@example.jp")).1[..],
+            handler.process_issue(100, &credential(PROTOCOL, b"alice@example.jp")).1[..],
             [Command::Response { status: STATUS_OK, cookie: Some(_), .. }]
         ));
         assert_eq!(handler.session.by_digest.len(), 1);
@@ -393,8 +403,8 @@ mod tests {
     #[test]
     fn maintain_compacts_once_a_day() {
         let mut handler = open(100);
-        handler.process_activate(100, &credential("alice@example.jp"), &ROOT);
-        handler.process_issue(100, &credential("alice@example.jp"));
+        handler.process_activate(100, "alice@example.jp", &credential(PROTOCOL, b""), &ROOT);
+        handler.process_issue(100, &credential(PROTOCOL, b"alice@example.jp"));
         assert!(log_size(&handler.account.store) > 0);
         assert!(log_size(&handler.session.store) > 0);
         handler.maintain(100 + handler.config.compact_interval_seconds.get() - 1).unwrap();
@@ -407,10 +417,36 @@ mod tests {
     }
 
     #[test]
+    fn a_wrapper_added_to_a_user_issues_a_session_for_its_passkey() {
+        let mut handler = open(100);
+        handler.process_activate(100, "alice@example.jp", &credential(PROTOCOL, b""), &ROOT);
+        let passkey = credential(PASSKEY_PROTOCOL, &[3u8; 16]);
+        assert!(matches!(
+            handler.process_issue(100, &passkey).1[..],
+            [Command::Response { status: STATUS_UNAUTHORIZED, .. }]
+        ));
+        assert!(matches!(
+            handler.process_add_wrapper(100, 1, &passkey, &ROOT).1[..],
+            [Command::Response { status: STATUS_NO_CONTENT, cookie: None, .. }]
+        ));
+        assert!(matches!(
+            handler.process_add_wrapper(100, 1, &passkey, &ROOT).1[..],
+            [Command::Response { status: STATUS_CONFLICT, .. }]
+        ));
+        assert!(matches!(
+            handler.process_issue(100, &passkey).1[..],
+            [Command::Response { status: STATUS_OK, cookie: Some(_), .. }]
+        ));
+        let handler = open(200);
+        assert_eq!(handler.account.by_identity.len(), 1);
+    }
+
+    #[test]
     fn open_compacts_the_stores() {
         let mut handler = open(100);
         assert!(matches!(
-            handler.process_activate(100, &credential("alice@example.jp"), &ROOT).1[..],
+            handler.process_activate(100, "alice@example.jp", &credential(PROTOCOL, b""), &ROOT).1
+                [..],
             [Command::Response { status: STATUS_CREATED, .. }]
         ));
         assert!(log_size(&handler.account.store) > 0);

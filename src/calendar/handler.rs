@@ -1703,13 +1703,13 @@ impl<S: Mount> Handler<S> {
     }
 
     fn submit_unlock(&mut self, value: &str) -> Vec<Command> {
-        let form = Form::from(value);
-        if let Err(error) = self.unlock(&form) {
-            return vec![Command::Error { error }];
-        }
+        let unlocked = match self.unlock(&Form::from(value)) {
+            Ok(unlocked) => unlocked,
+            Err(error) => return vec![Command::Error { error }],
+        };
         let mut commands = self.close_dialog();
         commands.push(self.draw_lock());
-        commands.extend(if form.create { self.register() } else { self.login() });
+        commands.extend(unlocked);
         commands
     }
 }
@@ -4299,7 +4299,7 @@ mod tests {
                             &mut handler,
                             EventType::Submit,
                             Target::Form.to_dom(),
-                            "1=x&8=n&email=a%40example.jp",
+                            "1=x&8=n&email=a%40example.jp&create=on",
                         )
                         .1;
                         match model {

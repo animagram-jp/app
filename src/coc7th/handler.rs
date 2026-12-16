@@ -173,13 +173,13 @@ impl<S: Mount> Handler<S> {
         if !matches!(self.dialog, Some(object::Dialog::Authentication)) {
             return vec![];
         }
-        let form = Form::from(value);
-        if let Err(error) = self.unlock(&form) {
-            return vec![Command::Error { error }];
-        }
+        let unlocked = match self.unlock(&Form::from(value)) {
+            Ok(unlocked) => unlocked,
+            Err(error) => return vec![Command::Error { error }],
+        };
         let mut commands = self.close_dialog();
         commands.push(self.draw_lock());
-        commands.extend(if form.create { self.register() } else { self.login() });
+        commands.extend(unlocked);
         commands
     }
 }
@@ -599,7 +599,10 @@ mod handler_tests {
         En, Input, Output, Rng,
         bit::Zero,
         block_on, credential,
-        event::{LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST},
+        event::{
+            CREATE_CREDENTIAL_REQUEST, GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST,
+            REGISTER_REQUEST, WRAPPER_REQUEST,
+        },
         file_store::{FileStoreError, MemoryStore, Mount},
         host::{Flags, FnName, KeyName, Method, dom, states},
         object::Authentication,
@@ -1056,7 +1059,10 @@ mod handler_tests {
         let (email, password) = ("a@example.jp", "passphrase");
         let stretch = credential::stretch(email, password).unwrap();
         let wrap_key = credential::wrap_key(&stretch);
-        let root = [7u8; credential::KEY_LENGTH];
+        let root = vault::Root {
+            generation: vault::FIRST_GENERATION,
+            key:        [7u8; credential::KEY_LENGTH],
+        };
         let mut accepted = Vec::new();
         3u32.encode(&mut accepted);
         1u16.encode(&mut accepted);
@@ -1072,8 +1078,8 @@ mod handler_tests {
             ("create=on&email=a%40example.jp&password=passphrase", true, true),
             ("email=a%40example.jp&password=short&create=on", false, true),
             ("email=nope&password=passphrase", false, false),
-            ("email=a%40example.jp", false, false),
-            ("", false, false),
+            ("create=on&email=a%40example.jp", false, true),
+            ("create=on", false, true),
         ];
         let responses =
             [(200, accepted.clone(), true), (200, vec![1, 2, 3], false), (401, vec![], false)];
@@ -1206,7 +1212,13 @@ mod handler_tests {
                             ),
                             (false, _) => assert!(commands.is_empty()),
                             (true, 200) if valid => {
-                                assert!(commands.is_empty());
+                                assert!(matches!(
+                                    commands.as_slice(),
+                                    [Command::CreateCredential {
+                                        request: CREATE_CREDENTIAL_REQUEST,
+                                        ..
+                                    }]
+                                ));
                                 session = true;
                             }
                             (true, 200) => {
@@ -1287,5 +1299,182 @@ mod handler_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_password_activates_and_a_passkey_wraps_its_root_for_a_later_login() {
+        let identity = vec![5u8; 16];
+        let output = [6u8; credential::KEY_LENGTH];
+        let stretch = credential::extract(&output);
+        let authentication_key = credential::authentication_key(&stretch);
+        let wrap_key = credential::wrap_key(&stretch);
+        let credential_body = |output: &[u8]| {
+            let mut body = Vec::new();
+            identity.as_slice().encode(&mut body);
+            output.encode(&mut body);
+            body
+        };
+        let respond =
+            |handler: &mut Handler<MemoryStore>, request: u32, status: u16, body: Vec<u8>| {
+                handler.process_session(&Response { request, status, body }).1
+            };
+        let submit = |handler: &mut Handler<MemoryStore>, query: &str| {
+            process_element(handler, EventType::Change, Page::Unlock.to_dom(), "on");
+            process_element(handler, EventType::Submit, Page::Form.to_dom(), query).1
+        };
+        let session_body = |wrap_key: &credential::Key, root: &vault::Root| {
+            let mut body = Vec::new();
+            3u32.encode(&mut body);
+            1u16.encode(&mut body);
+            9u64.encode(&mut body);
+            vault::wrap_root(wrap_key, root).unwrap().encode(&mut body);
+            body
+        };
+        let new_handler = || {
+            block_on(Handler::<MemoryStore>::ready(
+                0.0,
+                0.0,
+                16.0,
+                0,
+                0,
+                ColorScheme::Light,
+                String::new(),
+            ))
+        };
+
+        let mut handler = new_handler();
+        let commands = submit(&mut handler, "create=on&email=a%40example.jp");
+        assert!(
+            commands.iter().all(|command| !matches!(command, Command::CreateCredential { .. })),
+            "{commands:?}"
+        );
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            Command::Error { error: Error::Credential(credential::CredentialError::Password) }
+        )));
+        assert!(!handler.keyring.is_unlocked());
+
+        let password = credential::stretch("a@example.jp", "passphrase").unwrap();
+        for status in [201, 409] {
+            let mut handler = new_handler();
+            let commands =
+                submit(&mut handler, "create=on&email=a%40example.jp&password=passphrase");
+            let Some(Command::Fetch { request: REGISTER_REQUEST, body, .. }) = commands.last()
+            else {
+                panic!("{commands:?}");
+            };
+            let mut rest = body.as_slice();
+            assert_eq!(u8::decode(&mut rest), Some(credential::PROTOCOL));
+            assert_eq!(<&str>::decode(&mut rest), Some("a@example.jp"));
+            assert_eq!(
+                <credential::Key>::decode(&mut rest),
+                Some(credential::authentication_key(&password))
+            );
+            assert!(
+                vault::unwrap_root(
+                    &credential::wrap_key(&password),
+                    <&[u8]>::decode(&mut rest).unwrap()
+                )
+                .is_ok()
+            );
+            assert!(rest.is_empty());
+            assert!(matches!(
+                respond(&mut handler, REGISTER_REQUEST, status, Vec::new()).as_slice(),
+                [Command::Fetch { request: LOGIN_REQUEST, .. }]
+            ));
+        }
+        let mut handler = new_handler();
+        submit(&mut handler, "create=on&email=a%40example.jp&password=passphrase");
+        assert!(respond(&mut handler, REGISTER_REQUEST, 403, Vec::new()).is_empty());
+
+        let mut login = Vec::new();
+        credential::PASSKEY_PROTOCOL.encode(&mut login);
+        identity.as_slice().encode(&mut login);
+        authentication_key.encode(&mut login);
+        let root = vault::Root {
+            generation: vault::FIRST_GENERATION,
+            key:        [8u8; credential::KEY_LENGTH],
+        };
+        let mut handler = new_handler();
+        let commands = submit(&mut handler, "email=");
+        assert_eq!(
+            commands.last(),
+            Some(&Command::GetCredential {
+                request: GET_CREDENTIAL_REQUEST,
+                allow:   Vec::new(),
+                salt:    credential::PRF_SALT.to_vec(),
+            })
+        );
+        assert!(handler.keyring.is_unlocked());
+        assert_eq!(
+            respond(&mut handler, GET_CREDENTIAL_REQUEST, 200, credential_body(&output)),
+            [Command::Fetch {
+                request: LOGIN_REQUEST,
+                method:  Method::Put,
+                path:    String::from("/api/v1/session"),
+                body:    login,
+            }]
+        );
+        assert!(
+            respond(&mut handler, LOGIN_REQUEST, 200, session_body(&wrap_key, &root)).is_empty()
+        );
+        assert_eq!(handler.keyring.session().map(|s| *s.root()), Some(root));
+        let mut handler = new_handler();
+        submit(&mut handler, "email=");
+        assert!(matches!(
+            respond(&mut handler, GET_CREDENTIAL_REQUEST, 0, b"NotAllowedError".to_vec()).as_slice(),
+            [Command::Error { error: Error::Credential(credential::CredentialError::Ceremony(name)) }]
+                if name == "NotAllowedError"
+        ));
+        assert!(!handler.keyring.is_unlocked());
+        submit(&mut handler, "email=");
+        assert!(matches!(
+            respond(&mut handler, GET_CREDENTIAL_REQUEST, 200, credential_body(&[])).as_slice(),
+            [Command::Error { error: Error::Credential(credential::CredentialError::Output(0)) }]
+        ));
+        assert!(!handler.keyring.is_unlocked());
+
+        let mut handler = new_handler();
+        let commands = submit(&mut handler, "email=a%40example.jp&password=passphrase");
+        assert!(matches!(commands.last(), Some(Command::Fetch { request: LOGIN_REQUEST, .. })));
+        let root = vault::Root {
+            generation: vault::FIRST_GENERATION,
+            key:        [7u8; credential::KEY_LENGTH],
+        };
+        let commands = respond(
+            &mut handler,
+            LOGIN_REQUEST,
+            200,
+            session_body(&credential::wrap_key(&password), &root),
+        );
+        let [Command::CreateCredential { request: CREATE_CREDENTIAL_REQUEST, user, name, salt }] =
+            commands.as_slice()
+        else {
+            panic!("{commands:?}");
+        };
+        assert_eq!((user.len(), name.as_str()), (16, "a@example.jp"));
+        assert_eq!(salt, credential::PRF_SALT);
+        assert_eq!(
+            respond(&mut handler, CREATE_CREDENTIAL_REQUEST, 200, credential_body(&[])),
+            [Command::GetCredential {
+                request: GET_CREDENTIAL_REQUEST,
+                allow:   vec![identity.clone()],
+                salt:    credential::PRF_SALT.to_vec(),
+            }]
+        );
+        let commands = respond(&mut handler, GET_CREDENTIAL_REQUEST, 200, credential_body(&output));
+        let [Command::Fetch { request: WRAPPER_REQUEST, method: Method::Put, path, body }] =
+            commands.as_slice()
+        else {
+            panic!("{commands:?}");
+        };
+        assert_eq!(path, "/api/v1/account/wrapper");
+        let mut rest = body.as_slice();
+        assert_eq!(u8::decode(&mut rest), Some(credential::PASSKEY_PROTOCOL));
+        assert_eq!(<&[u8]>::decode(&mut rest), Some(identity.as_slice()));
+        assert_eq!(<credential::Key>::decode(&mut rest), Some(authentication_key));
+        assert_eq!(vault::unwrap_root(&wrap_key, <&[u8]>::decode(&mut rest).unwrap()), Ok(root));
+        assert!(rest.is_empty());
+        assert_eq!(handler.keyring.session().map(|s| *s.root()), Some(root));
     }
 }

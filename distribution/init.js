@@ -33,6 +33,8 @@ class Command {
         SET_QUERY_PARAMETER: 17,
         SET_TIMEOUT: 18,
         PERSIST: 19,
+        CREATE_CREDENTIAL: 20,
+        GET_CREDENTIAL: 21,
     });
 
     /**
@@ -79,6 +81,21 @@ class Command {
 
         if (identifier === Command.IDENTIFIER.PERSIST) {
             persist();
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.CREATE_CREDENTIAL) {
+            const request = u32.decode(frame);
+            const user = bytes.decode(frame).slice();
+            const name = str.decode(frame);
+            create_credential(request, user, name, bytes.decode(frame).slice());
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.GET_CREDENTIAL) {
+            const request = u32.decode(frame);
+            const allow = Array.from({ length: u16.decode(frame) }, () => bytes.decode(frame).slice());
+            get_credential(request, allow, bytes.decode(frame).slice());
             return;
         }
 
@@ -191,8 +208,6 @@ class Event {
     }
 }
 
-
-
 const RELOAD_LOG_KEY = "app:reload-log";
 const RELOAD_WINDOW_IN_MS = 60000;
 const RELOAD_LIMIT = 3;
@@ -201,6 +216,8 @@ const RELOAD_LIMIT = 3;
  * 128MiB = 2048 pages
  */
 const MEMORY_MAXIMUM_PAGES = 2048;
+const CHALLENGE_LENGTH = 32;
+const CREDENTIAL_ALGORITHM = [-8, -7, -257];
 
 const POINTER_BUTTON = [
     "main",
@@ -432,6 +449,7 @@ const ATTRIBUTE = [
     "href",
     "lang",
     "max",
+    "required",
     "src",
     "type",
 ];
@@ -603,8 +621,6 @@ class Host {
 const arena = new Arena();
 const host = new Host();
 
-const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
-
 let composing_element = null;
 
 const service_worker_registration = SERVICE_WORKER_URL !== null && "serviceWorker" in navigator
@@ -769,6 +785,8 @@ async function persist() {
     }
 }
 
+const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
+
 function toggle_password(checkbox) {
     const element = document.getElementById(checkbox.getAttribute("aria-controls"));
     if (element) set_attribute(element, "type", checkbox.checked ? "text" : "password");
@@ -807,6 +825,50 @@ async function read_file(request, element) {
         body = TEXT_ENCODER.encode(String(error?.message ?? error));
     }
     element.value = "";
+    await emit_response(request, status, body);
+}
+
+async function create_credential(request, user, name, salt) {
+    await emit_credential(request, () => navigator.credentials.create({
+        publicKey: {
+            challenge: crypto.getRandomValues(new Uint8Array(CHALLENGE_LENGTH)),
+            rp: { name: location.hostname },
+            user: { id: user, name, displayName: name },
+            pubKeyCredParams: CREDENTIAL_ALGORITHM.map((alg) => ({ type: "public-key", alg })),
+            authenticatorSelection: { residentKey: "required", userVerification: "required" },
+            extensions: { prf: { eval: { first: salt } } },
+        },
+    }));
+}
+
+async function get_credential(request, allow, salt) {
+    await emit_credential(request, () => navigator.credentials.get({
+        publicKey: {
+            challenge: crypto.getRandomValues(new Uint8Array(CHALLENGE_LENGTH)),
+            allowCredentials: allow.map((identity) => ({ type: "public-key", id: identity })),
+            userVerification: "required",
+            extensions: { prf: { eval: { first: salt } } },
+        },
+    }));
+}
+
+async function emit_credential(request, call) {
+    let status;
+    let body;
+    try {
+        const credential = await call();
+        const identity = new Uint8Array(credential.rawId);
+        const output = credential.getClientExtensionResults().prf?.results?.first;
+        const prf = output === undefined ? new Uint8Array(0) : new Uint8Array(output);
+        const frame = new Frame(new Uint8Array(2 * u16.size + identity.length + prf.length));
+        bytes.encode(frame, identity);
+        bytes.encode(frame, prf);
+        status = 200;
+        body = frame.bytes;
+    } catch (error) {
+        status = 0;
+        body = TEXT_ENCODER.encode(String(error?.name ?? error));
+    }
     await emit_response(request, status, body);
 }
 

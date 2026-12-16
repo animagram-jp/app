@@ -35,8 +35,8 @@ impl<S: Open> App<S> {
         match event {
             Event::Request { cookie, request } => match request {
                 Request::Health => handler.process_health(now),
-                Request::Activate { credential, wrapped_root } => {
-                    handler.process_activate(now, &credential, &wrapped_root)
+                Request::Activate { email, credential, wrapped_root } => {
+                    handler.process_activate(now, &email, &credential, &wrapped_root)
                 }
                 Request::Issue { credential } => handler.process_issue(now, &credential),
                 Request::Revoke => handler.process_revoke(&cookie),
@@ -52,6 +52,9 @@ impl<S: Open> App<S> {
                         &next_key,
                         &wrapped_root,
                     ),
+                session::Request::AddWrapper { credential, wrapped_root } => {
+                    handler.process_add_wrapper(now, session.user, &credential, &wrapped_root)
+                }
                 session::Request::Poll => handler.process_poll(now, session.peer),
                 session::Request::Signal { target, kind, payload } => {
                     handler.process_signal(now, session.peer, target, kind, payload)
