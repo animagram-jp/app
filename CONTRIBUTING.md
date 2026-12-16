@@ -40,6 +40,8 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 # Commands
 
 - Setup: `rustup toolchain install` (Require nightly)
+    - nightlyを要するのは、`-Zbuild-std`(feature `file_store`のwasmビルド、そのclippy、ブラウザテスト)と、`rustfmt.toml`の`group_imports`、`imports_granularity`、`struct_field_align_threshold`。ソースは`#![feature]`を使わない。
+    - `RUSTC_BOOTSTRAP=1`を付けると、stableのcargoも`-Zbuild-std`を受け付ける。stable 1.100.1では、releaseビルド、ブラウザテスト、実ページでの起動が通る。rustfmtは`RUSTC_BOOTSTRAP=1`でも上記3つのオプションを無視する。
 - Formatting: `cargo fmt`
 - Check: `cargo clippy --all-targets --all-features`, `cargo clippy --all-features --test host`
 - Check (wasm): `RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
