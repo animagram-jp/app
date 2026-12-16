@@ -348,7 +348,8 @@ mod tests {
     use crate::{
         credential::{self, PROTOCOL},
         file_store::{File, MemoryStore},
-        server::account::parse_allowlist,
+        object::Identifier,
+        server::account::{self, parse_allowlist},
     };
 
     const PEPPER: &[u8] = b"pepper pepper pepper pepper pepper";
@@ -375,6 +376,38 @@ mod tests {
 
     fn log_size<S: Open>(store: &S) -> u32 {
         store.size(File::Log).unwrap()
+    }
+
+    #[test]
+    fn the_stored_layout_is_frozen_for_the_store_version() {
+        let account = account::Record {
+            protocol:     PROTOCOL,
+            email:        String::from("alice@example.jp"),
+            verifier:     [1; 32],
+            wrapped_root: ROOT.to_vec(),
+            created:      2,
+            changed:      3,
+            last_device:  4,
+        };
+        let session = session::Record {
+            digest:  [5; 32],
+            user:    6,
+            device:  7,
+            peer:    8,
+            created: 9,
+            seen:    10,
+        };
+        let sync = sync::Record {
+            identifier: Identifier::from(11u128.to_le_bytes()),
+            version:    12,
+            flags:      sync::Flags::tombstone(),
+            ciphertext: vec![13; 14],
+        };
+        let bytes = [account.to_bytes(), session.to_bytes(), sync.to_bytes()].concat();
+        assert_eq!(
+            (STORE_VERSION, bytes.len(), crate::digest(&bytes)),
+            ("1", 246, 1_196_989_836_392_703_191)
+        );
     }
 
     #[test]
