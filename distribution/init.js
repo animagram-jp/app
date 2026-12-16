@@ -189,6 +189,8 @@ class Event {
         CONNECTION_DATA: 14,
         CONNECTION_STATE: 15,
         VACANCY: 16,
+        VISUAL_VIEWPORT_RESIZE: 17,
+        VISUAL_VIEWPORT_SCROLL: 18,
     });
 
     /**
@@ -225,7 +227,8 @@ class Event {
                 break;
             }
             case Event.IDENTIFIER.WINDOW_RESIZE:
-            case Event.IDENTIFIER.WINDOW_SCROLL: {
+            case Event.IDENTIFIER.WINDOW_SCROLL:
+            case Event.IDENTIFIER.VISUAL_VIEWPORT_SCROLL: {
                 const [x, y] = fields;
                 f32.encode(frame, x);
                 f32.encode(frame, y);
@@ -273,6 +276,13 @@ class Event {
                 break;
             }
             case Event.IDENTIFIER.VACANCY: str.encode(frame, fields[0]); break;
+            case Event.IDENTIFIER.VISUAL_VIEWPORT_RESIZE: {
+                const [width, height, scale] = fields;
+                f32.encode(frame, width);
+                f32.encode(frame, height);
+                f32.encode(frame, scale);
+                break;
+            }
             default: throw new RangeError(`identifier: ${identifier}`);
         }
         return frame.head();
@@ -1144,6 +1154,18 @@ function bind() {
         resize_timer = setTimeout(() => {
             host.emit(Event.IDENTIFIER.WINDOW_RESIZE, document.documentElement.clientWidth, window.innerHeight);
         }, 100);
+    });
+
+    let visual_viewport_resize_timer;
+    window.visualViewport?.addEventListener("resize", (event) => {
+        clearTimeout(visual_viewport_resize_timer);
+        visual_viewport_resize_timer = setTimeout(() => {
+            const { width, height, scale } = event.target;
+            host.emit(Event.IDENTIFIER.VISUAL_VIEWPORT_RESIZE, width, height, scale);
+        }, 100);
+    });
+    window.visualViewport?.addEventListener("scroll", (event) => {
+        host.emit(Event.IDENTIFIER.VISUAL_VIEWPORT_SCROLL, event.target.offsetLeft, event.target.offsetTop);
     });
 
     document.addEventListener("scroll", emit_scroll, { capture: true, passive: true });

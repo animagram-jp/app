@@ -22,7 +22,7 @@ use std::{
 
 use app::{
     Input, Output,
-    event::Event,
+    event::{Event, VisualViewportEvent},
     host::{
         Command, EventType,
         dom::{Id, Tag},
@@ -224,6 +224,10 @@ impl Browser {
     fn close_window(&self) {
         self.command("DELETE", "/window", None);
     }
+
+    fn resize_window(&self, width: u32, height: u32) {
+        self.command("POST", "/window/rect", Some(&json!({ "width": width, "height": height })));
+    }
 }
 
 impl Drop for Browser {
@@ -420,4 +424,39 @@ fn a_page_that_awaits_a_vacancy_stops_occupying() {
     browser.wait("return take_texts()", |texts| texts == &json!(["1"]));
     wait(|| !vacancies.lock().unwrap().is_empty());
     assert_eq!(*vacancies.lock().unwrap(), [name]);
+}
+
+#[test]
+fn the_visual_viewport_tells_its_size_and_scale_once_it_is_resized() {
+    let output = Id::new(&[(Tag::Main, 0), (Tag::Output, 0)]);
+
+    let resizes = Arc::new(Mutex::new(Vec::new()));
+    let site = Site::serve({
+        let resizes = Arc::clone(&resizes);
+        move |Exchange { event, .. }| match event {
+            None => vec![Command::SetText { id: output.clone(), value: "1".to_string() }],
+            Some(Event::VisualViewport(VisualViewportEvent::Resize {
+                width_in_px,
+                height_in_px,
+                scale,
+            })) => {
+                resizes.lock().unwrap().push([width_in_px, height_in_px, scale]);
+                Vec::new()
+            }
+            Some(_) => Vec::new(),
+        }
+    });
+
+    let browser = Browser::open(&format!("{}/", site.origin));
+    browser.wait("return take_texts()", |texts| texts == &json!(["1"]));
+    browser.resize_window(640, 480);
+    wait(|| {
+        let viewport = browser.execute(
+            "return [visualViewport.width, visualViewport.height, visualViewport.scale].map(Math.fround)",
+        );
+        let viewport: Vec<_> = viewport.as_array().unwrap().iter().map(Value::as_f64).collect();
+        let resizes = resizes.lock().unwrap();
+        viewport[0] == Some(640.0)
+            && resizes.last().is_some_and(|resize| resize.map(Some)[..] == viewport[..])
+    });
 }

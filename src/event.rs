@@ -60,6 +60,7 @@ pub enum Event {
     /// A recognized gesture. Pushed by `dispatch` itself.
     Gesture(Gesture),
     Window(WindowEvent),
+    VisualViewport(VisualViewportEvent),
     ResponseChunk(ResponseChunk),
     Response(Response),
     StoreLost(StoreId),
@@ -104,6 +105,12 @@ pub enum WindowEvent {
     PageHide,
     Visibility { state: VisibilityState },
     Fullscreen(FullscreenEvent),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum VisualViewportEvent {
+    Resize { width_in_px: f64, height_in_px: f64, scale: f64 },
+    Scroll { x_in_px: f64, y_in_px: f64 },
 }
 
 // === unlock ===
@@ -236,6 +243,13 @@ pub trait Handler: Sized {
     }
 
     fn process_scroll(&mut self, _x: f64, _y: f64) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_visual_viewport(
+        &mut self,
+        _event: &VisualViewportEvent,
+    ) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 

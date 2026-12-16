@@ -12,7 +12,7 @@ use arbitrary_int::{traits::Integer, u1, u2};
 
 use crate::{
     Error, Input, Output, bit,
-    event::{ConnectionEvent, Event, ResponseChunk, WindowEvent},
+    event::{ConnectionEvent, Event, ResponseChunk, VisualViewportEvent, WindowEvent},
 };
 
 // === send commands ===
@@ -1125,7 +1125,7 @@ crate::enumerate! {
 /// ```
 /// # use app::host::init_js;
 /// # use std::collections::BTreeSet;
-/// # use app::{Input, event::{ConnectionEvent, Event, WindowEvent}};
+/// # use app::{Input, event::{ConnectionEvent, Event, VisualViewportEvent, WindowEvent}};
 /// macro_rules! address {
 ///     ($event:expr, $($pattern:pat),+ $(,)?) => {
 ///         match $event {
@@ -1152,6 +1152,8 @@ crate::enumerate! {
 ///         Event::Connection { event: ConnectionEvent::Data(_), .. },
 ///         Event::Connection { event: ConnectionEvent::State(_), .. },
 ///         Event::Vacancy { .. },
+///         Event::VisualViewport(VisualViewportEvent::Resize { .. }),
+///         Event::VisualViewport(VisualViewportEvent::Scroll { .. }),
 ///     )
 /// }
 /// let names: Vec<_> = init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
@@ -1218,6 +1220,15 @@ impl Input<'_> for Event {
                 Event::Connection { connection, event }
             }
             16 => Event::Vacancy { name: Input::decode(&mut input)? },
+            17 => Event::VisualViewport(VisualViewportEvent::Resize {
+                width_in_px:  f32::decode(&mut input)? as f64,
+                height_in_px: f32::decode(&mut input)? as f64,
+                scale:        f32::decode(&mut input)? as f64,
+            }),
+            18 => Event::VisualViewport(VisualViewportEvent::Scroll {
+                x_in_px: f32::decode(&mut input)? as f64,
+                y_in_px: f32::decode(&mut input)? as f64,
+            }),
             _ => return None,
         };
         *source = input;
@@ -1233,7 +1244,7 @@ mod event_frame_tests {
     use super::{init_js, *};
     use crate::{
         Rng,
-        event::{Event, WindowEvent},
+        event::{Event, VisualViewportEvent, WindowEvent},
     };
 
     fn decode_event(frame: &[u8]) -> Option<Event> {
@@ -1475,6 +1486,45 @@ mod event_frame_tests {
                         panic!("seed {seed}: not a vacancy event");
                     };
                     assert_eq!(decoded, name, "seed {seed}");
+                }
+                "VISUAL_VIEWPORT_RESIZE" => {
+                    let (a, b, c) = (float(&mut rng), float(&mut rng), float(&mut rng));
+                    let frame = pack(
+                        init_js::event("VISUAL_VIEWPORT_RESIZE"),
+                        &[&|f| a.encode(f), &|f| b.encode(f), &|f| c.encode(f)],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::VisualViewport(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a visual viewport event");
+                    };
+                    assert_eq!(
+                        decoded,
+                        VisualViewportEvent::Resize {
+                            width_in_px:  f64::from(a),
+                            height_in_px: f64::from(b),
+                            scale:        f64::from(c),
+                        },
+                        "seed {seed}"
+                    );
+                }
+                "VISUAL_VIEWPORT_SCROLL" => {
+                    let (a, b) = (float(&mut rng), float(&mut rng));
+                    let frame = pack(
+                        init_js::event("VISUAL_VIEWPORT_SCROLL"),
+                        &[&|f| a.encode(f), &|f| b.encode(f)],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::VisualViewport(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a visual viewport event");
+                    };
+                    assert_eq!(
+                        decoded,
+                        VisualViewportEvent::Scroll {
+                            x_in_px: f64::from(a),
+                            y_in_px: f64::from(b),
+                        },
+                        "seed {seed}"
+                    );
                 }
                 name => panic!("{name} not decoded"),
             }

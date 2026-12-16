@@ -132,6 +132,7 @@ impl App {
                 self.handler.process_visibility(state)
             }
             Event::Window(WindowEvent::Fullscreen(event)) => handler.process_fullscreen(event),
+            Event::VisualViewport(event) => handler.process_visual_viewport(&event),
             Event::ResponseChunk(chunk) => {
                 let body = responses.entry(chunk.request).or_default();
                 body.extend_from_slice(&chunk.bytes);

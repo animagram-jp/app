@@ -114,7 +114,10 @@ Calculate {count: i8} *Rand(1..{side: u8}) + {count: i8} *Rand(1..{side: u8}) + 
 - content scriptの中では、worker構成(feature `file_store`)のappは動かない。content scriptはチャットボックスの指定と読み書き、拡張のページとの中継を受け持ち、app本体は拡張のページに置く。
 - iframeで埋め込む場合、init.jsは`crossOriginIsolated`がfalseだと起動を止める。Chromiumでは`SharedArrayBuffer`の有無で判定すれば動く。Firefoxではfeature `file_store`を外したビルド(main thread、保存なし)になる。
 - manifestはブラウザで異なる。Chromiumは`background.service_worker`、Firefoxは`background.scripts`と`browser_specific_settings.gecko.id`が要る。ruffle-rs/ruffleの`web/packages/extension/build.ts`は、1つの`manifest.json5`から両方を作り分けている。
-- スマートフォンでソフトウェアキーボードが出たときの表示領域は`window.innerHeight`に反映されないことがある。init.jsの`RESIZE`は`window`の`resize`と`innerHeight`だけを見ている。`visualViewport`の`resize`と`height`を使う例がunkernelの`web/src/components/App.tsx`にある。実機では確かめていない。
+- スマートフォンでソフトウェアキーボードが出たときの表示領域は`window.innerHeight`に反映されないことがある。`window`の`resize`による`Event::Window(WindowEvent::Resize)`とは別に、`window.visualViewport`の`resize`と`scroll`が`Event::VisualViewport(VisualViewportEvent::{Resize, Scroll})`として届く。`Resize`は`width`、`height`、`scale`、`Scroll`は`offsetLeft`、`offsetTop`をそのまま運び、キーボードか拡大かの判定はhandlerが`process_visual_viewport`で行う。
+    - Chromium 158(360x740、mobile、touch)での実測。ピンチ拡大では`visualViewport`の`resize`と`scroll`だけが発火し、`window`の`resize`は発火しない。拡大中の移動では`visualViewport`の`scroll`だけが発火する。layout viewportの高さを変えると`window`と`visualViewport`の両方の`resize`が発火する。
+    - Firefox 162では、ウィンドウの大きさを変えたときに`VisualViewportEvent::Resize`が届くことを`tests/host.rs`で確かめている。
+    - pithings/unkernelの`web/src/components/App.tsx`は、`scale`と1の差が0.01以下で、`visualViewport.height`が`document.documentElement.clientHeight - 120`より小さいときをキーボード表示中としている。`orientationchange`の250ms後と`focusout`の直後にも測り直している。この判定と測り直しは実機で確かめていない。
 
 ## Specification (仕様)
 
