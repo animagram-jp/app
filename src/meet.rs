@@ -8,157 +8,176 @@ use core::{
     cmp::{Eq, PartialEq},
     fmt::Debug,
     mem,
+    ops::Range,
     option::Option::{self, None, Some},
-    primitive::{u8, u16, u32, u64, usize},
+    primitive::{bool, u8, u32, u64, usize},
 };
 
 use crate::{
     Input, Output,
-    event::{ConnectionEvent, Response, STATUS_NO_CONTENT, STATUS_OK, STATUS_UNAUTHORIZED},
-    host::{Command, ConnectionState, Method, Role, SdpType},
-    server::meet::{Kind, PAYLOAD_MAX},
+    event::{ConnectionEvent, Response, STATUS_NO_CONTENT, STATUS_OK},
+    host::{Candidate, Command, ConnectionCommand, ConnectionState, Description, Method, SdpType},
+    server::meet::Kind,
 };
 
+pub const ICE_PATH: &str = "/api/v1/meet/ice";
 pub const POLL_PATH: &str = "/api/v1/meet/poll";
 pub const SIGNAL_PATH: &str = "/api/v1/meet/signal";
+pub const ICE_INTERVAL_IN_MS: u64 = 600_000;
 pub const POLL_INTERVAL_IN_MS: u32 = 2_000;
-pub const OPENING_LIMIT_IN_MS: u64 = 30_000;
-pub const REQUEST_FIRST: u32 = 1 << 30;
-pub const REQUEST_COUNT: u32 = 1 << 16;
-pub const POLL_TIMER: u32 = REQUEST_FIRST;
-pub const CANDIDATE_MAX: usize = 32;
-pub const STRAY_MAX: usize = 64;
-pub const DATA_SIZE_MAX: usize = PAYLOAD_MAX;
+pub const OPEN_LIMIT_IN_MS: u64 = 30_000;
+pub const RESPONSE_LIMIT_IN_MS: u64 = 30_000;
+pub const TIMEOUT_REQUEST: u32 = 1 << 30;
+pub const FETCH_REQUESTS: Range<u32> = 1 << 30..(1 << 30) + (1 << 16);
+pub const CANDIDATE_MAX: usize = 64;
+pub const DATA_SIZE_MAX: usize = 1 << 14;
 pub const MESSAGE_SIZE_MAX: usize = 1 << 18;
-pub const POLL_LIMIT_IN_MS: u64 = 30_000;
-const FRAME_MORE: u8 = 0;
-const FRAME_FINAL: u8 = 1;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Candidate {
-    pub media_line: u16,
-    pub media_id:   String,
-    pub candidate:  String,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Payload {
-    Description(String),
+    Description(Description),
     Candidate(Candidate),
+}
+
+impl Payload {
+    pub const fn kind(&self) -> Kind {
+        match self {
+            Self::Description(Description { sdp_type: SdpType::Offer, .. }) => Kind::Offer,
+            Self::Description(Description { sdp_type: SdpType::Answer, .. }) => Kind::Answer,
+            Self::Description(_) => Kind::Other,
+            Self::Candidate(_) => Kind::Candidate,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signal {
-    pub from:            u64,
-    pub kind:            Kind,
+    pub peer:            u64,
     pub from_connection: u32,
     pub to_connection:   u32,
     pub payload:         Payload,
 }
 
 impl Signal {
-    fn parse(from: u64, kind: Kind, mut bytes: &[u8]) -> Option<Self> {
+    fn parse(peer: u64, kind: Kind, mut bytes: &[u8]) -> Option<Self> {
         let from_connection = u32::decode(&mut bytes)?;
         let to_connection = u32::decode(&mut bytes)?;
-        let payload = match kind {
-            Kind::Offer | Kind::Answer => {
-                Payload::Description(String::from(core::str::from_utf8(bytes).ok()?))
-            }
+        let sdp_type = match kind {
+            Kind::Offer => SdpType::Offer,
+            Kind::Answer => SdpType::Answer,
             Kind::Candidate => {
-                let media_line = u16::decode(&mut bytes)?;
-                let media_id = String::decode(&mut bytes)?;
-                let candidate = String::decode(&mut bytes)?;
-                bytes.is_empty().then_some(Payload::Candidate(Candidate {
-                    media_line,
-                    media_id,
-                    candidate,
-                }))?
+                let candidate = Candidate::decode(&mut bytes)?;
+                return bytes.is_empty().then_some(Self {
+                    peer,
+                    from_connection,
+                    to_connection,
+                    payload: Payload::Candidate(candidate),
+                });
             }
             Kind::Other => return None,
         };
-        Some(Self { from, kind, from_connection, to_connection, payload })
+        let sdp = String::from(core::str::from_utf8(bytes).ok()?);
+        let payload = Payload::Description(Description { sdp_type, sdp });
+        Some(Self { peer, from_connection, to_connection, payload })
     }
 }
 
-/// ```
-/// # use app::{Output, meet::{Outgoing, Payload, Signal, decode_polled}, server::meet::{self, Kind}};
-/// let description = Payload::Description("v=0".into());
-/// let body = |kind, from_connection, to_connection| {
-///     let outgoing = Outgoing { target: 9, kind, from_connection, to_connection, payload: &description };
-///     outgoing.to_bytes()[9 + 2..].to_vec()
-/// };
-/// let posted = [
-///     meet::Signal { from: 7, kind: Kind::Offer, payload: body(Kind::Offer, 3, 0), at: 0 },
-///     meet::Signal { from: 7, kind: Kind::Other, payload: Vec::new(), at: 0 },
-///     meet::Signal { from: 7, kind: Kind::Candidate, payload: vec![0; 7], at: 0 },
-///     meet::Signal { from: 8, kind: Kind::Answer, payload: body(Kind::Answer, 5, 3), at: 0 },
-/// ];
-/// let signal = |from, kind, from_connection, to_connection| Signal {
-///     from,
-///     kind,
-///     from_connection,
-///     to_connection,
-///     payload: description.clone(),
-/// };
-/// assert_eq!(
-///     decode_polled(&meet::encode(&posted)),
-///     [signal(7, Kind::Offer, 3, 0), signal(8, Kind::Answer, 5, 3)]
-/// );
-/// assert!(decode_polled(&[]).is_empty());
-/// ```
-pub fn decode_polled(body: &[u8]) -> Vec<Signal> {
-    let mut rest = body;
-    let Some(count) = u16::decode(&mut rest) else { return Vec::new() };
-    let mut signals = Vec::new();
-    for _ in 0..count {
-        let (Some(from), Some(kind), Some(bytes)) =
-            (u64::decode(&mut rest), u8::decode(&mut rest), <&[u8]>::decode(&mut rest))
-        else {
-            break;
-        };
-        signals.extend(Signal::parse(from, Kind::from(kind), bytes));
-    }
-    signals
-}
-
-pub struct Outgoing<'a> {
-    pub target:          u64,
-    pub kind:            Kind,
-    pub from_connection: u32,
-    pub to_connection:   u32,
-    pub payload:         &'a Payload,
-}
-
-impl Output for Outgoing<'_> {
+impl Output for Signal {
     fn encode(&self, output: &mut Vec<u8>) {
-        self.target.encode(output);
-        self.kind.encode(output);
+        self.peer.encode(output);
+        self.payload.kind().encode(output);
         let mut bytes = Vec::new();
         self.from_connection.encode(&mut bytes);
         self.to_connection.encode(&mut bytes);
         match self.payload {
-            Payload::Description(sdp) => bytes.extend_from_slice(sdp.as_bytes()),
-            Payload::Candidate(candidate) => {
-                candidate.media_line.encode(&mut bytes);
-                str::encode(&candidate.media_id, &mut bytes);
-                str::encode(&candidate.candidate, &mut bytes);
+            Payload::Description(ref description) => {
+                bytes.extend_from_slice(description.sdp.as_bytes());
             }
+            Payload::Candidate(ref candidate) => candidate.encode(&mut bytes),
         }
         <[u8]>::encode(&bytes, output);
     }
+}
+
+impl Input<'_> for Signal {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        let peer = u64::decode(input)?;
+        let kind = Kind::from(u8::decode(input)?);
+        Self::parse(peer, kind, <&[u8]>::decode(input)?)
+    }
+}
+
+/// ```
+/// # use app::{
+/// #     Input, Output,
+/// #     host::{Candidate, Description, SdpType},
+/// #     meet::{Payload, Signal, decode},
+/// #     server::meet::{self as board, Kind},
+/// # };
+/// let description = |peer, sdp_type, from_connection, to_connection| Signal {
+///     peer,
+///     from_connection,
+///     to_connection,
+///     payload: Payload::Description(Description { sdp_type, sdp: "v=0".into() }),
+/// };
+/// let offer = description(7, SdpType::Offer, 3, 0);
+/// let answer = description(8, SdpType::Answer, 5, 3);
+/// let candidate = Signal {
+///     peer:            9,
+///     from_connection: 1,
+///     to_connection:   2,
+///     payload:         Payload::Candidate(Candidate {
+///         media_line: 1,
+///         media_id:   "0".into(),
+///         candidate:  "c".into(),
+///     }),
+/// };
+/// let posted = |signal: &Signal| board::Signal {
+///     from:    signal.peer,
+///     kind:    signal.payload.kind(),
+///     payload: signal.to_bytes()[8 + 1 + 2..].to_vec(),
+///     at:      0,
+/// };
+/// let broken = |kind, payload| board::Signal { from: 7, kind, payload, at: 0 };
+/// let body = board::encode(&[
+///     posted(&offer),
+///     broken(Kind::Other, Vec::new()),
+///     broken(Kind::Candidate, vec![0; 7]),
+///     posted(&answer),
+///     posted(&candidate),
+/// ]);
+/// assert_eq!(decode(&body), [offer.clone(), answer, candidate.clone()]);
+/// assert!(decode(&[]).is_empty());
+/// for signal in [offer, candidate] {
+///     assert_eq!(Signal::from_bytes(&signal.to_bytes()), Ok(signal));
+/// }
+/// ```
+pub fn decode(body: &[u8]) -> Vec<Signal> {
+    let mut rest = body;
+    let Some(count) = <u16 as Input>::decode(&mut rest) else { return Vec::new() };
+    let mut signals = Vec::new();
+    for _ in 0..count {
+        let (Some(peer), Some(kind), Some(bytes)) =
+            (u64::decode(&mut rest), u8::decode(&mut rest), <&[u8]>::decode(&mut rest))
+        else {
+            break;
+        };
+        signals.extend(Signal::parse(peer, Kind::from(kind), bytes));
+    }
+    signals
 }
 
 /// ```
 /// # use app::meet::{DATA_SIZE_MAX, Assembly, split};
 /// for length in [0, 1, DATA_SIZE_MAX - 2, DATA_SIZE_MAX - 1, DATA_SIZE_MAX, 3 * DATA_SIZE_MAX + 7] {
 ///     let message: Vec<u8> = (0..length).map(|index| (index % 251) as u8).collect();
-///     let frames = split(&message);
-///     assert_eq!(frames.len(), length.div_ceil(DATA_SIZE_MAX - 1).max(1));
-///     assert!(frames.iter().all(|frame| frame.len() <= DATA_SIZE_MAX));
+///     let list = split(&message);
+///     assert_eq!(list.len(), length.div_ceil(DATA_SIZE_MAX - 1).max(1));
+///     assert!(list.iter().all(|data| data.len() <= DATA_SIZE_MAX));
 ///     let mut assembly = Assembly::new();
-///     let (last, head) = frames.split_last().unwrap();
-///     for frame in head {
-///         assert_eq!(assembly.push(frame), Ok(None));
+///     let (last, head) = list.split_last().unwrap();
+///     for data in head {
+///         assert_eq!(assembly.push(data), Ok(None));
 ///     }
 ///     assert_eq!(assembly.push(last), Ok(Some(message)));
 /// }
@@ -171,10 +190,10 @@ pub fn split(message: &[u8]) -> Vec<Vec<u8>> {
     (0..count)
         .map(|index| {
             let chunk = &message[index * size..message.len().min((index + 1) * size)];
-            let mut frame = Vec::with_capacity(1 + chunk.len());
-            frame.push(if index + 1 == count { FRAME_FINAL } else { FRAME_MORE });
-            frame.extend_from_slice(chunk);
-            frame
+            let mut data = Vec::with_capacity(1 + chunk.len());
+            data.push(u8::from(index + 1 == count));
+            data.extend_from_slice(chunk);
+            data
         })
         .collect()
 }
@@ -182,7 +201,7 @@ pub fn split(message: &[u8]) -> Vec<Vec<u8>> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum AssemblyError {
     Empty,
-    Flag(u8),
+    Last(u8),
     Oversized(usize),
 }
 
@@ -193,59 +212,56 @@ impl Assembly {
         Self(Vec::new())
     }
 
-    pub fn push(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, AssemblyError> {
-        let (flag, chunk) = frame.split_first().ok_or(AssemblyError::Empty)?;
-        if !matches!(*flag, FRAME_MORE | FRAME_FINAL) {
-            return Err(AssemblyError::Flag(*flag));
+    pub fn push(&mut self, data: &[u8]) -> Result<Option<Vec<u8>>, AssemblyError> {
+        let (last, chunk) = data.split_first().ok_or(AssemblyError::Empty)?;
+        if *last > 1 {
+            return Err(AssemblyError::Last(*last));
         }
         if self.0.len() + chunk.len() > MESSAGE_SIZE_MAX {
             return Err(AssemblyError::Oversized(self.0.len() + chunk.len()));
         }
         self.0.extend_from_slice(chunk);
-        Ok((*flag == FRAME_FINAL).then(|| mem::take(&mut self.0)))
+        Ok((*last == 1).then(|| mem::take(&mut self.0)))
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Phase {
-    Opening,
-    Described,
-    Connected,
+struct Peer {
+    connection:        u32,
+    remote_connection: u32,
+    sdp_type:          SdpType,
+    open:              bool,
+    assembly:          Assembly,
+    created_at:        u64,
 }
 
-struct Peer {
-    connection: u32,
-    remote:     u32,
-    role:       Role,
-    phase:      Phase,
-    held:       Vec<(u32, Candidate)>,
-    assembly:   Assembly,
-    opened_at:  u64,
+enum Fetch {
+    Ice,
+    Poll,
+    Signal { peer: u64, connection: u32, kind: Kind },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SendError {
-    Closed(u64),
+    NotOpen(u64),
     Oversized(usize),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Notice {
-    Opened(u64),
-    Closed(u64),
-    Data(u64, Vec<u8>),
-    Unauthorized,
+    State(u64, ConnectionState),
+    Message(u64, Vec<u8>),
 }
 
 pub struct Meet {
     own:             u64,
     peers:           BTreeMap<u64, Peer>,
-    strays:          VecDeque<(u64, u32, Candidate)>,
-    signals:         BTreeMap<u32, (u64, u32, Kind)>,
+    wanted:          Vec<u64>,
+    candidates:      VecDeque<(u64, u32, Candidate)>,
+    fetches:         BTreeMap<u32, (Fetch, u64)>,
     next_request:    u32,
     next_connection: u32,
-    poll_request:    Option<u32>,
-    polled_at:       u64,
+    configuration:   Option<String>,
+    configured_at:   u64,
 }
 
 impl Meet {
@@ -253,38 +269,51 @@ impl Meet {
         Self {
             own,
             peers: BTreeMap::new(),
-            strays: VecDeque::new(),
-            signals: BTreeMap::new(),
+            wanted: Vec::new(),
+            candidates: VecDeque::new(),
+            fetches: BTreeMap::new(),
             next_request: 0,
             next_connection: (now_in_ms.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32,
-            poll_request: None,
-            polled_at: now_in_ms,
+            configuration: None,
+            configured_at: now_in_ms,
         }
     }
 
     pub fn start(&mut self, now_in_ms: u64) -> Vec<Command> {
-        vec![self.poll(now_in_ms), Self::arm()]
+        vec![self.fetch(Fetch::Ice, Vec::new(), now_in_ms), Self::timeout()]
     }
 
-    pub fn phase(&self, peer: u64) -> Option<Phase> {
-        self.peers.get(&peer).map(|entry| entry.phase)
+    pub fn is_open(&self, peer: u64) -> Option<bool> {
+        self.peers.get(&peer).map(|entry| entry.open)
     }
 
     pub fn connections(&self) -> impl Iterator<Item = (u64, u32)> {
         self.peers.iter().map(|(peer, entry)| (*peer, entry.connection))
     }
 
-    pub fn connect(&mut self, peer: u64, now_in_ms: u64) -> Vec<Command> {
+    pub fn offer(&mut self, peer: u64, now_in_ms: u64) -> Vec<Command> {
         if peer == self.own {
             return Vec::new();
         }
-        let mut commands = self.drop_peer(peer);
-        commands.push(self.open(peer, Role::Offerer, 0, now_in_ms));
+        if self.configuration.is_none() {
+            if !self.wanted.contains(&peer) {
+                self.wanted.push(peer);
+            }
+            return Vec::new();
+        }
+        let mut commands = self.discard(peer);
+        let (connection, create) = self.create(peer, SdpType::Offer, 0, now_in_ms);
+        commands.push(create);
+        commands.push(command(connection, ConnectionCommand::Negotiate));
         commands
     }
 
-    pub fn close(&mut self, peer: u64) -> Vec<Command> {
-        self.drop_peer(peer)
+    pub fn discard(&mut self, peer: u64) -> Vec<Command> {
+        self.wanted.retain(|wanted| *wanted != peer);
+        match self.peers.remove(&peer) {
+            Some(entry) => vec![command(entry.connection, ConnectionCommand::Discard)],
+            None => Vec::new(),
+        }
     }
 
     pub fn send(&self, peer: u64, message: &[u8]) -> Result<Vec<Command>, SendError> {
@@ -292,11 +321,11 @@ impl Meet {
             return Err(SendError::Oversized(message.len()));
         }
         match self.peers.get(&peer) {
-            Some(entry) if entry.phase == Phase::Connected => Ok(split(message)
+            Some(entry) if entry.open => Ok(split(message)
                 .into_iter()
-                .map(|data| Command::SendData { connection: entry.connection, data })
+                .map(|data| command(entry.connection, ConnectionCommand::Data(data)))
                 .collect()),
-            _ => Err(SendError::Closed(peer)),
+            _ => Err(SendError::NotOpen(peer)),
         }
     }
 
@@ -305,7 +334,7 @@ impl Meet {
         request: u32,
         now_in_ms: u64,
     ) -> Option<(Vec<Notice>, Vec<Command>)> {
-        if request != POLL_TIMER {
+        if request != TIMEOUT_REQUEST {
             return None;
         }
         let mut notices = Vec::new();
@@ -314,21 +343,26 @@ impl Meet {
             .peers
             .iter()
             .filter(|(_, entry)| {
-                entry.phase != Phase::Connected
-                    && now_in_ms.saturating_sub(entry.opened_at) >= OPENING_LIMIT_IN_MS
+                !entry.open && now_in_ms.saturating_sub(entry.created_at) >= OPEN_LIMIT_IN_MS
             })
             .map(|(peer, _)| *peer)
             .collect();
         for peer in expired {
-            commands.extend(self.drop_peer(peer));
-            notices.push(Notice::Closed(peer));
+            commands.extend(self.discard(peer));
+            notices.push(Notice::State(peer, ConnectionState::Failed));
         }
-        if self.poll_request.is_none()
-            || now_in_ms.saturating_sub(self.polled_at) >= POLL_LIMIT_IN_MS
+        self.fetches.retain(|_, (_, at)| now_in_ms.saturating_sub(*at) < RESPONSE_LIMIT_IN_MS);
+        let stale = self.configuration.is_none()
+            || now_in_ms.saturating_sub(self.configured_at) >= ICE_INTERVAL_IN_MS;
+        if stale && !self.fetches.values().any(|(fetch, _)| matches!(fetch, Fetch::Ice)) {
+            commands.push(self.fetch(Fetch::Ice, Vec::new(), now_in_ms));
+        }
+        if self.configuration.is_some()
+            && !self.fetches.values().any(|(fetch, _)| matches!(fetch, Fetch::Poll))
         {
-            commands.push(self.poll(now_in_ms));
+            commands.push(self.fetch(Fetch::Poll, Vec::new(), now_in_ms));
         }
-        commands.push(Self::arm());
+        commands.push(Self::timeout());
         Some((notices, commands))
     }
 
@@ -337,94 +371,101 @@ impl Meet {
         response: &Response,
         now_in_ms: u64,
     ) -> Option<(Vec<Notice>, Vec<Command>)> {
-        if !(REQUEST_FIRST..REQUEST_FIRST + REQUEST_COUNT).contains(&response.request) {
+        if !FETCH_REQUESTS.contains(&response.request) {
             return None;
         }
         let mut notices = Vec::new();
         let mut commands = Vec::new();
-        if response.status == STATUS_UNAUTHORIZED {
-            notices.push(Notice::Unauthorized);
-        }
-        if self.poll_request == Some(response.request) {
-            self.poll_request = None;
-            if response.status == STATUS_OK {
-                for signal in decode_polled(&response.body) {
-                    self.process_signal(signal, now_in_ms, &mut notices, &mut commands);
+        match self.fetches.remove(&response.request) {
+            Some((Fetch::Ice, _)) => {
+                let fetched = (response.status == STATUS_OK)
+                    .then(|| core::str::from_utf8(&response.body).ok().map(String::from))
+                    .flatten();
+                let first = self.configuration.is_none();
+                if fetched.is_some() || first {
+                    self.configuration = Some(fetched.unwrap_or_default());
+                }
+                self.configured_at = now_in_ms;
+                if first {
+                    commands.push(self.fetch(Fetch::Poll, Vec::new(), now_in_ms));
+                    for peer in mem::take(&mut self.wanted) {
+                        commands.extend(self.offer(peer, now_in_ms));
+                    }
                 }
             }
-        } else if let Some((peer, connection, kind)) = self.signals.remove(&response.request)
-            && response.status != STATUS_NO_CONTENT
-            && kind != Kind::Candidate
-            && self.peers.get(&peer).is_some_and(|entry| {
-                entry.connection == connection && entry.phase != Phase::Connected
-            })
-        {
-            commands.extend(self.drop_peer(peer));
-            notices.push(Notice::Closed(peer));
+            Some((Fetch::Poll, _)) => {
+                if response.status == STATUS_OK {
+                    for signal in decode(&response.body) {
+                        self.process_signal(signal, now_in_ms, &mut notices, &mut commands);
+                    }
+                }
+            }
+            Some((Fetch::Signal { peer, connection, kind }, _)) => {
+                if response.status != STATUS_NO_CONTENT
+                    && kind != Kind::Candidate
+                    && self
+                        .peers
+                        .get(&peer)
+                        .is_some_and(|entry| entry.connection == connection && !entry.open)
+                {
+                    commands.extend(self.discard(peer));
+                    notices.push(Notice::State(peer, ConnectionState::Failed));
+                }
+            }
+            None => {}
         }
         Some((notices, commands))
     }
 
-    pub fn process_connection(&mut self, event: ConnectionEvent) -> (Vec<Notice>, Vec<Command>) {
-        let connection = match event {
-            ConnectionEvent::Description { connection, .. }
-            | ConnectionEvent::Candidate { connection, .. }
-            | ConnectionEvent::Data { connection, .. }
-            | ConnectionEvent::State { connection, .. } => connection,
-        };
-        let Some((peer, role, remote)) = self
-            .peers
-            .iter()
-            .find(|(_, entry)| entry.connection == connection)
-            .map(|(peer, entry)| (*peer, entry.role, entry.remote))
-        else {
-            return (Vec::new(), Vec::new());
-        };
+    pub fn process_connection(
+        &mut self,
+        connection: u32,
+        event: ConnectionEvent,
+        now_in_ms: u64,
+    ) -> Option<(Vec<Notice>, Vec<Command>)> {
+        let (peer, entry) =
+            self.peers.iter_mut().find(|(_, entry)| entry.connection == connection)?;
+        let peer = *peer;
+        let to_connection = entry.remote_connection;
         let mut notices = Vec::new();
         let mut commands = Vec::new();
-        match event {
-            ConnectionEvent::Description { kind, sdp, .. } => {
-                let expected = match role {
-                    Role::Offerer => (SdpType::Offer, Kind::Offer),
-                    _ => (SdpType::Answer, Kind::Answer),
-                };
-                if kind == expected.0 {
-                    let payload = Payload::Description(sdp);
-                    commands.push(self.signal(peer, connection, remote, expected.1, &payload));
+        let mut state = None;
+        let payload = match event {
+            ConnectionEvent::Description(description) => (description.sdp_type == entry.sdp_type)
+                .then_some(Payload::Description(description)),
+            ConnectionEvent::Candidate(candidate) => Some(Payload::Candidate(candidate)),
+            ConnectionEvent::Data(data) => {
+                match entry.assembly.push(&data) {
+                    Ok(Some(message)) => notices.push(Notice::Message(peer, message)),
+                    Ok(None) => {}
+                    Err(_) => state = Some(ConnectionState::Failed),
                 }
+                None
             }
-            ConnectionEvent::Candidate { media_line, media_id, candidate, .. } => {
-                let payload = Payload::Candidate(Candidate { media_line, media_id, candidate });
-                commands.push(self.signal(peer, connection, remote, Kind::Candidate, &payload));
+            ConnectionEvent::State(ConnectionState::Open) => {
+                if !entry.open {
+                    entry.open = true;
+                    notices.push(Notice::State(peer, ConnectionState::Open));
+                }
+                None
             }
-            ConnectionEvent::Data { data, .. } => {
-                let pushed = self.peers.get_mut(&peer).map(|entry| entry.assembly.push(&data));
-                match pushed {
-                    Some(Ok(Some(message))) => notices.push(Notice::Data(peer, message)),
-                    Some(Ok(None)) | None => {}
-                    Some(Err(_)) => {
-                        commands.extend(self.drop_peer(peer));
-                        notices.push(Notice::Closed(peer));
-                    }
-                }
+            ConnectionEvent::State(ConnectionState::Other) => None,
+            ConnectionEvent::State(ended) => {
+                state = Some(ended);
+                None
             }
-            ConnectionEvent::State { state, .. } => match state {
-                ConnectionState::Open => {
-                    if let Some(entry) = self.peers.get_mut(&peer)
-                        && entry.phase != Phase::Connected
-                    {
-                        entry.phase = Phase::Connected;
-                        notices.push(Notice::Opened(peer));
-                    }
-                }
-                ConnectionState::Closed | ConnectionState::Failed => {
-                    commands.extend(self.drop_peer(peer));
-                    notices.push(Notice::Closed(peer));
-                }
-                ConnectionState::Connecting | ConnectionState::Other => {}
-            },
+        };
+        if let Some(state) = state {
+            commands.extend(self.discard(peer));
+            notices.push(Notice::State(peer, state));
         }
-        (notices, commands)
+        if let Some(payload) = payload {
+            let kind = payload.kind();
+            let signal = Signal { peer, from_connection: connection, to_connection, payload };
+            let fetch = Fetch::Signal { peer, connection, kind };
+            commands.push(self.fetch(fetch, signal.to_bytes(), now_in_ms));
+        }
+        Some((notices, commands))
     }
 
     fn process_signal(
@@ -434,170 +475,123 @@ impl Meet {
         notices: &mut Vec<Notice>,
         commands: &mut Vec<Command>,
     ) {
-        let Signal { from, kind, from_connection, to_connection, payload } = signal;
-        if from == self.own || from_connection == 0 {
+        let Signal { peer, from_connection, to_connection, payload } = signal;
+        if peer == self.own || from_connection == 0 {
             return;
         }
-        match (kind, payload) {
-            (Kind::Offer, Payload::Description(sdp)) => {
-                if let Some(entry) = self.peers.get(&from) {
-                    if entry.remote == from_connection
-                        || entry.role == Role::Offerer
-                            && entry.phase != Phase::Connected
-                            && self.own < from
+        match payload {
+            Payload::Description(description) if description.sdp_type == SdpType::Offer => {
+                if let Some(entry) = self.peers.get(&peer) {
+                    if entry.remote_connection == from_connection
+                        || entry.sdp_type == SdpType::Offer && !entry.open && self.own < peer
                     {
                         return;
                     }
-                    if entry.phase == Phase::Connected {
-                        notices.push(Notice::Closed(from));
+                    if entry.open {
+                        notices.push(Notice::State(peer, ConnectionState::Closed));
                     }
                 }
-                commands.extend(self.drop_peer(from));
-                commands.push(self.open(from, Role::Answerer, from_connection, now_in_ms));
-                let connection = self.next_connection;
-                commands.push(Command::SetRemoteDescription {
-                    connection,
-                    kind: SdpType::Offer,
-                    sdp,
-                });
-                let (matched, rest): (Vec<_>, Vec<_>) =
-                    mem::take(&mut self.strays).into_iter().partition(|stray| stray.0 == from);
-                self.strays = rest.into();
-                commands.extend(
-                    matched
-                        .into_iter()
-                        .filter(|stray| stray.1 == from_connection)
-                        .map(|stray| add(connection, stray.2)),
-                );
+                commands.extend(self.discard(peer));
+                let (connection, create) =
+                    self.create(peer, SdpType::Answer, from_connection, now_in_ms);
+                commands.push(create);
+                commands.push(command(connection, ConnectionCommand::Description(description)));
+                commands.push(command(connection, ConnectionCommand::Negotiate));
+                commands.extend(self.take_candidates(peer, from_connection, connection));
             }
-            (Kind::Answer, Payload::Description(sdp)) => {
-                if let Some(entry) = self.peers.get_mut(&from)
-                    && entry.role == Role::Offerer
-                    && entry.phase == Phase::Opening
-                    && entry.connection == to_connection
+            Payload::Description(description) if description.sdp_type == SdpType::Answer => {
+                let Some(entry) = self.peers.get_mut(&peer) else { return };
+                if entry.sdp_type != SdpType::Offer
+                    || entry.remote_connection != 0
+                    || entry.connection != to_connection
                 {
-                    entry.phase = Phase::Described;
-                    entry.remote = from_connection;
-                    let connection = entry.connection;
-                    commands.push(Command::SetRemoteDescription {
-                        connection,
-                        kind: SdpType::Answer,
-                        sdp,
-                    });
-                    commands.extend(
-                        mem::take(&mut entry.held)
-                            .into_iter()
-                            .filter(|held| held.0 == from_connection)
-                            .map(|held| add(connection, held.1)),
-                    );
+                    return;
                 }
+                entry.remote_connection = from_connection;
+                let connection = entry.connection;
+                commands.push(command(connection, ConnectionCommand::Description(description)));
+                commands.extend(self.take_candidates(peer, from_connection, connection));
             }
-            (Kind::Candidate, Payload::Candidate(candidate)) => match self.peers.get_mut(&from) {
-                Some(entry) if entry.remote == from_connection => {
-                    commands.push(add(entry.connection, candidate));
-                }
-                Some(entry)
-                    if entry.phase == Phase::Opening && entry.connection == to_connection =>
-                {
-                    if entry.held.len() < CANDIDATE_MAX {
-                        entry.held.push((from_connection, candidate));
-                    }
+            Payload::Description(_) => {}
+            Payload::Candidate(candidate) => match self.peers.get(&peer) {
+                Some(entry) if entry.remote_connection == from_connection => {
+                    commands
+                        .push(command(entry.connection, ConnectionCommand::Candidate(candidate)));
                 }
                 _ => {
-                    if self.strays.len() == STRAY_MAX {
-                        self.strays.pop_front();
+                    if self.candidates.len() == CANDIDATE_MAX {
+                        self.candidates.pop_front();
                     }
-                    self.strays.push_back((from, from_connection, candidate));
+                    self.candidates.push_back((peer, from_connection, candidate));
                 }
             },
-            _ => {}
         }
     }
 
-    fn open(&mut self, peer: u64, role: Role, remote: u32, now_in_ms: u64) -> Command {
+    fn take_candidates(
+        &mut self,
+        peer: u64,
+        from_connection: u32,
+        connection: u32,
+    ) -> impl Iterator<Item = Command> + use<> {
+        let (taken, rest): (Vec<_>, Vec<_>) =
+            mem::take(&mut self.candidates).into_iter().partition(|held| held.0 == peer);
+        self.candidates = rest.into();
+        taken
+            .into_iter()
+            .filter(move |held| held.1 == from_connection)
+            .map(move |held| command(connection, ConnectionCommand::Candidate(held.2)))
+    }
+
+    fn create(
+        &mut self,
+        peer: u64,
+        sdp_type: SdpType,
+        remote_connection: u32,
+        now_in_ms: u64,
+    ) -> (u32, Command) {
         self.next_connection = self.next_connection.wrapping_add(1).max(1);
         let connection = self.next_connection;
         self.peers.insert(
             peer,
             Peer {
                 connection,
-                remote,
-                role,
-                phase: if remote == 0 { Phase::Opening } else { Phase::Described },
-                held: Vec::new(),
+                remote_connection,
+                sdp_type,
+                open: false,
                 assembly: Assembly::new(),
-                opened_at: now_in_ms,
+                created_at: now_in_ms,
             },
         );
-        Command::OpenConnection { connection, role }
+        let configuration = self.configuration.clone().unwrap_or_default();
+        (connection, command(connection, ConnectionCommand::Create { configuration }))
     }
 
-    fn drop_peer(&mut self, peer: u64) -> Vec<Command> {
-        match self.peers.remove(&peer) {
-            Some(entry) => vec![Command::CloseConnection { connection: entry.connection }],
-            None => Vec::new(),
-        }
-    }
-
-    fn signal(
-        &mut self,
-        target: u64,
-        connection: u32,
-        remote: u32,
-        kind: Kind,
-        payload: &Payload,
-    ) -> Command {
-        let request = self.issue();
-        self.signals.insert(request, (target, connection, kind));
-        Command::Fetch {
-            request,
-            method: Method::Post,
-            path: String::from(SIGNAL_PATH),
-            body: Outgoing {
-                target,
-                kind,
-                from_connection: connection,
-                to_connection: remote,
-                payload,
+    fn fetch(&mut self, fetch: Fetch, body: Vec<u8>, now_in_ms: u64) -> Command {
+        let (method, path) = match fetch {
+            Fetch::Ice => (Method::Get, ICE_PATH),
+            Fetch::Poll => (Method::Post, POLL_PATH),
+            Fetch::Signal { .. } => (Method::Post, SIGNAL_PATH),
+        };
+        let request = loop {
+            self.next_request =
+                (self.next_request + 1) % (FETCH_REQUESTS.end - FETCH_REQUESTS.start);
+            let request = FETCH_REQUESTS.start + self.next_request;
+            if !self.fetches.contains_key(&request) {
+                break request;
             }
-            .to_bytes(),
-        }
+        };
+        self.fetches.insert(request, (fetch, now_in_ms));
+        Command::Fetch { request, method, path: String::from(path), body }
     }
 
-    fn poll(&mut self, now_in_ms: u64) -> Command {
-        let request = self.issue();
-        self.poll_request = Some(request);
-        self.polled_at = now_in_ms;
-        Command::Fetch {
-            request,
-            method: Method::Post,
-            path: String::from(POLL_PATH),
-            body: Vec::new(),
-        }
-    }
-
-    const fn arm() -> Command {
-        Command::SetTimeout { request: POLL_TIMER, delay_in_ms: POLL_INTERVAL_IN_MS }
-    }
-
-    fn issue(&mut self) -> u32 {
-        loop {
-            self.next_request = self.next_request % (REQUEST_COUNT - 1) + 1;
-            let request = REQUEST_FIRST + self.next_request;
-            if self.poll_request != Some(request) && !self.signals.contains_key(&request) {
-                return request;
-            }
-        }
+    const fn timeout() -> Command {
+        Command::SetTimeout { request: TIMEOUT_REQUEST, delay_in_ms: POLL_INTERVAL_IN_MS }
     }
 }
 
-fn add(connection: u32, candidate: Candidate) -> Command {
-    Command::AddCandidate {
-        connection,
-        media_line: candidate.media_line,
-        media_id: candidate.media_id,
-        candidate: candidate.candidate,
-    }
+const fn command(connection: u32, command: ConnectionCommand) -> Command {
+    Command::Connection { connection, command }
 }
 
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
@@ -619,7 +613,7 @@ mod tests {
     const QUIET_IN_MS: u64 = 240_000;
 
     enum Incoming {
-        Connection(ConnectionEvent),
+        Connection(u32, ConnectionEvent),
         Response(Response),
         Timeout(u32),
     }
@@ -627,15 +621,15 @@ mod tests {
     enum Step {
         Host { device: usize, epoch: u32, incoming: Incoming },
         Arrive { device: usize, epoch: u32, request: u32, path: String, body: Vec<u8> },
-        Connect { device: usize, epoch: u32, peer: usize },
+        Offer { device: usize, epoch: u32, peer: usize },
         Reload { device: usize },
         Break { device: usize },
     }
 
     struct Fake {
         serial:     u64,
-        role:       Role,
-        remote:     Option<u64>,
+        local:      Option<SdpType>,
+        remote:     Option<(SdpType, u64)>,
         candidates: bool,
         open:       bool,
     }
@@ -652,6 +646,7 @@ mod tests {
 
     struct World {
         rng:     Rng,
+        ice:     Option<String>,
         now:     u64,
         order:   u64,
         serial:  u64,
@@ -668,6 +663,7 @@ mod tests {
         fn new(seed: u64, count: usize) -> Self {
             let mut world = Self {
                 rng:     Rng::new(seed),
+                ice:     (seed % 4 != 0).then(|| format!("{{\"iceServers\":[{seed}]}}")),
                 now:     0,
                 order:   0,
                 serial:  0,
@@ -726,40 +722,43 @@ mod tests {
             for peer in 0..self.devices.len() {
                 if peer != device {
                     let at = self.now + self.rng.below(3_000) as u64;
-                    self.schedule(at, Step::Connect { device, epoch, peer });
+                    self.schedule(at, Step::Offer { device, epoch, peer });
                 }
             }
         }
 
-        fn emit(&mut self, device: usize, event: ConnectionEvent) {
+        fn emit(&mut self, device: usize, connection: u32, event: ConnectionEvent) {
             let at = (self.now + self.delay(20, 400)).max(self.devices[device].ready_at);
             self.devices[device].ready_at = at;
             let epoch = self.devices[device].epoch;
-            self.schedule(at, Step::Host { device, epoch, incoming: Incoming::Connection(event) });
+            let incoming = Incoming::Connection(connection, event);
+            self.schedule(at, Step::Host { device, epoch, incoming });
         }
 
-        fn describe(&mut self, device: usize, connection: u32, kind: SdpType, sdp: String) {
+        fn describe(&mut self, device: usize, connection: u32, sdp_type: SdpType, to: u64) {
             let serial = self.devices[device].fakes[&connection].serial;
-            self.emit(device, ConnectionEvent::Description { connection, kind, sdp });
+            let sdp = format!("{serial}:{to}");
+            let description = Description { sdp_type, sdp };
+            self.emit(device, connection, ConnectionEvent::Description(description));
             for media_line in 0..1 + self.rng.below(3) as u16 {
-                self.emit(
-                    device,
-                    ConnectionEvent::Candidate {
-                        connection,
-                        media_line,
-                        media_id: String::from("0"),
-                        candidate: format!("{serial}"),
-                    },
-                );
+                let candidate = Candidate {
+                    media_line,
+                    media_id: String::from("0"),
+                    candidate: format!("{serial}"),
+                };
+                self.emit(device, connection, ConnectionEvent::Candidate(candidate));
             }
         }
 
         fn remote_of(&self, device: usize, connection: u32) -> Option<(usize, u32)> {
             let fake = self.devices[device].fakes.get(&connection)?;
-            let (remote_device, remote_connection) = *self.serials.get(&fake.remote?)?;
+            let (_, serial) = fake.remote?;
+            let (remote_device, remote_connection) = *self.serials.get(&serial)?;
             let remote = self.devices[remote_device].fakes.get(&remote_connection)?;
-            (remote.serial == fake.remote? && remote.remote == Some(fake.serial))
-                .then_some((remote_device, remote_connection))
+            (remote.remote.map(|(_, serial)| serial) == Some(fake.serial)
+                && fake.local.is_some()
+                && remote.local.is_some())
+            .then_some((remote_device, remote_connection))
         }
 
         fn link(&mut self, device: usize, connection: u32) {
@@ -777,22 +776,12 @@ mod tests {
             if self.chaos && self.rng.chance(10) {
                 let (device, connection) = ends[self.rng.below(2)];
                 self.devices[device].fakes.remove(&connection);
-                self.emit(
-                    device,
-                    ConnectionEvent::State { connection, state: ConnectionState::Failed },
-                );
+                self.emit(device, connection, ConnectionEvent::State(ConnectionState::Failed));
                 return;
             }
             for (device, connection) in ends {
                 self.devices[device].fakes.get_mut(&connection).unwrap().open = true;
-                self.emit(
-                    device,
-                    ConnectionEvent::State { connection, state: ConnectionState::Connecting },
-                );
-                self.emit(
-                    device,
-                    ConnectionEvent::State { connection, state: ConnectionState::Open },
-                );
+                self.emit(device, connection, ConnectionEvent::State(ConnectionState::Open));
             }
         }
 
@@ -805,10 +794,8 @@ mod tests {
                 self.devices[remote_device].fakes.remove(&remote_connection);
                 self.emit(
                     remote_device,
-                    ConnectionEvent::State {
-                        connection: remote_connection,
-                        state:      ConnectionState::Closed,
-                    },
+                    remote_connection,
+                    ConnectionEvent::State(ConnectionState::Closed),
                 );
             }
         }
@@ -817,7 +804,7 @@ mod tests {
             for command in commands {
                 match command {
                     Command::Fetch { request, method, path, body } => {
-                        assert_eq!(method, Method::Post);
+                        assert_eq!(method == Method::Get, path == ICE_PATH);
                         let at = self.now + self.delay(200, 4_000);
                         let epoch = self.devices[device].epoch;
                         self.schedule(at, Step::Arrive { device, epoch, request, path, body });
@@ -828,90 +815,98 @@ mod tests {
                         let incoming = Incoming::Timeout(request);
                         self.schedule(at, Step::Host { device, epoch, incoming });
                     }
-                    Command::OpenConnection { connection, role } => {
-                        assert_ne!(connection, 0);
-                        assert!(self.devices[device].used.insert(connection), "reused connection");
-                        self.serial += 1;
-                        let serial = self.serial;
-                        self.serials.insert(serial, (device, connection));
-                        self.devices[device].fakes.insert(
-                            connection,
-                            Fake { serial, role, remote: None, candidates: false, open: false },
-                        );
-                        match role {
-                            Role::Offerer => {
-                                let sdp = format!("{serial}:0");
-                                self.describe(device, connection, SdpType::Offer, sdp);
-                            }
-                            Role::Answerer => {}
-                            Role::Other => panic!("role"),
-                        }
-                    }
-                    Command::SetRemoteDescription { connection, kind, sdp } => {
-                        assert!(self.devices[device].used.contains(&connection));
-                        let (from, to) = sdp.split_once(':').unwrap();
-                        let (from, to): (u64, u64) = (from.parse().unwrap(), to.parse().unwrap());
-                        let Some(fake) = self.devices[device].fakes.get_mut(&connection) else {
-                            continue;
-                        };
-                        assert_eq!(fake.remote, None, "second remote description");
-                        fake.remote = Some(from);
-                        let serial = fake.serial;
-                        match (fake.role, kind) {
-                            (Role::Answerer, SdpType::Offer) => {
-                                assert_eq!(to, 0);
-                                let sdp = format!("{serial}:{from}");
-                                self.describe(device, connection, SdpType::Answer, sdp);
-                            }
-                            (Role::Offerer, SdpType::Answer) => {
-                                assert_eq!(to, serial, "answer to another offer");
-                            }
-                            (role, kind) => panic!("{kind:?} to {role:?}"),
-                        }
-                        self.link(device, connection);
-                    }
-                    Command::AddCandidate { connection, candidate, .. } => {
-                        assert!(self.devices[device].used.contains(&connection));
-                        let Some(fake) = self.devices[device].fakes.get_mut(&connection) else {
-                            continue;
-                        };
-                        assert_eq!(
-                            fake.remote,
-                            Some(candidate.parse().unwrap()),
-                            "candidate before or outside the remote description"
-                        );
-                        fake.candidates = true;
-                        self.link(device, connection);
-                    }
-                    Command::SendData { connection, data } => {
-                        assert!(self.devices[device].used.contains(&connection));
-                        assert!(data.len() <= DATA_SIZE_MAX);
-                        let open = self.devices[device]
-                            .fakes
-                            .get(&connection)
-                            .is_some_and(|fake| fake.open);
-                        if let Some((remote_device, remote_connection)) =
-                            self.remote_of(device, connection)
-                            && open
-                        {
-                            self.emit(
-                                remote_device,
-                                ConnectionEvent::Data { connection: remote_connection, data },
-                            );
-                        }
-                    }
-                    Command::CloseConnection { connection } => {
-                        assert!(self.devices[device].used.contains(&connection));
-                        self.sever(device, connection);
+                    Command::Connection { connection, command } => {
+                        self.execute_connection(device, connection, command);
                     }
                     _ => panic!("command"),
                 }
             }
         }
 
+        fn execute_connection(
+            &mut self,
+            device: usize,
+            connection: u32,
+            command: ConnectionCommand,
+        ) {
+            if let ConnectionCommand::Create { configuration } = command {
+                assert_ne!(connection, 0);
+                assert!(self.devices[device].used.insert(connection), "reused connection");
+                assert!(configuration.is_empty() || Some(&configuration) == self.ice.as_ref());
+                self.serial += 1;
+                let serial = self.serial;
+                self.serials.insert(serial, (device, connection));
+                self.devices[device].fakes.insert(
+                    connection,
+                    Fake { serial, local: None, remote: None, candidates: false, open: false },
+                );
+                return;
+            }
+            assert!(self.devices[device].used.contains(&connection));
+            if matches!(command, ConnectionCommand::Discard) {
+                self.sever(device, connection);
+                return;
+            }
+            let Some(fake) = self.devices[device].fakes.get_mut(&connection) else { return };
+            match command {
+                ConnectionCommand::Negotiate => {
+                    assert_eq!(fake.local, None, "second local description");
+                    let (sdp_type, to) = match fake.remote {
+                        None => (SdpType::Offer, 0),
+                        Some((SdpType::Offer, serial)) => (SdpType::Answer, serial),
+                        Some((sdp_type, _)) => panic!("negotiate after {sdp_type:?}"),
+                    };
+                    fake.local = Some(sdp_type);
+                    self.describe(device, connection, sdp_type, to);
+                    self.link(device, connection);
+                }
+                ConnectionCommand::Description(Description { sdp_type, sdp }) => {
+                    let (from, to) = sdp.split_once(':').unwrap();
+                    let (from, to): (u64, u64) = (from.parse().unwrap(), to.parse().unwrap());
+                    assert_eq!(fake.remote, None, "second remote description");
+                    match (fake.local, sdp_type) {
+                        (None, SdpType::Offer) => assert_eq!(to, 0),
+                        (Some(SdpType::Offer), SdpType::Answer) => {
+                            assert_eq!(to, fake.serial, "answer to another offer");
+                        }
+                        (local, sdp_type) => panic!("{sdp_type:?} to {local:?}"),
+                    }
+                    fake.remote = Some((sdp_type, from));
+                    self.link(device, connection);
+                }
+                ConnectionCommand::Candidate(candidate) => {
+                    assert_eq!(
+                        fake.remote.map(|(_, serial)| serial),
+                        Some(candidate.candidate.parse().unwrap()),
+                        "candidate before or outside the remote description"
+                    );
+                    fake.candidates = true;
+                    self.link(device, connection);
+                }
+                ConnectionCommand::Data(data) => {
+                    assert!(data.len() <= DATA_SIZE_MAX);
+                    let open = fake.open;
+                    if let Some((remote_device, remote_connection)) =
+                        self.remote_of(device, connection)
+                        && open
+                    {
+                        self.emit(remote_device, remote_connection, ConnectionEvent::Data(data));
+                    }
+                }
+                ConnectionCommand::Create { .. } | ConnectionCommand::Discard => {}
+            }
+        }
+
         fn serve(&mut self, device: usize, path: &str, mut body: &[u8]) -> (u16, Vec<u8>) {
             let id = self.devices[device].id;
             let now = self.now / 1_000;
+            if path == ICE_PATH {
+                assert!(body.is_empty());
+                return match self.ice {
+                    Some(ref ice) => (STATUS_OK, ice.clone().into_bytes()),
+                    None => (404, Vec::new()),
+                };
+            }
             if path == POLL_PATH {
                 assert!(body.is_empty());
                 return (STATUS_OK, board::encode(&self.board.poll(now, id, LIFETIME_SECONDS)));
@@ -937,24 +932,25 @@ mod tests {
             let now = self.now;
             let meet = &mut self.devices[device].meet;
             let (notices, commands) = match incoming {
-                Incoming::Connection(event) => meet.process_connection(event),
+                Incoming::Connection(connection, event) => {
+                    meet.process_connection(connection, event, now).unwrap_or_default()
+                }
                 Incoming::Response(response) => meet.process_response(&response, now).unwrap(),
                 Incoming::Timeout(request) => meet.process_timeout(request, now).unwrap(),
             };
             let epoch = self.devices[device].epoch;
             for notice in notices {
                 match notice {
-                    Notice::Opened(_) => self.opened += 1,
-                    Notice::Closed(peer) => {
+                    Notice::State(_, ConnectionState::Open) => self.opened += 1,
+                    Notice::State(peer, _) => {
                         self.closed += 1;
                         let peer = self.index(peer);
                         let at = now + 500 + self.rng.below(5_000) as u64;
-                        self.schedule(at, Step::Connect { device, epoch, peer });
+                        self.schedule(at, Step::Offer { device, epoch, peer });
                     }
-                    Notice::Data(peer, message) => {
+                    Notice::Message(peer, message) => {
                         self.devices[device].received.push((peer, message));
                     }
-                    Notice::Unauthorized => panic!("unauthorized"),
                 }
             }
             self.execute(device, commands);
@@ -979,12 +975,12 @@ mod tests {
                     let incoming = Incoming::Response(response);
                     self.schedule(at, Step::Host { device, epoch, incoming });
                 }
-                Step::Connect { device, epoch, peer } => {
+                Step::Offer { device, epoch, peer } => {
                     let id = self.devices[peer].id;
                     if self.devices[device].epoch == epoch
-                        && self.devices[device].meet.phase(id).is_none()
+                        && self.devices[device].meet.is_open(id).is_none()
                     {
-                        let commands = self.devices[device].meet.connect(id, self.now);
+                        let commands = self.devices[device].meet.offer(id, self.now);
                         self.execute(device, commands);
                     }
                 }
@@ -1013,7 +1009,8 @@ mod tests {
                         self.sever(device, connection);
                         self.emit(
                             device,
-                            ConnectionEvent::State { connection, state: ConnectionState::Failed },
+                            connection,
+                            ConnectionEvent::State(ConnectionState::Failed),
                         );
                     }
                 }
@@ -1043,8 +1040,8 @@ mod tests {
                         continue;
                     }
                     assert_eq!(
-                        entry.meet.phase(other.id),
-                        Some(Phase::Connected),
+                        entry.meet.is_open(other.id),
+                        Some(true),
                         "seed {seed} device {device} peer {peer}"
                     );
                     let (_, connection) =
@@ -1114,30 +1111,170 @@ mod tests {
         assert!(opened > 0 && closed > 0);
     }
 
-    #[test]
-    fn a_closed_peer_refuses_to_send() {
-        let mut meet = Meet::new(1, 0);
-        assert_eq!(meet.send(2, b"x"), Err(SendError::Closed(2)));
-        assert!(meet.connect(1, 0).is_empty());
-        let commands = meet.connect(2, 0);
-        assert!(matches!(commands[..], [Command::OpenConnection { role: Role::Offerer, .. }]));
-        assert_eq!(meet.phase(2), Some(Phase::Opening));
-        assert_eq!(meet.send(2, b"x"), Err(SendError::Closed(2)));
-        assert!(matches!(meet.close(2)[..], [Command::CloseConnection { .. }]));
-        assert_eq!(meet.phase(2), None);
+    fn configure(meet: &mut Meet, status: u16, body: &[u8], now_in_ms: u64) -> Vec<Command> {
+        let commands = meet.start(now_in_ms);
+        let [
+            Command::Fetch { request, method: Method::Get, ref path, .. },
+            Command::SetTimeout { .. },
+        ] = commands[..]
+        else {
+            panic!("start");
+        };
+        assert_eq!(path, ICE_PATH);
+        let response = Response { request, status, body: body.to_vec() };
+        let (notices, commands) = meet.process_response(&response, now_in_ms).unwrap();
+        assert!(notices.is_empty());
+        commands
+    }
+
+    fn created(commands: &[Command]) -> Vec<&str> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Connection {
+                    command: ConnectionCommand::Create { configuration },
+                    ..
+                } => Some(configuration.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
-    fn an_opening_peer_expires() {
+    fn an_offer_waits_for_the_configuration() {
         let mut meet = Meet::new(1, 0);
-        meet.start(0);
-        meet.connect(2, 1_000);
-        let (notices, _) = meet.process_timeout(POLL_TIMER, OPENING_LIMIT_IN_MS + 999).unwrap();
+        assert!(meet.offer(2, 0).is_empty());
+        assert!(meet.offer(2, 0).is_empty());
+        assert!(meet.offer(3, 0).is_empty());
+        assert!(meet.discard(3).is_empty());
+        assert_eq!(meet.is_open(2), None);
+        let commands = configure(&mut meet, STATUS_OK, b"{}", 0);
+        assert!(matches!(commands[0], Command::Fetch { method: Method::Post, .. }));
+        assert_eq!(created(&commands), ["{}"]);
+        assert!(matches!(
+            commands[2],
+            Command::Connection { command: ConnectionCommand::Negotiate, .. }
+        ));
+        assert_eq!(commands.len(), 3);
+        assert_eq!(meet.is_open(2), Some(false));
+        assert_eq!(meet.is_open(3), None);
+    }
+
+    #[test]
+    fn a_configuration_that_fails_to_load_is_empty_and_a_failed_refresh_keeps_the_loaded_one() {
+        let mut meet = Meet::new(1, 0);
+        configure(&mut meet, 404, b"no", 0);
+        assert_eq!(created(&meet.offer(2, 0)), [""]);
+
+        let (_, commands) = meet.process_timeout(TIMEOUT_REQUEST, ICE_INTERVAL_IN_MS - 1).unwrap();
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, Command::Fetch { method: Method::Get, .. }))
+        );
+        let (_, commands) = meet.process_timeout(TIMEOUT_REQUEST, ICE_INTERVAL_IN_MS).unwrap();
+        let request = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Fetch { request, method: Method::Get, .. } => Some(*request),
+                _ => None,
+            })
+            .unwrap();
+        let response = Response { request, status: STATUS_OK, body: b"{\"a\":1}".to_vec() };
+        meet.process_response(&response, ICE_INTERVAL_IN_MS).unwrap();
+        assert_eq!(created(&meet.offer(3, ICE_INTERVAL_IN_MS)), ["{\"a\":1}"]);
+
+        let (_, commands) = meet.process_timeout(TIMEOUT_REQUEST, 2 * ICE_INTERVAL_IN_MS).unwrap();
+        let request = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Fetch { request, method: Method::Get, .. } => Some(*request),
+                _ => None,
+            })
+            .unwrap();
+        let response = Response { request, status: 0, body: Vec::new() };
+        meet.process_response(&response, 2 * ICE_INTERVAL_IN_MS).unwrap();
+        assert_eq!(created(&meet.offer(4, 2 * ICE_INTERVAL_IN_MS)), ["{\"a\":1}"]);
+    }
+
+    #[test]
+    fn a_repeated_offer_is_ignored() {
+        let mut meet = Meet::new(1, 0);
+        let commands = configure(&mut meet, STATUS_OK, b"{}", 0);
+        let [Command::Fetch { request, .. }] = commands[..] else { panic!("poll") };
+        let description = Description { sdp_type: SdpType::Offer, sdp: String::from("v=0") };
+        let offer = Signal {
+            peer:            2,
+            from_connection: 7,
+            to_connection:   0,
+            payload:         Payload::Description(description),
+        };
+        let posted = board::Signal {
+            from:    2,
+            kind:    Kind::Offer,
+            payload: offer.to_bytes()[8 + 1 + 2..].to_vec(),
+            at:      0,
+        };
+        let body = board::encode(&[posted.clone(), posted]);
+        let response = Response { request, status: STATUS_OK, body };
+        let (notices, commands) = meet.process_response(&response, 0).unwrap();
+        assert!(notices.is_empty());
+        assert!(matches!(
+            commands[..],
+            [
+                Command::Connection { command: ConnectionCommand::Create { .. }, .. },
+                Command::Connection { command: ConnectionCommand::Description(_), .. },
+                Command::Connection { command: ConnectionCommand::Negotiate, .. },
+            ]
+        ));
+    }
+
+    #[test]
+    fn a_peer_that_is_not_open_refuses_to_send() {
+        let mut meet = Meet::new(1, 0);
+        configure(&mut meet, STATUS_OK, b"{}", 0);
+        assert_eq!(meet.send(2, b"x"), Err(SendError::NotOpen(2)));
+        assert!(meet.offer(1, 0).is_empty());
+        let commands = meet.offer(2, 0);
+        let [
+            Command::Connection { connection, command: ConnectionCommand::Create { .. } },
+            Command::Connection { command: ConnectionCommand::Negotiate, .. },
+        ] = commands[..]
+        else {
+            panic!("offer");
+        };
+        assert_eq!(meet.is_open(2), Some(false));
+        assert_eq!(meet.send(2, b"x"), Err(SendError::NotOpen(2)));
+        let open = ConnectionEvent::State(ConnectionState::Open);
+        let (notices, _) = meet.process_connection(connection, open, 0).unwrap();
+        assert_eq!(notices, [Notice::State(2, ConnectionState::Open)]);
+        assert!(meet.send(2, b"x").is_ok());
+        assert_eq!(
+            meet.discard(2),
+            [Command::Connection { connection, command: ConnectionCommand::Discard }]
+        );
+        assert_eq!(meet.is_open(2), None);
+        let open = ConnectionEvent::State(ConnectionState::Open);
+        assert_eq!(meet.process_connection(connection, open, 0), None);
+    }
+
+    #[test]
+    fn a_peer_that_does_not_open_expires() {
+        let mut meet = Meet::new(1, 0);
+        configure(&mut meet, STATUS_OK, b"{}", 0);
+        meet.offer(2, 1_000);
+        let (notices, _) = meet.process_timeout(TIMEOUT_REQUEST, OPEN_LIMIT_IN_MS + 999).unwrap();
         assert!(notices.is_empty());
         let (notices, commands) =
-            meet.process_timeout(POLL_TIMER, OPENING_LIMIT_IN_MS + 1_000).unwrap();
-        assert_eq!(notices, [Notice::Closed(2)]);
-        assert!(matches!(commands[0], Command::CloseConnection { .. }));
-        assert_eq!(meet.process_timeout(POLL_TIMER + 1, 0), None);
+            meet.process_timeout(TIMEOUT_REQUEST, OPEN_LIMIT_IN_MS + 1_000).unwrap();
+        assert_eq!(notices, [Notice::State(2, ConnectionState::Failed)]);
+        assert!(matches!(
+            commands[0],
+            Command::Connection { command: ConnectionCommand::Discard, .. }
+        ));
+        assert_eq!(meet.process_timeout(TIMEOUT_REQUEST + 1, 0), None);
+        let other =
+            Response { request: FETCH_REQUESTS.end, status: STATUS_OK, body: Vec::new() };
+        assert_eq!(meet.process_response(&other, 0), None);
     }
 }

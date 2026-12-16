@@ -16,7 +16,7 @@ use core::{
 use wasm_bindgen::prelude::wasm_bindgen;
 
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-use crate::arena::Timers;
+use crate::arena::Timeouts;
 #[cfg(feature = "calendar")]
 use crate::calendar::handler::Handler;
 #[cfg(all(feature = "coc7th", not(feature = "calendar")))]
@@ -63,7 +63,7 @@ pub struct App {
     responses:  BTreeMap<u32, Vec<u8>>,
     reopen:     Option<StoreId>,
     #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-    timers:     Timers,
+    timeouts:   Timeouts,
 }
 
 impl App {
@@ -78,7 +78,7 @@ impl App {
             responses: BTreeMap::new(),
             reopen: None,
             #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-            timers: Timers::new(),
+            timeouts: Timeouts::new(),
         }
     }
 
@@ -148,7 +148,9 @@ impl App {
             Event::Timeout(request) => handler.process_timeout(request),
             Event::Persistent => handler.process_persistent(),
             Event::BestEffort => handler.process_best_effort(),
-            Event::Connection(event) => handler.process_connection(event),
+            Event::Connection { connection, event } => {
+                handler.process_connection(connection, event)
+            }
             Event::Window(WindowEvent::PageHide) => {
                 RUNNING.store(false, Ordering::Relaxed);
                 (vec![], self.handler.close())
@@ -199,26 +201,26 @@ impl App {
     }
 
     #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-    pub(crate) fn hold_timers(&mut self, now_in_ms: u64) {
-        self.timers.hold(&mut self.commands, now_in_ms);
+    pub(crate) fn hold_timeouts(&mut self, now_in_ms: u64) {
+        self.timeouts.hold(&mut self.commands, now_in_ms);
     }
 
     #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-    pub(crate) fn fire_timers(&mut self, now_in_ms: u64) {
-        for request in self.timers.take_due(now_in_ms) {
+    pub(crate) fn fire_timeouts(&mut self, now_in_ms: u64) {
+        for request in self.timeouts.take_due(now_in_ms) {
             self.handler.now_in_ms = now_in_ms;
             self.run(Event::Timeout(request));
         }
     }
 
     #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-    pub(crate) fn next_timer(&self) -> Option<u64> {
-        self.timers.next_due()
+    pub(crate) fn next_timeout(&self) -> Option<u64> {
+        self.timeouts.next_due()
     }
 
     pub fn take_commands(&mut self) -> Vec<Command> {
         #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-        self.hold_timers(now_in_ms());
+        self.hold_timeouts(now_in_ms());
         mem::take(&mut self.commands)
     }
 }
@@ -394,18 +396,18 @@ mod tests {
     }
 
     #[test]
-    fn held_timers_leave_the_commands_and_fire_when_due() {
+    fn held_timeouts_leave_the_commands_and_fire_when_due() {
         let mut app = new_app();
         app.take_commands();
         app.commands.push(Command::SetTimeout { request: 7, delay_in_ms: 50 });
         app.commands.push(Command::Persist);
-        app.hold_timers(1_000);
+        app.hold_timeouts(1_000);
         assert!(matches!(app.commands[..], [Command::Persist]));
-        assert_eq!(app.next_timer(), Some(1_050));
-        app.fire_timers(1_049);
-        assert_eq!(app.next_timer(), Some(1_050));
-        app.fire_timers(1_050);
-        assert_eq!(app.next_timer(), None);
+        assert_eq!(app.next_timeout(), Some(1_050));
+        app.fire_timeouts(1_049);
+        assert_eq!(app.next_timeout(), Some(1_050));
+        app.fire_timeouts(1_050);
+        assert_eq!(app.next_timeout(), None);
         assert_eq!(app.handler.now_in_ms, 1_050);
     }
 

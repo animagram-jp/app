@@ -265,10 +265,10 @@ pub(crate) fn flush(commands: &[Command]) {
 }
 
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-pub(crate) struct Timers(Vec<(u64, u32)>);
+pub(crate) struct Timeouts(Vec<(u64, u32)>);
 
 #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-impl Timers {
+impl Timeouts {
     pub(crate) const fn new() -> Self {
         Self(Vec::new())
     }
@@ -306,17 +306,17 @@ pub async fn serve_event() {
     let mut retry: Option<(StoreId, u32, u64)> = None;
     while RUNNING.load(Ordering::Relaxed) {
         process_event();
-        let timer_due;
+        let timeout_due;
         {
             let slot: *mut Option<App> = &raw mut APP;
             // SAFETY: same as `process_event`; the reference is dropped before the `await`
             // and taken again after it.
             let (wanted, due) = unsafe { (*slot).as_mut() }.map_or((None, None), |app| {
-                app.fire_timers(now_in_ms());
+                app.fire_timeouts(now_in_ms());
                 flush(&app.take_commands());
-                (app.reopen_wanted(), app.next_timer())
+                (app.reopen_wanted(), app.next_timeout())
             });
-            timer_due = due;
+            timeout_due = due;
             if let Some(id) = wanted {
                 retry = Some((id, 0, 0));
             }
@@ -341,7 +341,7 @@ pub async fn serve_event() {
         }
         let write = ARENA.get_write_count(EVENT_RING);
         if RUNNING.load(Ordering::Relaxed) && ARENA.get_read_count(EVENT_RING) == write {
-            let due = [retry.map(|(_, _, due_in_ms)| due_in_ms), timer_due];
+            let due = [retry.map(|(_, _, due_in_ms)| due_in_ms), timeout_due];
             let timeout_in_ns =
                 due.into_iter().flatten().min().map_or(-1, |due_in_ms| {
                     (due_in_ms.saturating_sub(now_in_ms()) * 1_000_000) as i64
@@ -642,9 +642,9 @@ mod ring_tests {
     }
 
     #[test]
-    fn timers_hold_set_timeout_and_fire_in_due_order() {
-        let mut timers = Timers::new();
-        assert_eq!(timers.next_due(), None);
+    fn timeouts_hold_set_timeout_and_fire_in_due_order() {
+        let mut timeouts = Timeouts::new();
+        assert_eq!(timeouts.next_due(), None);
         let mut commands = vec![
             Command::SetTimeout { request: 1, delay_in_ms: 300 },
             Command::Persist,
@@ -652,17 +652,17 @@ mod ring_tests {
             Command::Reload,
             Command::SetTimeout { request: 3, delay_in_ms: 100 },
         ];
-        timers.hold(&mut commands, 1_000);
+        timeouts.hold(&mut commands, 1_000);
         assert!(matches!(commands[..], [Command::Persist, Command::Reload]));
-        assert_eq!(timers.next_due(), Some(1_100));
-        assert!(timers.take_due(1_099).is_empty());
-        assert_eq!(timers.take_due(1_100), [2, 3]);
-        assert_eq!(timers.next_due(), Some(1_300));
+        assert_eq!(timeouts.next_due(), Some(1_100));
+        assert!(timeouts.take_due(1_099).is_empty());
+        assert_eq!(timeouts.take_due(1_100), [2, 3]);
+        assert_eq!(timeouts.next_due(), Some(1_300));
         let mut commands = vec![Command::SetTimeout { request: 4, delay_in_ms: 0 }];
-        timers.hold(&mut commands, 1_200);
+        timeouts.hold(&mut commands, 1_200);
         assert!(commands.is_empty());
-        assert_eq!(timers.take_due(5_000), [4, 1]);
-        assert_eq!(timers.next_due(), None);
+        assert_eq!(timeouts.take_due(5_000), [4, 1]);
+        assert_eq!(timeouts.next_due(), None);
     }
 }
 
@@ -900,7 +900,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         initialize();
         // SAFETY: same as `process_event`; no worker is running yet.
         if unsafe { (*slot).is_some() } {
-            emit_event(&[init_js::event("PAGE_HIDE")]);
+            emit_event(&[init_js::event("WINDOW_PAGE_HIDE")]);
             process_event();
         }
         // SAFETY: same as above.
@@ -909,7 +909,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         for restart in 0..RESTARTS {
             let worker = spawn();
             assert_ne!(receive(&worker, "ready", restart).await, 0.0, "restart {restart}");
-            emit_event(&[init_js::event("PAGE_HIDE")]);
+            emit_event(&[init_js::event("WINDOW_PAGE_HIDE")]);
             assert_eq!(receive(&worker, "done", restart).await, 0.0, "restart {restart}");
             // SAFETY: same as `process_event`; the worker has ended.
             assert!(unsafe { (*slot).is_none() }, "restart {restart}");

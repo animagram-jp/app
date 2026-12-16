@@ -17,7 +17,10 @@ use self::gesture::{Gesture, Pointer};
 use crate::{
     ColorScheme, WireError,
     file_store::{FileStore, FileStoreError, StoreId},
-    host::{Command, ConnectionState, ElementEvent, FullscreenEvent, SdpType, VisibilityState},
+    host::{
+        Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
+        VisibilityState,
+    },
 };
 #[cfg(feature = "vault")]
 use crate::{
@@ -63,15 +66,18 @@ pub enum Event {
     Timeout(u32),
     Persistent,
     BestEffort,
-    Connection(ConnectionEvent),
+    Connection {
+        connection: u32,
+        event:      ConnectionEvent,
+    },
 }
 
 #[derive(Debug, PartialEq)]
 pub enum ConnectionEvent {
-    Description { connection: u32, kind: SdpType, sdp: String },
-    Candidate { connection: u32, media_line: u16, media_id: String, candidate: String },
-    Data { connection: u32, data: Vec<u8> },
-    State { connection: u32, state: ConnectionState },
+    Description(Description),
+    Candidate(Candidate),
+    Data(Vec<u8>),
+    State(ConnectionState),
 }
 
 pub type Opened<S> = Result<<S as FileStore>::Handle, FileStoreError>;
@@ -258,7 +264,11 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
-    fn process_connection(&mut self, _event: ConnectionEvent) -> (Vec<Event>, Vec<Command>) {
+    fn process_connection(
+        &mut self,
+        _connection: u32,
+        _event: ConnectionEvent,
+    ) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 

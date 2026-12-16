@@ -1,5 +1,5 @@
 import { bind as bind_style } from "./js/style.js?v={version}";
-import { Connections } from "./js/meet.js?v={version}";
+import * as Connection from "./js/connection.js?v={version}";
 import {
     ARENA_SIZE, Arena, COMMAND_RING, EVENT_RING, Frame, TEXT_ENCODER,
     bytes, f32, f64, i32, str, u16, u32, u8,
@@ -34,11 +34,12 @@ class Command {
         SET_QUERY_PARAMETER: 17,
         SET_TIMEOUT: 18,
         PERSIST: 19,
-        OPEN_CONNECTION: 20,
-        SET_REMOTE_DESCRIPTION: 21,
-        ADD_CANDIDATE: 22,
-        SEND_DATA: 23,
-        CLOSE_CONNECTION: 24,
+        CONNECTION_CREATE: 20,
+        CONNECTION_NEGOTIATE: 21,
+        CONNECTION_DESCRIPTION: 22,
+        CONNECTION_CANDIDATE: 23,
+        CONNECTION_DATA: 24,
+        CONNECTION_DISCARD: 25,
     });
 
     /**
@@ -88,35 +89,40 @@ class Command {
             return;
         }
 
-        if (identifier === Command.IDENTIFIER.OPEN_CONNECTION) {
+        if (identifier === Command.IDENTIFIER.CONNECTION_CREATE) {
             const connection = u32.decode(frame);
-            connections.open(connection, find_name(ROLE, u8.decode(frame)));
+            Connection.create(connection, str.decode(frame));
             return;
         }
 
-        if (identifier === Command.IDENTIFIER.SET_REMOTE_DESCRIPTION) {
-            const connection = u32.decode(frame);
-            const type = find_name(SDP_TYPE, u8.decode(frame));
-            connections.set_remote_description(connection, type, str.decode(frame));
+        if (identifier === Command.IDENTIFIER.CONNECTION_NEGOTIATE) {
+            Connection.negotiate(u32.decode(frame));
             return;
         }
 
-        if (identifier === Command.IDENTIFIER.ADD_CANDIDATE) {
+        if (identifier === Command.IDENTIFIER.CONNECTION_DESCRIPTION) {
+            const connection = u32.decode(frame);
+            const sdp_type = find_name(SDP_TYPE, u8.decode(frame));
+            Connection.description(connection, sdp_type, str.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.CONNECTION_CANDIDATE) {
             const connection = u32.decode(frame);
             const media_line = u16.decode(frame);
             const media_id = str.decode(frame);
-            connections.add_candidate(connection, media_line, media_id, str.decode(frame));
+            Connection.candidate(connection, media_line, media_id, str.decode(frame));
             return;
         }
 
-        if (identifier === Command.IDENTIFIER.SEND_DATA) {
+        if (identifier === Command.IDENTIFIER.CONNECTION_DATA) {
             const connection = u32.decode(frame);
-            connections.send(connection, bytes.decode(frame).slice());
+            Connection.data(connection, bytes.decode(frame).slice());
             return;
         }
 
-        if (identifier === Command.IDENTIFIER.CLOSE_CONNECTION) {
-            connections.close(u32.decode(frame));
+        if (identifier === Command.IDENTIFIER.CONNECTION_DISCARD) {
+            Connection.discard(u32.decode(frame));
             return;
         }
 
@@ -158,18 +164,18 @@ class Command {
 class Event {
     static IDENTIFIER = Object.freeze({
         ELEMENT: 1,
-        RESIZE: 2,
-        SCROLL: 3,
-        VISIBILITY: 4,
+        WINDOW_RESIZE: 2,
+        WINDOW_SCROLL: 3,
+        WINDOW_VISIBILITY: 4,
         RESPONSE_CHUNK: 5,
-        FULLSCREEN: 6,
-        PAGE_HIDE: 8,
+        WINDOW_FULLSCREEN: 6,
+        WINDOW_PAGE_HIDE: 8,
         TIMEOUT: 9,
         PERSISTENT: 10,
         BEST_EFFORT: 11,
-        DESCRIPTION: 12,
-        CANDIDATE: 13,
-        DATA: 14,
+        CONNECTION_DESCRIPTION: 12,
+        CONNECTION_CANDIDATE: 13,
+        CONNECTION_DATA: 14,
         CONNECTION_STATE: 15,
     });
 
@@ -206,14 +212,14 @@ class Event {
                 u32.encode(frame, event.pointerId ?? 0);
                 break;
             }
-            case Event.IDENTIFIER.RESIZE:
-            case Event.IDENTIFIER.SCROLL: {
+            case Event.IDENTIFIER.WINDOW_RESIZE:
+            case Event.IDENTIFIER.WINDOW_SCROLL: {
                 const [x, y] = fields;
                 f32.encode(frame, x);
                 f32.encode(frame, y);
                 break;
             }
-            case Event.IDENTIFIER.VISIBILITY: u8.encode(frame, find_number(VISIBILITY_STATE, fields[0])); break;
+            case Event.IDENTIFIER.WINDOW_VISIBILITY: u8.encode(frame, find_number(VISIBILITY_STATE, fields[0])); break;
             case Event.IDENTIFIER.RESPONSE_CHUNK: {
                 const [request, status, last, chunk] = fields;
                 u32.encode(frame, request);
@@ -222,19 +228,19 @@ class Event {
                 bytes.encode(frame, chunk);
                 break;
             }
-            case Event.IDENTIFIER.FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
-            case Event.IDENTIFIER.PAGE_HIDE: break;
+            case Event.IDENTIFIER.WINDOW_FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
+            case Event.IDENTIFIER.WINDOW_PAGE_HIDE: break;
             case Event.IDENTIFIER.TIMEOUT: u32.encode(frame, fields[0]); break;
             case Event.IDENTIFIER.PERSISTENT: break;
             case Event.IDENTIFIER.BEST_EFFORT: break;
-            case Event.IDENTIFIER.DESCRIPTION: {
-                const [connection, type, sdp] = fields;
+            case Event.IDENTIFIER.CONNECTION_DESCRIPTION: {
+                const [connection, sdp_type, sdp] = fields;
                 u32.encode(frame, connection);
-                u8.encode(frame, find_number(SDP_TYPE, type));
+                u8.encode(frame, find_number(SDP_TYPE, sdp_type));
                 str.encode(frame, sdp);
                 break;
             }
-            case Event.IDENTIFIER.CANDIDATE: {
+            case Event.IDENTIFIER.CONNECTION_CANDIDATE: {
                 const [connection, media_line, media_id, candidate] = fields;
                 u32.encode(frame, connection);
                 u16.encode(frame, media_line);
@@ -242,7 +248,7 @@ class Event {
                 str.encode(frame, candidate);
                 break;
             }
-            case Event.IDENTIFIER.DATA: {
+            case Event.IDENTIFIER.CONNECTION_DATA: {
                 const [connection, data] = fields;
                 u32.encode(frame, connection);
                 bytes.encode(frame, data);
@@ -522,12 +528,6 @@ const METHOD = [
     "PUT",
 ];
 
-const ROLE = [
-    null,
-    "offerer",
-    "answerer",
-];
-
 const SDP_TYPE = [
     null,
     "offer",
@@ -536,14 +536,10 @@ const SDP_TYPE = [
 
 const CONNECTION_STATE = [
     null,
-    "connecting",
     "open",
     "closed",
     "failed",
 ];
-
-const ICE_PATH = "/api/v1/meet/ice";
-const CONNECTION_EVENT_SIZE_MAX = 16777216;
 
 const KEYWORD = [
     null,
@@ -650,6 +646,8 @@ class Host {
     process_event = null;
     event_frame = new Uint8Array(EVENT_RING.frame_max);
     command_frame = new Uint8Array(COMMAND_RING.frame_max);
+    queued = [];
+    queue_serving = false;
 
     drain() {
         for (;;) {
@@ -690,14 +688,41 @@ class Host {
         }
         return true;
     }
+
+    queue(identifier, ...fields) {
+        return new Promise((resolve, reject) => {
+            this.queued.push([identifier, fields, resolve, reject]);
+            this.serve_queue();
+        });
+    }
+
+    async serve_queue() {
+        if (this.queue_serving) return;
+        this.queue_serving = true;
+        while (this.queued.length > 0) {
+            const [identifier, fields, resolve, reject] = this.queued[0];
+            let written;
+            try {
+                written = this.emit(identifier, ...fields);
+            } catch (error) {
+                this.queued.shift();
+                reject(error);
+                continue;
+            }
+            if (written) {
+                this.queued.shift();
+                resolve();
+            } else {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+        }
+        this.queue_serving = false;
+    }
 }
 
 const arena = new Arena();
 const host = new Host();
-const connections = new Connections(emit_connection, load_ice_servers);
-const connection_events = [];
-let connection_events_size = 0;
-let connection_events_serving = false;
+Connection.bind(Event, (identifier, ...fields) => host.queue(identifier, ...fields));
 
 const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
 
@@ -859,10 +884,7 @@ async function persist() {
         console.warn("[persist] failed:", error);
         return;
     }
-    const identifier = persistent ? Event.IDENTIFIER.PERSISTENT : Event.IDENTIFIER.BEST_EFFORT;
-    while (!host.emit(identifier)) {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-    }
+    await host.queue(persistent ? Event.IDENTIFIER.PERSISTENT : Event.IDENTIFIER.BEST_EFFORT);
 }
 
 function toggle_password(checkbox) {
@@ -890,53 +912,6 @@ async function fetch_request(request, method, path, body) {
     await emit_response(request, status, response_body);
 }
 
-async function load_ice_servers() {
-    try {
-        const response = await fetch(`${API_BASE}${ICE_PATH}`, { credentials: "same-origin" });
-        if (!response.ok) return [];
-        const { iceServers } = await response.json();
-        return Array.isArray(iceServers) ? iceServers : [];
-    } catch (error) {
-        console.warn("[meet] ice servers:", error);
-        return [];
-    }
-}
-
-function emit_connection(name, connection, ...fields) {
-    const size = name === "data" ? fields[0].length : 0;
-    if (connection_events_size + size > CONNECTION_EVENT_SIZE_MAX) {
-        console.warn("[meet] event queue:", connection, connection_events_size + size);
-        connections.fail(connection);
-        return;
-    }
-    connection_events_size += size;
-    connection_events.push([Event.IDENTIFIER[name.toUpperCase()], connection, fields, size]);
-    serve_connection_events();
-}
-
-async function serve_connection_events() {
-    if (connection_events_serving) return;
-    connection_events_serving = true;
-    while (connection_events.length > 0) {
-        const [identifier, connection, fields, size] = connection_events[0];
-        let written;
-        try {
-            written = host.emit(identifier, connection, ...fields);
-        } catch (error) {
-            console.warn("[meet] event:", connection, error);
-            written = true;
-            connections.fail(connection);
-        }
-        if (written) {
-            connection_events.shift();
-            connection_events_size -= size;
-        } else {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-        }
-    }
-    connection_events_serving = false;
-}
-
 async function read_file(request, element) {
     const file = element.files?.[0];
     if (!file) return;
@@ -960,9 +935,7 @@ async function emit_response(request, status, body) {
         const chunk = body.subarray(offset, offset + chunk_size);
         offset += chunk.length;
         const last = offset >= body.length;
-        while (!host.emit(Event.IDENTIFIER.RESPONSE_CHUNK, request, status, last, chunk)) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-        }
+        await host.queue(Event.IDENTIFIER.RESPONSE_CHUNK, request, status, last, chunk);
     } while (offset < body.length);
 }
 
@@ -1054,7 +1027,7 @@ function emit_key(event) {
 
 function emit_scroll(event) {
     if (event.target === document) {
-        host.emit(Event.IDENTIFIER.SCROLL, window.scrollX, window.scrollY);
+        host.emit(Event.IDENTIFIER.WINDOW_SCROLL, window.scrollX, window.scrollY);
         return;
     }
     if (!root_of(event.target)) return;
@@ -1132,7 +1105,7 @@ function bind() {
     window.addEventListener("resize", () => {
         clearTimeout(resize_timer);
         resize_timer = setTimeout(() => {
-            host.emit(Event.IDENTIFIER.RESIZE, document.documentElement.clientWidth, window.innerHeight);
+            host.emit(Event.IDENTIFIER.WINDOW_RESIZE, document.documentElement.clientWidth, window.innerHeight);
         }, 100);
     });
 
@@ -1140,17 +1113,17 @@ function bind() {
 
     window.addEventListener("pagehide", (event) => {
         if (event.persisted) return;
-        host.emit(Event.IDENTIFIER.PAGE_HIDE);
+        host.emit(Event.IDENTIFIER.WINDOW_PAGE_HIDE);
     });
 
     for (const type of FULLSCREEN_EVENT.slice(1)) {
         document.addEventListener(type, (event) => {
-            host.emit(Event.IDENTIFIER.FULLSCREEN, event.type);
+            host.emit(Event.IDENTIFIER.WINDOW_FULLSCREEN, event.type);
         });
     }
 
     document.addEventListener("visibilitychange", () => {
-        host.emit(Event.IDENTIFIER.VISIBILITY, document.visibilityState);
+        host.emit(Event.IDENTIFIER.WINDOW_VISIBILITY, document.visibilityState);
     });
 }
 
