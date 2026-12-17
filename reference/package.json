@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "devDependencies": {
+    "@animagram/css": "0.1.14",
     "eruda": "3.4.3"
   }
 }
