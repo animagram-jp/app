@@ -767,12 +767,15 @@ class Host {
     }
 }
 
-const COMMAND_DATA_SIZE_MAX = 4194304;
-const EVENT_DATA_SIZE_MAX = 16777216;
-const BUFFERED_AMOUNT_LOW = 262144;
-const BUFFERED_AMOUNT_HIGH = 1048576;
-
 class Connection {
+    static DATA_SIZE_MAX = Object.freeze({
+        COMMAND: 4194304,
+        EVENT: 16777216,
+    });
+    static BUFFERED_AMOUNT = Object.freeze({
+        LOW: 262144,
+        HIGH: 1048576,
+    });
     static entries = new Map();
 
     static is_current(entry) {
@@ -804,7 +807,7 @@ class Connection {
     static flush(entry) {
         if (!this.is_current(entry)) return;
         try {
-            while (entry.command_data.length > 0 && entry.channel.bufferedAmount <= BUFFERED_AMOUNT_HIGH) {
+            while (entry.command_data.length > 0 && entry.channel.bufferedAmount <= this.BUFFERED_AMOUNT.HIGH) {
                 const data = entry.command_data.shift();
                 entry.command_data_size -= data.length;
                 entry.channel.send(data);
@@ -831,7 +834,7 @@ class Connection {
             const peer = new RTCPeerConnection(configuration === "" ? {} : JSON.parse(configuration));
             const channel = peer.createDataChannel("", { negotiated: true, id: 0 });
             channel.binaryType = "arraybuffer";
-            channel.bufferedAmountLowThreshold = BUFFERED_AMOUNT_LOW;
+            channel.bufferedAmountLowThreshold = this.BUFFERED_AMOUNT.LOW;
             entry.peer = peer;
             entry.channel = channel;
 
@@ -861,7 +864,7 @@ class Connection {
                 }
                 const bytes = new Uint8Array(data);
                 entry.event_data_size += bytes.length;
-                if (entry.event_data_size > EVENT_DATA_SIZE_MAX) {
+                if (entry.event_data_size > this.DATA_SIZE_MAX.EVENT) {
                     console.warn("[connection] event data:", connection, entry.event_data_size);
                     this.fail(entry);
                     return;
@@ -906,7 +909,7 @@ class Connection {
     static data(connection, data) {
         const entry = this.entries.get(connection);
         if (!entry || entry.channel?.readyState !== "open") return;
-        if (entry.command_data_size + data.length > COMMAND_DATA_SIZE_MAX) {
+        if (entry.command_data_size + data.length > this.DATA_SIZE_MAX.COMMAND) {
             console.warn("[connection] command data:", connection, entry.command_data_size + data.length);
             this.fail(entry);
             return;
