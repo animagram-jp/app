@@ -28,9 +28,14 @@ use crate::{
 
 // === ring ===
 
-pub const COUNTER_WRITE_OFFSET: usize = 0;
-pub const COUNTER_READ_OFFSET: usize = 64;
-pub const DATA_OFFSET: usize = 128;
+pub mod offset {
+    use core::primitive::usize;
+
+    pub const COUNTER_WRITE: usize = 0;
+    pub const COUNTER_READ: usize = 64;
+    pub const DATA: usize = 128;
+}
+
 pub const LENGTH_PREFIX: usize = 4;
 pub const PADDING_MARK: u32 = u32::MAX;
 
@@ -55,18 +60,18 @@ impl Ring {
 pub const EVENT_RING: Ring = Ring { start: 0, data_size: 1024 * 256, frame_max: 1024 * 64 };
 
 pub const COMMAND_RING: Ring = Ring {
-    start:     EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size,
+    start:     EVENT_RING.start + offset::DATA + EVENT_RING.data_size,
     data_size: 1024 * 1024,
     frame_max: EVENT_RING.frame_max,
 };
 
 const _: () = {
-    assert!(COUNTER_WRITE_OFFSET == 0);
-    assert!(COUNTER_READ_OFFSET >= COUNTER_WRITE_OFFSET + size_of::<u32>());
-    assert!(DATA_OFFSET >= COUNTER_READ_OFFSET + size_of::<u32>());
-    assert!(COUNTER_WRITE_OFFSET.is_multiple_of(64));
-    assert!(COUNTER_READ_OFFSET.is_multiple_of(64));
-    assert!(DATA_OFFSET.is_multiple_of(64));
+    assert!(offset::COUNTER_WRITE == 0);
+    assert!(offset::COUNTER_READ >= offset::COUNTER_WRITE + size_of::<u32>());
+    assert!(offset::DATA >= offset::COUNTER_READ + size_of::<u32>());
+    assert!(offset::COUNTER_WRITE.is_multiple_of(64));
+    assert!(offset::COUNTER_READ.is_multiple_of(64));
+    assert!(offset::DATA.is_multiple_of(64));
     assert!(EVENT_RING.start.is_multiple_of(64));
     assert!(COMMAND_RING.start.is_multiple_of(64));
     assert!(EVENT_RING.data_size.is_power_of_two());
@@ -77,7 +82,7 @@ const _: () = {
 
 // === arena ===
 
-pub const ARENA_SIZE: usize = COMMAND_RING.start + DATA_OFFSET + COMMAND_RING.data_size;
+pub const ARENA_SIZE: usize = COMMAND_RING.start + offset::DATA + COMMAND_RING.data_size;
 
 #[repr(C, align(64))]
 pub struct Arena {
@@ -138,14 +143,14 @@ impl Arena {
     }
 
     pub fn initialize(&self) {
-        self.counter_at(EVENT_RING.start, COUNTER_WRITE_OFFSET).store(0, Ordering::Relaxed);
-        self.counter_at(EVENT_RING.start, COUNTER_READ_OFFSET).store(0, Ordering::Relaxed);
-        self.counter_at(COMMAND_RING.start, COUNTER_WRITE_OFFSET).store(0, Ordering::Relaxed);
-        self.counter_at(COMMAND_RING.start, COUNTER_READ_OFFSET).store(0, Ordering::Relaxed);
+        self.counter_at(EVENT_RING.start, offset::COUNTER_WRITE).store(0, Ordering::Relaxed);
+        self.counter_at(EVENT_RING.start, offset::COUNTER_READ).store(0, Ordering::Relaxed);
+        self.counter_at(COMMAND_RING.start, offset::COUNTER_WRITE).store(0, Ordering::Relaxed);
+        self.counter_at(COMMAND_RING.start, offset::COUNTER_READ).store(0, Ordering::Relaxed);
     }
 
     fn frame_length(&self, ring: Ring, position: usize) -> usize {
-        let length = self.get_u32(ring.start + DATA_OFFSET + position).unwrap_or(0) as usize;
+        let length = self.get_u32(ring.start + offset::DATA + position).unwrap_or(0) as usize;
         length.min(ring.frame_max).min(ring.data_size - position - LENGTH_PREFIX)
     }
 
@@ -153,8 +158,8 @@ impl Arena {
         if source.len() > ring.frame_max {
             return false;
         }
-        let write_counter = self.counter_at(ring.start, COUNTER_WRITE_OFFSET);
-        let read_counter = self.counter_at(ring.start, COUNTER_READ_OFFSET);
+        let write_counter = self.counter_at(ring.start, offset::COUNTER_WRITE);
+        let read_counter = self.counter_at(ring.start, offset::COUNTER_READ);
 
         let size = ring.record_size(source.len());
         let mut write = write_counter.load(Ordering::Relaxed);
@@ -167,7 +172,7 @@ impl Arena {
             if used + tail > ring.data_size {
                 return false;
             }
-            if !self.set(ring.start + DATA_OFFSET + position, &PADDING_MARK.to_le_bytes()) {
+            if !self.set(ring.start + offset::DATA + position, &PADDING_MARK.to_le_bytes()) {
                 return false;
             }
             write = write.wrapping_add(tail as u32);
@@ -179,7 +184,7 @@ impl Arena {
             return false;
         }
 
-        let record = ring.start + DATA_OFFSET + position;
+        let record = ring.start + offset::DATA + position;
         if !self.set(record, &(source.len() as u32).to_le_bytes())
             || !self.set(record + LENGTH_PREFIX, source)
         {
@@ -191,8 +196,8 @@ impl Arena {
     }
 
     pub(crate) fn read_ring<R>(&self, ring: Ring, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        let write_counter = self.counter_at(ring.start, COUNTER_WRITE_OFFSET);
-        let read_counter = self.counter_at(ring.start, COUNTER_READ_OFFSET);
+        let write_counter = self.counter_at(ring.start, offset::COUNTER_WRITE);
+        let read_counter = self.counter_at(ring.start, offset::COUNTER_READ);
 
         let mut read = read_counter.load(Ordering::Relaxed);
         loop {
@@ -201,7 +206,7 @@ impl Arena {
                 return None;
             }
             let position = read as usize & (ring.data_size - 1);
-            let record = ring.start + DATA_OFFSET + position;
+            let record = ring.start + offset::DATA + position;
             if self.get_u32(record) == Some(PADDING_MARK) {
                 read = read.wrapping_add((ring.data_size - position) as u32);
                 read_counter.store(read, Ordering::Release);
@@ -216,11 +221,11 @@ impl Arena {
     }
 
     pub fn get_write_count(&self, ring: Ring) -> u32 {
-        self.counter_at(ring.start, COUNTER_WRITE_OFFSET).load(Ordering::Acquire)
+        self.counter_at(ring.start, offset::COUNTER_WRITE).load(Ordering::Acquire)
     }
 
     pub fn get_read_count(&self, ring: Ring) -> u32 {
-        self.counter_at(ring.start, COUNTER_READ_OFFSET).load(Ordering::Relaxed)
+        self.counter_at(ring.start, offset::COUNTER_READ).load(Ordering::Relaxed)
     }
 }
 
@@ -351,7 +356,7 @@ pub async fn serve_event() {
             // is permitted (the main thread would trap).
             unsafe {
                 let pointer =
-                    ARENA.counter_at(EVENT_RING.start, COUNTER_WRITE_OFFSET).as_ptr() as *mut i32;
+                    ARENA.counter_at(EVENT_RING.start, offset::COUNTER_WRITE).as_ptr() as *mut i32;
                 memory_atomic_wait32(pointer, write as i32, timeout_in_ns);
             }
         }
@@ -376,7 +381,7 @@ pub fn emit(frame: &[u8]) -> bool {
     // `memory.atomic.notify` has no thread restriction.
     unsafe {
         let pointer =
-            ARENA.counter_at(COMMAND_RING.start, COUNTER_WRITE_OFFSET).as_ptr() as *mut i32;
+            ARENA.counter_at(COMMAND_RING.start, offset::COUNTER_WRITE).as_ptr() as *mut i32;
         memory_atomic_notify(pointer, 1);
     }
 
@@ -461,8 +466,8 @@ mod ring_tests {
 
     fn fresh() -> MutexGuard<'static, ()> {
         let guard = GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        TEST_ARENA.counter_at(TEST_RING.start, COUNTER_WRITE_OFFSET).store(0, Ordering::Relaxed);
-        TEST_ARENA.counter_at(TEST_RING.start, COUNTER_READ_OFFSET).store(0, Ordering::Relaxed);
+        TEST_ARENA.counter_at(TEST_RING.start, offset::COUNTER_WRITE).store(0, Ordering::Relaxed);
+        TEST_ARENA.counter_at(TEST_RING.start, offset::COUNTER_READ).store(0, Ordering::Relaxed);
         guard
     }
 
@@ -470,39 +475,33 @@ mod ring_tests {
         (0..length).map(|index| (seed as usize * 31 + index) as u8).collect()
     }
 
-    fn js_ring_number(ring: &str, field: &str) -> usize {
-        let (_, value) = init_js::object(ring)
+    fn js_number(object: &str, field: &str) -> usize {
+        let (_, value) = init_js::object(object)
             .into_iter()
             .find(|(key, _)| *key == field)
-            .unwrap_or_else(|| panic!("{ring}.{field} not found"));
+            .unwrap_or_else(|| panic!("{object}.{field} not found"));
         value.parse().unwrap()
     }
 
     #[test]
     fn layout_constants_match_init_js() {
-        assert!(
-            init_js::SOURCE
-                .contains(&format!("const COUNTER_WRITE_OFFSET = {};", COUNTER_WRITE_OFFSET))
-        );
-        assert!(
-            init_js::SOURCE
-                .contains(&format!("const COUNTER_READ_OFFSET = {};", COUNTER_READ_OFFSET))
-        );
-        assert!(init_js::SOURCE.contains(&format!("const DATA_OFFSET = {};", DATA_OFFSET)));
+        assert_eq!(js_number("OFFSET", "COUNTER_WRITE"), offset::COUNTER_WRITE);
+        assert_eq!(js_number("OFFSET", "COUNTER_READ"), offset::COUNTER_READ);
+        assert_eq!(js_number("OFFSET", "DATA"), offset::DATA);
         assert!(init_js::SOURCE.contains(&format!("const LENGTH_PREFIX = {};", LENGTH_PREFIX)));
         assert!(init_js::SOURCE.contains(&format!("const ALIGNMENT = {};", size_of::<u32>())));
-        assert_eq!(js_ring_number("EVENT_RING", "start"), EVENT_RING.start);
-        assert_eq!(js_ring_number("EVENT_RING", "data_size"), EVENT_RING.data_size);
-        assert_eq!(js_ring_number("EVENT_RING", "frame_max"), EVENT_RING.frame_max);
-        assert_eq!(js_ring_number("COMMAND_RING", "data_size"), COMMAND_RING.data_size);
+        assert_eq!(js_number("EVENT_RING", "start"), EVENT_RING.start);
+        assert_eq!(js_number("EVENT_RING", "data_size"), EVENT_RING.data_size);
+        assert_eq!(js_number("EVENT_RING", "frame_max"), EVENT_RING.frame_max);
+        assert_eq!(js_number("COMMAND_RING", "data_size"), COMMAND_RING.data_size);
         assert!(init_js::object("COMMAND_RING").contains(&("frame_max", "EVENT_RING.frame_max")));
         assert_eq!(COMMAND_RING.frame_max, EVENT_RING.frame_max);
         assert!(init_js::SOURCE.contains(&format!("const PADDING_MARK = {:#X};", PADDING_MARK)));
         assert!(
             init_js::object("COMMAND_RING")
-                .contains(&("start", "EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size"))
+                .contains(&("start", "EVENT_RING.start + OFFSET.DATA + EVENT_RING.data_size"))
         );
-        assert_eq!(COMMAND_RING.start, EVENT_RING.start + DATA_OFFSET + EVENT_RING.data_size);
+        assert_eq!(COMMAND_RING.start, EVENT_RING.start + offset::DATA + EVENT_RING.data_size);
     }
 
     fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
@@ -890,7 +889,7 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
         // `memory.atomic.notify` has no thread restriction.
         unsafe {
             let pointer =
-                ARENA.counter_at(EVENT_RING.start, COUNTER_WRITE_OFFSET).as_ptr() as *mut i32;
+                ARENA.counter_at(EVENT_RING.start, offset::COUNTER_WRITE).as_ptr() as *mut i32;
             memory_atomic_notify(pointer, 1);
         }
     }

@@ -1,11 +1,11 @@
-import { ARENA_SIZE, Arena, COMMAND_RING, COUNTER_READ_OFFSET, EVENT_RING } from "../js/arena.js";
+import { ARENA_SIZE, Arena, COMMAND_RING, EVENT_RING, OFFSET } from "../js/arena.js";
 
 const arena = new Arena();
 const event_frame = new Uint8Array(EVENT_RING.frame_max);
 
 function unread_size() {
     const write = arena.get_write_count(COMMAND_RING);
-    const read = Atomics.load(arena.uint32, arena.counter_at(COMMAND_RING, COUNTER_READ_OFFSET));
+    const read = Atomics.load(arena.uint32, arena.counter_at(COMMAND_RING, OFFSET.COUNTER_READ));
     return (write - read) >>> 0;
 }
 
