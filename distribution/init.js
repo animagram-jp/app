@@ -1,6 +1,6 @@
 import { bind as bind_style } from "./js/style.js?v={version}";
 import {
-    ARENA_SIZE, Arena, COMMAND_RING, EVENT_RING, Frame, TEXT_ENCODER,
+    ARENA_SIZE, Arena, Frame, Ring, TEXT_ENCODER,
     bytes, f32, f64, i32, str, u16, u32, u8,
 } from "./js/arena.js?v={version}";
 
@@ -691,8 +691,8 @@ function find_number(table, name) {
 
 class Host {
     process_event = null;
-    event_frame = new Uint8Array(EVENT_RING.frame_max);
-    command_frame = new Uint8Array(COMMAND_RING.frame_max);
+    event_frame = new Uint8Array(Ring.EVENT.frame_max);
+    command_frame = new Uint8Array(Ring.COMMAND.frame_max);
     draining = false;
     queued = [];
     queue_serving = false;
@@ -702,7 +702,7 @@ class Host {
         this.draining = true;
         try {
             for (;;) {
-                const length = arena.read_ring(COMMAND_RING, this.command_frame);
+                const length = arena.read_ring(Ring.COMMAND, this.command_frame);
                 if (length === 0) return;
                 try {
                     Command.execute(new Frame(this.command_frame.subarray(0, length)));
@@ -717,9 +717,9 @@ class Host {
 
     async serve() {
         for (;;) {
-            const write = arena.get_write_count(COMMAND_RING);
+            const write = arena.get_write_count(Ring.COMMAND);
             this.drain();
-            await arena.wait(COMMAND_RING, write);
+            await arena.wait(Ring.COMMAND, write);
         }
     }
 
@@ -733,9 +733,9 @@ class Host {
     emit(identifier, ...fields) {
         const frame = Event.encode(this.event_frame, identifier, ...fields);
         if (frame === undefined) return true;
-        if (!arena.write_ring(EVENT_RING, frame)) return false;
+        if (!arena.write_ring(Ring.EVENT, frame)) return false;
 
-        arena.notify(EVENT_RING);
+        arena.notify(Ring.EVENT);
         if (this.process_event) {
             this.process_event();
             this.drain();

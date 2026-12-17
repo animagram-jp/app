@@ -2119,8 +2119,8 @@ pub mod init_js {
         entries(&rest[..rest.find("\n    ],").unwrap()])
     }
 
-    pub fn object(name: &str) -> Vec<(&'static str, &'static str)> {
-        let rest = after(&format!("const {name} = "));
+    pub fn object(head: &str) -> Vec<(&'static str, &'static str)> {
+        let rest = after(&format!("{head} = "));
         let rest = &rest[rest.find("{\n").unwrap() + 2..];
         rest[..rest.find("\n}").unwrap()]
             .lines()

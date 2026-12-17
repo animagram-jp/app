@@ -9,6 +9,17 @@ export const ALIGNMENT = 4;
 export const PADDING_MARK = 0xFFFFFFFF;
 
 export class Ring {
+    static EVENT = new Ring({
+        start: 0,
+        data_size: 262144,
+        frame_max: 65536,
+    });
+    static COMMAND = new Ring({
+        start: Ring.EVENT.start + OFFSET.DATA + Ring.EVENT.data_size,
+        data_size: 1048576,
+        frame_max: Ring.EVENT.frame_max,
+    });
+
     constructor({ start, data_size, frame_max }) {
         this.start = start;
         this.data_size = data_size;
@@ -20,19 +31,7 @@ export class Ring {
     }
 }
 
-export const EVENT_RING = new Ring({
-    start: 0,
-    data_size: 262144,
-    frame_max: 65536,
-});
-
-export const COMMAND_RING = new Ring({
-    start: EVENT_RING.start + OFFSET.DATA + EVENT_RING.data_size,
-    data_size: 1048576,
-    frame_max: EVENT_RING.frame_max,
-});
-
-export const ARENA_SIZE = COMMAND_RING.start + OFFSET.DATA + COMMAND_RING.data_size;
+export const ARENA_SIZE = Ring.COMMAND.start + OFFSET.DATA + Ring.COMMAND.data_size;
 
 export const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

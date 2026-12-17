@@ -181,7 +181,7 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 | `DATA_SIZE_MAX` | 16384 | 1つの`Data`の最大バイト数(`last`を含む) |
 | `MESSAGE_SIZE_MAX` | 262144 | 1メッセージの最大バイト数。超えると`SendError::Oversized` |
 
-- `DATA_SIZE_MAX`はブラウザの上限ではなくリングの都合で決めている。`Data`は1つずつリングのフレームになり、フレームは`frame_max`(64KiB)以下、bytesの長さはu16である。`EVENT_RING`(256KiB)に十数個が入る。
+- `DATA_SIZE_MAX`はブラウザの上限ではなくリングの都合で決めている。`Data`は1つずつリングのフレームになり、フレームは`frame_max`(64KiB)以下、bytesの長さはu16である。`Ring::EVENT`(256KiB)に十数個が入る。
 - `open`でない相手への`send`は`SendError::NotOpen`。
 - ホストは`connection`ごとに、`Command`の`Data`の待ち行列を持つ。`RTCDataChannel.bufferedAmount`が`Connection.BUFFERED_AMOUNT.HIGH`(1MiB)を超えている間は`send`を呼ばず、`bufferedamountlow`(閾値`Connection.BUFFERED_AMOUNT.LOW`、256KiB)で再開する。待ち行列が`Connection.BACKLOG_MAX.COMMAND`(4MiB)を超えると、その接続を捨てて`Failed`を返す。
 - ホストは`connection`ごとに、リングへ書けていない`Event`の`Data`の量を数える。`Connection.BACKLOG_MAX.EVENT`(16MiB)を超えると、その接続を捨てて`Failed`を返す。

@@ -548,7 +548,7 @@ mod tests {
     use crate::{
         Output,
         app::App,
-        arena::{ARENA, COMMAND_RING, EVENT_RING, initialize, process_event},
+        arena::{ARENA, Ring, initialize, process_event},
         coc7th::page::Page,
         host::{EventType, init_js},
         object::ToastPart,
@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
         App::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
-        while ARENA.read_ring(COMMAND_RING, |_| ()).is_some() {}
+        while ARENA.read_ring(Ring::COMMAND, |_| ()).is_some() {}
 
         let mut frame = Vec::new();
         frame.push(init_js::event("ELEMENT"));
@@ -576,12 +576,12 @@ mod tests {
         0.0f32.encode(&mut frame);
         frame.extend_from_slice(&0f64.to_le_bytes());
         frame.extend_from_slice(&0u32.to_le_bytes());
-        assert!(ARENA.write_ring(EVENT_RING, &frame));
+        assert!(ARENA.write_ring(Ring::EVENT, &frame));
 
         process_event();
 
         let mut command_identifiers = Vec::new();
-        while let Some(command_identifier) = ARENA.read_ring(COMMAND_RING, |command| command[0]) {
+        while let Some(command_identifier) = ARENA.read_ring(Ring::COMMAND, |command| command[0]) {
             command_identifiers.push(command_identifier);
         }
         assert_eq!(command_identifiers, [init_js::command("JS_FN")]);
