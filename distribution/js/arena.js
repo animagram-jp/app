@@ -1,21 +1,17 @@
-export const OFFSET = Object.freeze({
-    COUNTER_WRITE: 0,
-    COUNTER_READ: 64,
-    DATA: 128,
-});
-
-export const LENGTH_PREFIX = 4;
-export const ALIGNMENT = 4;
-export const PADDING_MARK = 0xFFFFFFFF;
-
 export class Ring {
+    static COUNTER_WRITE_OFFSET = 0;
+    static COUNTER_READ_OFFSET = 64;
+    static DATA_OFFSET = 128;
+    static LENGTH_PREFIX = 4;
+    static ALIGNMENT = 4;
+    static PADDING_MARK = 0xFFFFFFFF;
     static EVENT = new Ring({
         start: 0,
         data_size: 262144,
         frame_max: 65536,
     });
     static COMMAND = new Ring({
-        start: Ring.EVENT.start + OFFSET.DATA + Ring.EVENT.data_size,
+        start: Ring.EVENT.start + Ring.DATA_OFFSET + Ring.EVENT.data_size,
         data_size: 1048576,
         frame_max: Ring.EVENT.frame_max,
     });
@@ -27,11 +23,11 @@ export class Ring {
     }
 
     record_size(length) {
-        return LENGTH_PREFIX + Math.ceil(length / ALIGNMENT) * ALIGNMENT;
+        return Ring.LENGTH_PREFIX + Math.ceil(length / Ring.ALIGNMENT) * Ring.ALIGNMENT;
     }
 }
 
-export const ARENA_SIZE = Ring.COMMAND.start + OFFSET.DATA + Ring.COMMAND.data_size;
+export const ARENA_SIZE = Ring.COMMAND.start + Ring.DATA_OFFSET + Ring.COMMAND.data_size;
 
 export const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -167,24 +163,24 @@ export class Arena {
 
     get_write_count(ring) {
         this.refresh();
-        return Atomics.load(this.uint32, this.counter_at(ring, OFFSET.COUNTER_WRITE));
+        return Atomics.load(this.uint32, this.counter_at(ring, Ring.COUNTER_WRITE_OFFSET));
     }
 
     notify(ring) {
         this.refresh();
-        Atomics.notify(this.int32, this.counter_at(ring, OFFSET.COUNTER_WRITE));
+        Atomics.notify(this.int32, this.counter_at(ring, Ring.COUNTER_WRITE_OFFSET));
     }
 
     wait(ring, write) {
         this.refresh();
-        const result = Atomics.waitAsync(this.int32, this.counter_at(ring, OFFSET.COUNTER_WRITE), write | 0);
+        const result = Atomics.waitAsync(this.int32, this.counter_at(ring, Ring.COUNTER_WRITE_OFFSET), write | 0);
         return result.async ? result.value : undefined;
     }
 
     frame_length(ring, position) {
-        const length = this.data_view.getUint32(this.offset + ring.start + OFFSET.DATA + position, true);
+        const length = this.data_view.getUint32(this.offset + ring.start + Ring.DATA_OFFSET + position, true);
         // Even if the length prefix is corrupt, this stays inside the region.
-        return Math.min(length, ring.frame_max, ring.data_size - position - LENGTH_PREFIX);
+        return Math.min(length, ring.frame_max, ring.data_size - position - Ring.LENGTH_PREFIX);
     }
 
     /**
@@ -195,8 +191,8 @@ export class Arena {
     write_ring(ring, source) {
         if (source.length > ring.frame_max) throw new RangeError("frame too large");
         this.refresh();
-        const write_counter = this.counter_at(ring, OFFSET.COUNTER_WRITE);
-        const read_counter = this.counter_at(ring, OFFSET.COUNTER_READ);
+        const write_counter = this.counter_at(ring, Ring.COUNTER_WRITE_OFFSET);
+        const read_counter = this.counter_at(ring, Ring.COUNTER_READ_OFFSET);
 
         const size = ring.record_size(source.length);
         let write = Atomics.load(this.uint32, write_counter);
@@ -207,7 +203,7 @@ export class Arena {
         const tail = ring.data_size - position;
         if (size > tail) {
             if (used + tail > ring.data_size) return false;
-            this.data_view.setUint32(this.offset + ring.start + OFFSET.DATA + position, PADDING_MARK, true);
+            this.data_view.setUint32(this.offset + ring.start + Ring.DATA_OFFSET + position, Ring.PADDING_MARK, true);
             write = (write + tail) >>> 0;
             Atomics.store(this.uint32, write_counter, write);
             used += tail;
@@ -215,9 +211,9 @@ export class Arena {
         }
         if (used + size > ring.data_size) return false;
 
-        const record = this.offset + ring.start + OFFSET.DATA + position;
+        const record = this.offset + ring.start + Ring.DATA_OFFSET + position;
         this.data_view.setUint32(record, source.length, true);
-        this.uint8.set(source, record + LENGTH_PREFIX);
+        this.uint8.set(source, record + Ring.LENGTH_PREFIX);
 
         Atomics.store(this.uint32, write_counter, (write + size) >>> 0);
         return true;
@@ -230,8 +226,8 @@ export class Arena {
      */
     read_ring(ring, destination) {
         this.refresh();
-        const write_counter = this.counter_at(ring, OFFSET.COUNTER_WRITE);
-        const read_counter = this.counter_at(ring, OFFSET.COUNTER_READ);
+        const write_counter = this.counter_at(ring, Ring.COUNTER_WRITE_OFFSET);
+        const read_counter = this.counter_at(ring, Ring.COUNTER_READ_OFFSET);
 
         let read = Atomics.load(this.uint32, read_counter);
         for (;;) {
@@ -239,15 +235,15 @@ export class Arena {
             if (read === write) return 0;
 
             const position = read & (ring.data_size - 1);
-            const record = this.offset + ring.start + OFFSET.DATA + position;
-            if (this.data_view.getUint32(record, true) === PADDING_MARK) {
+            const record = this.offset + ring.start + Ring.DATA_OFFSET + position;
+            if (this.data_view.getUint32(record, true) === Ring.PADDING_MARK) {
                 read = (read + ring.data_size - position) >>> 0;
                 Atomics.store(this.uint32, read_counter, read);
                 continue;
             }
 
             const length = this.frame_length(ring, position);
-            destination.set(this.uint8.subarray(record + LENGTH_PREFIX, record + LENGTH_PREFIX + length));
+            destination.set(this.uint8.subarray(record + Ring.LENGTH_PREFIX, record + Ring.LENGTH_PREFIX + length));
 
             Atomics.store(this.uint32, read_counter, (read + ring.record_size(length)) >>> 0);
             return length;
