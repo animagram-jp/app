@@ -47,7 +47,7 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 - Formatting: `cargo +nightly fmt`
 - Check: `cargo clippy --all-targets --all-features`, `cargo clippy --all-features --test host`
 - Check (wasm): `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
-- Download from animagram-jp/css: `sh reference/css.sh` (`VERSION`と`SHA256`を固定し、`reference/build.sh`も実行する)
+- npm package install: `npm ci --prefix reference --ignore-scripts`
 
 ## Test
 
@@ -141,6 +141,7 @@ cargo rustc --release --lib --crate-type cdylib --target wasm32-unknown-unknown 
 wasm-bindgen --target web --remove-name-section --out-dir distribution/coc7th/app --out-name app target/wasm32-unknown-unknown/release/app.wasm
 
 # app + calendar + deploy output (output dir: target/cloudflare)
+npm ci --prefix reference --ignore-scripts
 sh reference/build.sh
 ```
 

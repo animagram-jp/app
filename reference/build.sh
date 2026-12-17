@@ -9,7 +9,8 @@ COC7TH_DIR="$DIST/coc7th"
 CALENDAR_DIR="$DIST/calendar"
 FILE_STORE_FLAGS="-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-memory -Clink-arg=--shared-memory -Clink-arg=--max-memory=134217728 -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base"
 
-sh reference/css.sh
+install -m 644 reference/node_modules/@animagram/css/animagram_css.css "$DIST/css/animagram_css.css"
+install -m 644 reference/node_modules/eruda/eruda.js "$DIST/js/eruda.js"
 
 RUSTC_BOOTSTRAP=1 RUSTFLAGS="$FILE_STORE_FLAGS" cargo rustc --release --lib --crate-type cdylib --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
 wasm-bindgen --target web --remove-name-section --out-dir "$COC7TH_DIR/app" --out-name app target/wasm32-unknown-unknown/release/app.wasm
