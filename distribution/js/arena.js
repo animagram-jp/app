@@ -131,9 +131,6 @@ export const str = {
  */
 export class Arena {
     static SIZE = Ring.COMMAND.start + Ring.DATA_OFFSET + Ring.COMMAND.data_size;
-    /**
-     * 128MiB = 2048 pages
-     */
     static MEMORY_MAXIMUM = 2048;
 
     memory = null;
