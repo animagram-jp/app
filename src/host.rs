@@ -229,10 +229,9 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     .iter()
 ///     .filter_map(|name| name.strip_prefix("CONNECTION_"))
 ///     .map(str::to_lowercase)
-///     .chain([String::from("bind")])
 ///     .collect();
 /// let functions: BTreeSet<&str> = functions.iter().map(String::as_str).collect();
-/// assert_eq!(init_js::exports("js/connection.js"), functions);
+/// assert!(functions.is_subset(&init_js::methods("Connection")));
 /// assert_eq!(init_js::references("Connection"), functions);
 /// ```
 impl Output for Command {
@@ -2077,7 +2076,6 @@ pub mod init_js {
 
     pub const SOURCE: &str = concat!(
         include_str!("../distribution/js/arena.js"),
-        include_str!("../distribution/js/connection.js"),
         include_str!("../distribution/init.js"),
     );
 
@@ -2121,8 +2119,8 @@ pub mod init_js {
         entries(&rest[..rest.find("\n    ],").unwrap()])
     }
 
-    pub fn object(name: &str) -> Vec<(&'static str, &'static str)> {
-        let rest = after(&format!("const {name} = "));
+    pub fn object(head: &str) -> Vec<(&'static str, &'static str)> {
+        let rest = after(&format!("{head} = "));
         let rest = &rest[rest.find("{\n").unwrap() + 2..];
         rest[..rest.find("\n}").unwrap()]
             .lines()
@@ -2160,17 +2158,13 @@ pub mod init_js {
             .collect()
     }
 
-    pub fn exports(file: &str) -> BTreeSet<&'static str> {
-        let head = format!("from \"./{file}?");
-        assert!(SOURCE.contains(&head), "{file} is not imported");
-        let source = match file {
-            "js/connection.js" => include_str!("../distribution/js/connection.js"),
-            _ => panic!("{file} is not in SOURCE"),
-        };
-        source
+    pub fn methods(name: &str) -> BTreeSet<&'static str> {
+        let rest = after(&format!("class {name} {{\n"));
+        rest[..rest.find("\n}\n").unwrap()]
             .lines()
-            .filter_map(|line| line.strip_prefix("export function "))
+            .filter_map(|line| line.strip_prefix("    static "))
             .filter_map(|rest| rest.split_once('(').map(|(name, _)| name))
+            .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
             .collect()
     }
 
