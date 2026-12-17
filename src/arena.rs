@@ -75,11 +75,9 @@ const _: () = {
 
 // === arena ===
 
-pub const ARENA_SIZE: usize = Ring::COMMAND.start + Ring::DATA_OFFSET + Ring::COMMAND.data_size;
-
 #[repr(C, align(64))]
 pub struct Arena {
-    bytes: UnsafeCell<[u8; ARENA_SIZE]>,
+    bytes: UnsafeCell<[u8; Arena::SIZE]>,
 }
 
 // SAFETY: the app runs on exactly one thread (main thread or dedicated worker, see
@@ -88,11 +86,13 @@ pub struct Arena {
 // on the same bytes.
 unsafe impl Sync for Arena {}
 
-pub static ARENA: Arena = Arena { bytes: UnsafeCell::new([0; ARENA_SIZE]) };
+pub static ARENA: Arena = Arena { bytes: UnsafeCell::new([0; Arena::SIZE]) };
 pub static mut APP: Option<App> = None;
 pub static RUNNING: AtomicBool = AtomicBool::new(true);
 
 impl Arena {
+    pub const SIZE: usize = Ring::COMMAND.start + Ring::DATA_OFFSET + Ring::COMMAND.data_size;
+
     #[inline]
     fn counter_at(&self, start: usize, counter_offset: usize) -> &AtomicU32 {
         // SAFETY: `bytes` is `align(64)` and every `start` / `counter_offset` is a multiple
@@ -105,7 +105,7 @@ impl Arena {
     }
 
     fn get(&self, start: usize, end: usize) -> Option<&[u8]> {
-        if start > end || end > ARENA_SIZE {
+        if start > end || end > Arena::SIZE {
             return None;
         }
         let pointer = (self.bytes.get() as *const u8).wrapping_add(start);
@@ -124,7 +124,7 @@ impl Arena {
         let Some(end) = start.checked_add(bytes.len()) else {
             return false;
         };
-        if end > ARENA_SIZE {
+        if end > Arena::SIZE {
             return false;
         }
         let pointer = (self.bytes.get() as *mut u8).wrapping_add(start);
@@ -459,7 +459,7 @@ mod ring_tests {
 
     const TEST_RING: Ring = Ring { start: 0, data_size: 256, frame_max: 100 };
 
-    static TEST_ARENA: Arena = Arena { bytes: UnsafeCell::new([0; ARENA_SIZE]) };
+    static TEST_ARENA: Arena = Arena { bytes: UnsafeCell::new([0; Arena::SIZE]) };
     static GUARD: Mutex<()> = Mutex::new(());
 
     fn fresh() -> MutexGuard<'static, ()> {

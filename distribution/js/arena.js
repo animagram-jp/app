@@ -27,8 +27,6 @@ export class Ring {
     }
 }
 
-export const ARENA_SIZE = Ring.COMMAND.start + Ring.DATA_OFFSET + Ring.COMMAND.data_size;
-
 export const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -132,6 +130,12 @@ export const str = {
  * typed array view must be regenerated when memory.buffer changes.
  */
 export class Arena {
+    static SIZE = Ring.COMMAND.start + Ring.DATA_OFFSET + Ring.COMMAND.data_size;
+    /**
+     * 128MiB = 2048 pages
+     */
+    static MEMORY_MAXIMUM = 2048;
+
     memory = null;
     offset = 0;
     buffer = null;

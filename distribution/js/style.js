@@ -23,11 +23,6 @@ const FAMILY = {
     },
 };
 
-const SOURCE = Object.freeze({
-    LIGHTNESS: 0.65,
-    CHROMA_STEP: 0.002,
-});
-
 const GRID = Object.freeze({
     RESOLUTION: 1000,
     CHROMA_MAXIMUM: 0.4,
@@ -89,8 +84,9 @@ function convert_to_rgb(lightness, chroma, hue) {
 }
 
 function find_vivid_rgb(lightness, hue) {
+    const chroma_step = 0.002;
     let vivid = null;
-    for (let chroma = 0; chroma <= GRID.CHROMA_MAXIMUM; chroma += SOURCE.CHROMA_STEP) {
+    for (let chroma = 0; chroma <= GRID.CHROMA_MAXIMUM; chroma += chroma_step) {
         vivid = convert_to_rgb(lightness, chroma, hue) ?? vivid;
     }
     return vivid;
@@ -171,7 +167,8 @@ function format_color(candidate, source) {
 }
 
 export function solve(hue) {
-    const source_rgb = find_vivid_rgb(SOURCE.LIGHTNESS, hue);
+    const source_lightness = 0.65;
+    const source_rgb = find_vivid_rgb(source_lightness, hue);
     const grid = build_grid(source_rgb);
     const source = `rgb(${source_rgb.join(" ")})`;
     const light = solve_emphasis(FAMILY.light, grid);

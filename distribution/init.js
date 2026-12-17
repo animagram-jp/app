@@ -1,6 +1,6 @@
 import { bind as bind_style } from "./js/style.js?v={version}";
 import {
-    ARENA_SIZE, Arena, Frame, Ring, TEXT_ENCODER,
+    Arena, Frame, Ring, TEXT_ENCODER,
     bytes, f32, f64, i32, str, u16, u32, u8,
 } from "./js/arena.js?v={version}";
 
@@ -95,14 +95,14 @@ class Command {
             const request = u32.decode(frame);
             const user = bytes.decode(frame).slice();
             const name = str.decode(frame);
-            create_credential(request, user, name, bytes.decode(frame).slice());
+            Credential.create(request, user, name, bytes.decode(frame).slice());
             return;
         }
 
         if (identifier === Command.IDENTIFIER.GET_CREDENTIAL) {
             const request = u32.decode(frame);
             const allow = Array.from({ length: u16.decode(frame) }, () => bytes.decode(frame).slice());
-            get_credential(request, allow, bytes.decode(frame).slice());
+            Credential.get(request, allow, bytes.decode(frame).slice());
             return;
         }
 
@@ -304,24 +304,6 @@ class Event {
         return frame.head();
     }
 }
-
-const RELOAD = Object.freeze({
-    LOG_KEY: "app:reload-log",
-    WINDOW_IN_MS: 60000,
-    LIMIT: 3,
-});
-
-const MEMORY = Object.freeze({
-    /**
-     * 128MiB = 2048 pages
-     */
-    MAXIMUM: 2048,
-});
-
-const CREDENTIAL = Object.freeze({
-    CHALLENGE_LENGTH: 32,
-    ALGORITHM: [-8, -7, -257],
-});
 
 const POINTER_BUTTON = [
     "main",
@@ -775,10 +757,8 @@ class Host {
 }
 
 class Connection {
-    static BACKLOG_MAX = Object.freeze({
-        COMMAND: 4194304,
-        EVENT: 16777216,
-    });
+    static BACKLOG_COMMAND_SIZE_MAX = 4194304;
+    static BACKLOG_EVENT_SIZE_MAX = 16777216;
     static BUFFERED_AMOUNT = Object.freeze({
         LOW: 262144,
         HIGH: 1048576,
@@ -814,9 +794,9 @@ class Connection {
     static flush(entry) {
         if (!this.is_current(entry)) return;
         try {
-            while (entry.command_data.length > 0 && entry.channel.bufferedAmount <= this.BUFFERED_AMOUNT.HIGH) {
-                const data = entry.command_data.shift();
-                entry.command_backlog -= data.length;
+            while (entry.backlog_command.length > 0 && entry.channel.bufferedAmount <= this.BUFFERED_AMOUNT.HIGH) {
+                const data = entry.backlog_command.shift();
+                entry.backlog_command_size -= data.length;
                 entry.channel.send(data);
             }
         } catch (error) {
@@ -831,9 +811,9 @@ class Connection {
             connection,
             peer: null,
             channel: null,
-            command_data: [],
-            command_backlog: 0,
-            event_backlog: 0,
+            backlog_command: [],
+            backlog_command_size: 0,
+            backlog_event_size: 0,
             chain: Promise.resolve(),
         };
         this.entries.set(connection, entry);
@@ -870,14 +850,14 @@ class Connection {
                     return;
                 }
                 const bytes = new Uint8Array(data);
-                entry.event_backlog += bytes.length;
-                if (entry.event_backlog > this.BACKLOG_MAX.EVENT) {
-                    console.warn("[connection] event backlog:", connection, entry.event_backlog);
+                entry.backlog_event_size += bytes.length;
+                if (entry.backlog_event_size > this.BACKLOG_EVENT_SIZE_MAX) {
+                    console.warn("[connection] event backlog:", connection, entry.backlog_event_size);
                     this.fail(entry);
                     return;
                 }
                 this.emit(entry, Event.IDENTIFIER.CONNECTION_DATA, bytes).then(() => {
-                    entry.event_backlog -= bytes.length;
+                    entry.backlog_event_size -= bytes.length;
                 });
             };
             channel.onbufferedamountlow = () => this.flush(entry);
@@ -916,13 +896,13 @@ class Connection {
     static data(connection, data) {
         const entry = this.entries.get(connection);
         if (!entry || entry.channel?.readyState !== "open") return;
-        if (entry.command_backlog + data.length > this.BACKLOG_MAX.COMMAND) {
-            console.warn("[connection] command backlog:", connection, entry.command_backlog + data.length);
+        if (entry.backlog_command_size + data.length > this.BACKLOG_COMMAND_SIZE_MAX) {
+            console.warn("[connection] command backlog:", connection, entry.backlog_command_size + data.length);
             this.fail(entry);
             return;
         }
-        entry.command_data.push(data);
-        entry.command_backlog += data.length;
+        entry.backlog_command.push(data);
+        entry.backlog_command_size += data.length;
         this.flush(entry);
     }
 
@@ -987,8 +967,8 @@ async function start() {
     }
 
     arena.memory = new WebAssembly.Memory({
-        initial: Math.ceil(ARENA_SIZE / 65536) + 256,
-        maximum: MEMORY.MAXIMUM,
+        initial: Math.ceil(Arena.SIZE / 65536) + 256,
+        maximum: Arena.MEMORY_MAXIMUM,
         shared: true,
     });
     let serving = false;
@@ -1068,16 +1048,19 @@ function remove_attribute(element, name) {
 }
 
 function reload() {
+    const log_key = "app:reload-log";
+    const window_in_ms = 60000;
+    const limit = 3;
     try {
         const now_in_ms = Date.now();
-        const log = JSON.parse(sessionStorage.getItem(RELOAD.LOG_KEY) ?? "[]")
-            .filter((time_in_ms) => now_in_ms - time_in_ms < RELOAD.WINDOW_IN_MS);
-        if (log.length >= RELOAD.LIMIT) {
+        const log = JSON.parse(sessionStorage.getItem(log_key) ?? "[]")
+            .filter((time_in_ms) => now_in_ms - time_in_ms < window_in_ms);
+        if (log.length >= limit) {
             console.error("[reload] suppressed:", log.length);
             return false;
         }
         log.push(now_in_ms);
-        sessionStorage.setItem(RELOAD.LOG_KEY, JSON.stringify(log));
+        sessionStorage.setItem(log_key, JSON.stringify(log));
     } catch (error) {
         console.error("[reload] suppressed:", error);
         return false;
@@ -1156,48 +1139,53 @@ async function read_file(request, element) {
     await emit_response(request, status, body);
 }
 
-async function create_credential(request, user, name, salt) {
-    await emit_credential(request, () => navigator.credentials.create({
-        publicKey: {
-            challenge: crypto.getRandomValues(new Uint8Array(CREDENTIAL.CHALLENGE_LENGTH)),
-            rp: { name: location.hostname },
-            user: { id: user, name, displayName: name },
-            pubKeyCredParams: CREDENTIAL.ALGORITHM.map((alg) => ({ type: "public-key", alg })),
-            authenticatorSelection: { residentKey: "required", userVerification: "required" },
-            extensions: { prf: { eval: { first: salt } } },
-        },
-    }));
-}
+class Credential {
+    static CHALLENGE_LENGTH = 32;
+    static ALGORITHM = [-8, -7, -257];
 
-async function get_credential(request, allow, salt) {
-    await emit_credential(request, () => navigator.credentials.get({
-        publicKey: {
-            challenge: crypto.getRandomValues(new Uint8Array(CREDENTIAL.CHALLENGE_LENGTH)),
-            allowCredentials: allow.map((identity) => ({ type: "public-key", id: identity })),
-            userVerification: "required",
-            extensions: { prf: { eval: { first: salt } } },
-        },
-    }));
-}
-
-async function emit_credential(request, call) {
-    let status;
-    let body;
-    try {
-        const credential = await call();
-        const identity = new Uint8Array(credential.rawId);
-        const output = credential.getClientExtensionResults().prf?.results?.first;
-        const prf = output === undefined ? new Uint8Array(0) : new Uint8Array(output);
-        const frame = new Frame(new Uint8Array(2 * u16.size + identity.length + prf.length));
-        bytes.encode(frame, identity);
-        bytes.encode(frame, prf);
-        status = 200;
-        body = frame.bytes;
-    } catch (error) {
-        status = 0;
-        body = TEXT_ENCODER.encode(String(error?.name ?? error));
+    static async create(request, user, name, salt) {
+        await this.emit(request, () => navigator.credentials.create({
+            publicKey: {
+                challenge: crypto.getRandomValues(new Uint8Array(this.CHALLENGE_LENGTH)),
+                rp: { name: location.hostname },
+                user: { id: user, name, displayName: name },
+                pubKeyCredParams: this.ALGORITHM.map((alg) => ({ type: "public-key", alg })),
+                authenticatorSelection: { residentKey: "required", userVerification: "required" },
+                extensions: { prf: { eval: { first: salt } } },
+            },
+        }));
     }
-    await emit_response(request, status, body);
+
+    static async get(request, allow, salt) {
+        await this.emit(request, () => navigator.credentials.get({
+            publicKey: {
+                challenge: crypto.getRandomValues(new Uint8Array(this.CHALLENGE_LENGTH)),
+                allowCredentials: allow.map((identity) => ({ type: "public-key", id: identity })),
+                userVerification: "required",
+                extensions: { prf: { eval: { first: salt } } },
+            },
+        }));
+    }
+
+    static async emit(request, call) {
+        let status;
+        let body;
+        try {
+            const credential = await call();
+            const identity = new Uint8Array(credential.rawId);
+            const output = credential.getClientExtensionResults().prf?.results?.first;
+            const prf = output === undefined ? new Uint8Array(0) : new Uint8Array(output);
+            const frame = new Frame(new Uint8Array(2 * u16.size + identity.length + prf.length));
+            bytes.encode(frame, identity);
+            bytes.encode(frame, prf);
+            status = 200;
+            body = frame.bytes;
+        } catch (error) {
+            status = 0;
+            body = TEXT_ENCODER.encode(String(error?.name ?? error));
+        }
+        await emit_response(request, status, body);
+    }
 }
 
 async function emit_response(request, status, body) {

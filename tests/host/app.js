@@ -1,4 +1,4 @@
-import { ARENA_SIZE, Arena, Ring } from "../js/arena.js";
+import { Arena, Ring } from "../js/arena.js";
 
 const arena = new Arena();
 const event_frame = new Uint8Array(Ring.EVENT.frame_max);
@@ -19,7 +19,7 @@ function exchange(path, body) {
 }
 
 export default async function instantiate() {
-    arena.memory = new WebAssembly.Memory({ initial: Math.ceil(ARENA_SIZE / 65536) });
+    arena.memory = new WebAssembly.Memory({ initial: Math.ceil(Arena.SIZE / 65536) });
     return { memory: arena.memory };
 }
 
