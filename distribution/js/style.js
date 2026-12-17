@@ -4,28 +4,36 @@ const CHANNEL = {
     black: [0, 0, 0],
 };
 
-const CONTRAST_ENHANCED = 7;
-const CONTRAST_MINIMUM = 4.5;
-const CONTRAST_GRAPHICAL = 3;
+const CONTRAST = Object.freeze({
+    ENHANCED: 7,
+    MINIMUM: 4.5,
+    GRAPHICAL: 3,
+});
 
 const FAMILY = {
     light: {
-        "light": { paper: CHANNEL.white, text_contrast: CONTRAST_MINIMUM, highlight_paper: CHANNEL.accent_yellow },
-        "light-more-contrast": { paper: CHANNEL.white, text_contrast: CONTRAST_ENHANCED, highlight_paper: CHANNEL.accent_yellow },
-        "light-less-contrast": { paper: [243, 243, 243], text_contrast: CONTRAST_MINIMUM, highlight_paper: CHANNEL.accent_yellow },
+        "light": { paper: CHANNEL.white, text_contrast: CONTRAST.MINIMUM, highlight_paper: CHANNEL.accent_yellow },
+        "light-more-contrast": { paper: CHANNEL.white, text_contrast: CONTRAST.ENHANCED, highlight_paper: CHANNEL.accent_yellow },
+        "light-less-contrast": { paper: [243, 243, 243], text_contrast: CONTRAST.MINIMUM, highlight_paper: CHANNEL.accent_yellow },
     },
     dark: {
-        "dark": { paper: CHANNEL.black, text_contrast: CONTRAST_MINIMUM, highlight_paper: mix_rgb(CHANNEL.accent_yellow, CHANNEL.black, 40.8) },
-        "dark-more-contrast": { paper: CHANNEL.black, text_contrast: CONTRAST_ENHANCED, highlight_paper: mix_rgb(CHANNEL.accent_yellow, CHANNEL.black, 37.3) },
-        "dark-less-contrast": { paper: [43, 43, 43], text_contrast: CONTRAST_MINIMUM, highlight_paper: mix_rgb(CHANNEL.accent_yellow, CHANNEL.black, 40.8) },
+        "dark": { paper: CHANNEL.black, text_contrast: CONTRAST.MINIMUM, highlight_paper: mix_rgb(CHANNEL.accent_yellow, CHANNEL.black, 40.8) },
+        "dark-more-contrast": { paper: CHANNEL.black, text_contrast: CONTRAST.ENHANCED, highlight_paper: mix_rgb(CHANNEL.accent_yellow, CHANNEL.black, 37.3) },
+        "dark-less-contrast": { paper: [43, 43, 43], text_contrast: CONTRAST.MINIMUM, highlight_paper: mix_rgb(CHANNEL.accent_yellow, CHANNEL.black, 40.8) },
     },
 };
 
-const SOURCE_LIGHTNESS = 0.65;
-const GRID_RESOLUTION = 1000;
-const GRID_CHROMA_MAXIMUM = 0.4;
+const SOURCE = Object.freeze({
+    LIGHTNESS: 0.65,
+    CHROMA_STEP: 0.002,
+});
+
+const GRID = Object.freeze({
+    RESOLUTION: 1000,
+    CHROMA_MAXIMUM: 0.4,
+});
+
 const GAMUT_TOLERANCE = 1e-7;
-const SOURCE_CHROMA_STEP = 0.002;
 
 function calculate_relative_luminance(rgb) {
     const [red, green, blue] = rgb.map((channel) => {
@@ -82,7 +90,7 @@ function convert_to_rgb(lightness, chroma, hue) {
 
 function find_vivid_rgb(lightness, hue) {
     let vivid = null;
-    for (let chroma = 0; chroma <= GRID_CHROMA_MAXIMUM; chroma += SOURCE_CHROMA_STEP) {
+    for (let chroma = 0; chroma <= GRID.CHROMA_MAXIMUM; chroma += SOURCE.CHROMA_STEP) {
         vivid = convert_to_rgb(lightness, chroma, hue) ?? vivid;
     }
     return vivid;
@@ -90,8 +98,8 @@ function find_vivid_rgb(lightness, hue) {
 
 function build_grid(source_rgb) {
     const [source_lightness, source_chroma, hue] = convert_to_oklch(source_rgb);
-    const chroma_step_count = Math.round(GRID_CHROMA_MAXIMUM * GRID_RESOLUTION);
-    const capacity = (GRID_RESOLUTION + 1) * (chroma_step_count + 1) + 1;
+    const chroma_step_count = Math.round(GRID.CHROMA_MAXIMUM * GRID.RESOLUTION);
+    const capacity = (GRID.RESOLUTION + 1) * (chroma_step_count + 1) + 1;
     const lightness = new Float64Array(capacity);
     const chroma = new Float64Array(capacity);
     const luminance = new Float64Array(capacity);
@@ -101,12 +109,12 @@ function build_grid(source_rgb) {
     luminance[0] = calculate_relative_luminance(source_rgb);
     rgb.set(source_rgb, 0);
     let length = 1;
-    for (let lightness_step = 0; lightness_step <= GRID_RESOLUTION; lightness_step += 1) {
+    for (let lightness_step = 0; lightness_step <= GRID.RESOLUTION; lightness_step += 1) {
         for (let chroma_step = 0; chroma_step <= chroma_step_count; chroma_step += 1) {
-            const point = convert_to_rgb(lightness_step / GRID_RESOLUTION, chroma_step / GRID_RESOLUTION, hue);
+            const point = convert_to_rgb(lightness_step / GRID.RESOLUTION, chroma_step / GRID.RESOLUTION, hue);
             if (!point) continue;
-            lightness[length] = lightness_step / GRID_RESOLUTION;
-            chroma[length] = chroma_step / GRID_RESOLUTION;
+            lightness[length] = lightness_step / GRID.RESOLUTION;
+            chroma[length] = chroma_step / GRID.RESOLUTION;
             luminance[length] = calculate_relative_luminance(point);
             rgb.set(point, length * 3);
             length += 1;
@@ -153,7 +161,7 @@ function solve_emphasis(scheme_set, grid) {
         highlight_paper: calculate_relative_luminance(scheme.highlight_paper),
     }));
     return find_nearest_candidate(grid, (luminance) => scheme_list.every((scheme) => calculate_contrast(luminance, scheme.paper) >= scheme.text_contrast
-        && calculate_contrast(luminance, scheme.highlight_paper) >= CONTRAST_GRAPHICAL));
+        && calculate_contrast(luminance, scheme.highlight_paper) >= CONTRAST.GRAPHICAL));
 }
 
 function format_color(candidate, source) {
@@ -163,7 +171,7 @@ function format_color(candidate, source) {
 }
 
 export function solve(hue) {
-    const source_rgb = find_vivid_rgb(SOURCE_LIGHTNESS, hue);
+    const source_rgb = find_vivid_rgb(SOURCE.LIGHTNESS, hue);
     const grid = build_grid(source_rgb);
     const source = `rgb(${source_rgb.join(" ")})`;
     const light = solve_emphasis(FAMILY.light, grid);
