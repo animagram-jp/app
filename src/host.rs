@@ -38,6 +38,8 @@ pub enum Command {
     SetQueryParameter { value: String },
     SetTimeout { request: u32, delay_in_ms: u32 },
     Persist,
+    CreateCredential { request: u32, user: Vec<u8>, name: String, salt: Vec<u8> },
+    GetCredential { request: u32, allow: Vec<Vec<u8>>, salt: Vec<u8> },
     Connection { connection: u32, command: ConnectionCommand },
     Occupancy { name: String },
     Vacancy { name: String },
@@ -159,6 +161,8 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///         Command::SetQueryParameter { .. },
 ///         Command::SetTimeout { .. },
 ///         Command::Persist,
+///         Command::CreateCredential { .. },
+///         Command::GetCredential { .. },
 ///         Command::Connection { command: ConnectionCommand::Create { .. }, .. },
 ///         Command::Connection { command: ConnectionCommand::Negotiate, .. },
 ///         Command::Connection { command: ConnectionCommand::Description(_), .. },
@@ -195,6 +199,8 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::SetQueryParameter { value: String::new() },
 ///     Command::SetTimeout { request: 0, delay_in_ms: 0 },
 ///     Command::Persist,
+///     Command::CreateCredential { request: 0, user: Vec::new(), name: String::new(), salt: Vec::new() },
+///     Command::GetCredential { request: 0, allow: Vec::new(), salt: Vec::new() },
 ///     connection(ConnectionCommand::Create { configuration: String::new() }),
 ///     connection(ConnectionCommand::Negotiate),
 ///     connection(ConnectionCommand::Description(Description {
@@ -318,14 +324,30 @@ impl Output for Command {
                 delay_in_ms.encode(frame);
             }
             Command::Persist => frame.push(19),
+            Command::CreateCredential { request, ref user, ref name, ref salt } => {
+                frame.push(20);
+                request.encode(frame);
+                <[u8]>::encode(user, frame);
+                str::encode(name, frame);
+                <[u8]>::encode(salt, frame);
+            }
+            Command::GetCredential { request, ref allow, ref salt } => {
+                frame.push(21);
+                request.encode(frame);
+                u16::try_from(allow.len()).expect("allow length exceeds u16").encode(frame);
+                for identity in allow {
+                    <[u8]>::encode(identity, frame);
+                }
+                <[u8]>::encode(salt, frame);
+            }
             Command::Connection { connection, ref command } => {
                 frame.push(match *command {
-                    ConnectionCommand::Create { .. } => 20,
-                    ConnectionCommand::Negotiate => 21,
-                    ConnectionCommand::Description(_) => 22,
-                    ConnectionCommand::Candidate(_) => 23,
-                    ConnectionCommand::Data(_) => 24,
-                    ConnectionCommand::Discard => 25,
+                    ConnectionCommand::Create { .. } => 22,
+                    ConnectionCommand::Negotiate => 23,
+                    ConnectionCommand::Description(_) => 24,
+                    ConnectionCommand::Candidate(_) => 25,
+                    ConnectionCommand::Data(_) => 26,
+                    ConnectionCommand::Discard => 27,
                 });
                 connection.encode(frame);
                 match *command {
@@ -339,11 +361,11 @@ impl Output for Command {
                 }
             }
             Command::Occupancy { ref name } => {
-                frame.push(26);
+                frame.push(28);
                 str::encode(name, frame);
             }
             Command::Vacancy { ref name } => {
-                frame.push(27);
+                frame.push(29);
                 str::encode(name, frame);
             }
         }
@@ -535,6 +557,7 @@ crate::enumerate! {
 ///     (Attribute::Href as usize, "href"),
 ///     (Attribute::Lang as usize, "lang"),
 ///     (Attribute::Max as usize, "max"),
+///     (Attribute::Required as usize, "required"),
 ///     (Attribute::Src as usize, "src"),
 ///     (Attribute::Type as usize, "type"),
 /// ];
@@ -558,6 +581,7 @@ pub enum Attribute {
     Href,
     Lang,
     Max,
+    Required,
     Src,
     Type,
 }
@@ -1972,15 +1996,15 @@ mod wire_tests {
         let connection = |command| encode(Command::Connection { connection: 258, command });
         assert_eq!(
             connection(ConnectionCommand::Create { configuration: String::from("{}") }),
-            [20, 2, 1, 0, 0, 2, 0, b'{', b'}']
+            [22, 2, 1, 0, 0, 2, 0, b'{', b'}']
         );
-        assert_eq!(connection(ConnectionCommand::Negotiate), [21, 2, 1, 0, 0]);
+        assert_eq!(connection(ConnectionCommand::Negotiate), [23, 2, 1, 0, 0]);
         assert_eq!(
             connection(ConnectionCommand::Description(Description {
                 sdp_type: SdpType::Answer,
                 sdp:      String::from("v"),
             })),
-            [22, 2, 1, 0, 0, 2, 1, 0, b'v']
+            [24, 2, 1, 0, 0, 2, 1, 0, b'v']
         );
         assert_eq!(
             connection(ConnectionCommand::Candidate(Candidate {
@@ -1988,12 +2012,12 @@ mod wire_tests {
                 media_id:   String::from("0"),
                 candidate:  String::from("c"),
             })),
-            [23, 2, 1, 0, 0, 3, 0, 1, 0, b'0', 1, 0, b'c']
+            [25, 2, 1, 0, 0, 3, 0, 1, 0, b'0', 1, 0, b'c']
         );
-        assert_eq!(connection(ConnectionCommand::Data(vec![9, 8])), [24, 2, 1, 0, 0, 2, 0, 9, 8]);
-        assert_eq!(connection(ConnectionCommand::Discard), [25, 2, 1, 0, 0]);
-        assert_eq!(encode(Command::Occupancy { name: String::from("a") }), [26, 1, 0, b'a']);
-        assert_eq!(encode(Command::Vacancy { name: String::from("a") }), [27, 1, 0, b'a']);
+        assert_eq!(connection(ConnectionCommand::Data(vec![9, 8])), [26, 2, 1, 0, 0, 2, 0, 9, 8]);
+        assert_eq!(connection(ConnectionCommand::Discard), [27, 2, 1, 0, 0]);
+        assert_eq!(encode(Command::Occupancy { name: String::from("a") }), [28, 1, 0, b'a']);
+        assert_eq!(encode(Command::Vacancy { name: String::from("a") }), [29, 1, 0, b'a']);
         assert_eq!(
             encode(Command::Fetch {
                 request: 258,
@@ -2002,6 +2026,23 @@ mod wire_tests {
                 body:    vec![9, 8],
             }),
             [14, 2, 1, 0, 0, 3, 2, 0, b'/', b'a', 2, 0, 9, 8]
+        );
+        assert_eq!(
+            encode(Command::CreateCredential {
+                request: 258,
+                user:    vec![7],
+                name:    String::from("a"),
+                salt:    vec![9, 8],
+            }),
+            [20, 2, 1, 0, 0, 1, 0, 7, 1, 0, b'a', 2, 0, 9, 8]
+        );
+        assert_eq!(
+            encode(Command::GetCredential {
+                request: 258,
+                allow:   vec![vec![5], vec![6, 7]],
+                salt:    vec![9],
+            }),
+            [21, 2, 1, 0, 0, 2, 0, 1, 0, 5, 2, 0, 6, 7, 1, 0, 9]
         );
         assert_eq!(
             &panic[6..],

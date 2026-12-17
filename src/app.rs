@@ -22,7 +22,10 @@ use crate::calendar::handler::Handler;
 #[cfg(all(feature = "coc7th", not(feature = "calendar")))]
 use crate::coc7th::handler::Handler;
 #[cfg(feature = "vault")]
-use crate::event::{LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST};
+use crate::event::{
+    CREATE_CREDENTIAL_REQUEST, GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST,
+    REGISTER_REQUEST, WRAPPER_REQUEST,
+};
 use crate::{
     ColorScheme, Error, Input,
     arena::{APP, RUNNING, flush},
@@ -147,7 +150,12 @@ impl App {
             Event::Response(response)
                 if matches!(
                     response.request,
-                    LOGIN_REQUEST | LOGOUT_REQUEST | REGISTER_REQUEST
+                    LOGIN_REQUEST
+                        | LOGOUT_REQUEST
+                        | REGISTER_REQUEST
+                        | CREATE_CREDENTIAL_REQUEST
+                        | GET_CREDENTIAL_REQUEST
+                        | WRAPPER_REQUEST
                 ) =>
             {
                 handler.process_session(&response)

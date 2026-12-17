@@ -80,12 +80,12 @@ worker.js
 
 | `ConnectionCommand` | 識別子 | init.js | 中身 | ホストの操作 |
 |-|-|-|-|-|
-| `Create` | 20 | `CONNECTION_CREATE` | `configuration: String` | `RTCPeerConnection`とデータチャネルを作る |
-| `Negotiate` | 21 | `CONNECTION_NEGOTIATE` | なし | `setLocalDescription()`を呼び、結果を`Description`で返す |
-| `Description` | 22 | `CONNECTION_DESCRIPTION` | `Description` | `setRemoteDescription` |
-| `Candidate` | 23 | `CONNECTION_CANDIDATE` | `Candidate` | `addIceCandidate` |
-| `Data` | 24 | `CONNECTION_DATA` | `Vec<u8>` | `RTCDataChannel.send` |
-| `Discard` | 25 | `CONNECTION_DISCARD` | なし | `RTCPeerConnection.close()`。以後その`connection`のイベントを出さない |
+| `Create` | 22 | `CONNECTION_CREATE` | `configuration: String` | `RTCPeerConnection`とデータチャネルを作る |
+| `Negotiate` | 23 | `CONNECTION_NEGOTIATE` | なし | `setLocalDescription()`を呼び、結果を`Description`で返す |
+| `Description` | 24 | `CONNECTION_DESCRIPTION` | `Description` | `setRemoteDescription` |
+| `Candidate` | 25 | `CONNECTION_CANDIDATE` | `Candidate` | `addIceCandidate` |
+| `Data` | 26 | `CONNECTION_DATA` | `Vec<u8>` | `RTCDataChannel.send` |
+| `Discard` | 27 | `CONNECTION_DISCARD` | なし | `RTCPeerConnection.close()`。以後その`connection`のイベントを出さない |
 
 | `ConnectionEvent` | 識別子 | init.js | 中身 |
 |-|-|-|-|

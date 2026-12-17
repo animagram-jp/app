@@ -102,7 +102,7 @@ fn status(error: &Error) -> u16 {
         Error::Http(HttpError::Version) => STATUS_VERSION_NOT_SUPPORTED,
         Error::Account(AccountError::Unauthorized) => STATUS_UNAUTHORIZED,
         Error::Account(AccountError::NotAllowed) => STATUS_FORBIDDEN,
-        Error::Account(AccountError::AlreadyRegistered) => STATUS_CONFLICT,
+        Error::Account(AccountError::AlreadyRegistered | AccountError::Full) => STATUS_CONFLICT,
         Error::Account(AccountError::Record(_) | AccountError::Store(_)) => {
             STATUS_INTERNAL_SERVER_ERROR
         }

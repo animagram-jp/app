@@ -16,7 +16,9 @@ use crate::{
     FrameError, Input, Output, WireError,
     credential::{self, Key, from_hexadecimal, to_hexadecimal},
     file_store::{FileStore, FileStoreError},
-    server::{Action, Principal, Resource, http::is_token, meet::Kind, sync::Entry},
+    server::{
+        Action, Principal, Resource, event::Credential, http::is_token, meet::Kind, sync::Entry,
+    },
 };
 
 pub const COOKIE_LENGTH: usize = 32;
@@ -29,6 +31,7 @@ pub type Cookie = [u8; COOKIE_LENGTH];
 pub enum Request {
     Check,
     ChangePassword { current_key: Key, next_key: Key, wrapped_root: Vec<u8> },
+    AddWrapper { credential: Credential, wrapped_root: Vec<u8> },
     Poll,
     Signal { target: u64, kind: Kind, payload: Vec<u8> },
     Pull { store: String, since: u64 },
@@ -39,7 +42,9 @@ impl Request {
     pub fn access(&self, session: &Record) -> (Action, Resource) {
         match self {
             Self::Check => (Action::Read, Resource::Account(session.user)),
-            Self::ChangePassword { .. } => (Action::Write, Resource::Account(session.user)),
+            Self::ChangePassword { .. } | Self::AddWrapper { .. } => {
+                (Action::Write, Resource::Account(session.user))
+            }
             Self::Poll => (Action::Read, Resource::Peer(session.peer)),
             Self::Signal { .. } => (Action::Write, Resource::Peer(session.peer)),
             Self::Pull { store, .. } => {

@@ -96,13 +96,15 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
    └─ HKDF "store/{name}" ─▶ store_key ─▶ レコードごとの AEAD (XChaCha20-Poly1305)
 ```
 
+`root_key`は世代(`generation`、u8、1始まり)と対で扱う。包む平文は`[generation][root_key]`で、レコードは先頭の`generation`で復号に使う`root_key`を選ぶ。`root_key`を入れ替えるときは世代を1つ進め、全wrapperを包み直してレコードを再暗号化する。
+
 | 項目 | Mozilla Sync | 本設計 | 理由 |
 |-|-|-|-|
 | ストレッチ | PBKDF2 1000 回(quickStretch) | Argon2id、OWASP 推奨値 | 端末側の計算で辞書攻撃に対抗する。wasm の 128 MiB 上限内 |
 | salt | email から導出 | `HKDF(email)` | ログイン前のサーバー往復が不要で、ユーザー存在の照会口を作らない |
 | サーバー側ハッシュ | scrypt(authPW) | `HMAC(pepper, authentication_key)` | `authentication_key` は 256 bit の導出鍵で、推測する経路は端末側 Argon2 を通るしかない。サーバーでの再ストレッチは CPU を消費するだけで強度に寄与しない。pepper はプロセス管理側の credential として渡し、DB 単体の漏洩を無意味にする |
 | データ鍵 | kB を unwrapBKey で包む | `root_key` を `wrap_key` で包む | パスワード変更は包み直しだけで済み、データの再暗号化が不要 |
-| 暗号化 | AES-256-CBC + HMAC-SHA256(鍵は別々に導出) | XChaCha20-Poly1305(AEAD) | 暗号化と改ざん検知を 1 つの鍵・1 回の処理で行い、鍵の組み合わせ違いや MAC の検証漏れが起きない。nonce は 24 B の乱数で、複数端末が同じ鍵で生成しても衝突を考慮しなくてよい。`wrapped_root` とレコードは `nonce ‖ ciphertext ‖ tag` の形で保存し、レコードの AAD に `identifier` を含めることで別レコードへの差し替えを検出する |
+| 暗号化 | AES-256-CBC + HMAC-SHA256(鍵は別々に導出) | XChaCha20-Poly1305(AEAD) | 暗号化と改ざん検知を 1 つの鍵・1 回の処理で行い、鍵の組み合わせ違いや MAC の検証漏れが起きない。nonce は 24 B の乱数で、複数端末が同じ鍵で生成しても衝突を考慮しなくてよい。`wrapped_root` は `nonce ‖ ciphertext ‖ tag`、レコードは `generation ‖ nonce ‖ ciphertext ‖ tag` の形で保存し、レコードの AAD に `generation` と `identifier` を含めることで別レコードへの差し替えを検出する |
 
 サーバーが保証すること:
 
@@ -110,6 +112,29 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 - DB だけが漏れても、`verifier` は pepper 無しに検証できず、`wrapped_root` と暗号文は復号できない。
 - DB と pepper が両方漏れた場合の総当たりコストは、1 候補ごとに端末側 Argon2id 1 回である。
 - ログイン失敗の応答と所要時間を、ユーザー不在とパスワード不一致で揃える(不在時はダミーの検証子で HMAC を計算する)。
+
+## パスキー
+
+WebAuthnのPRF拡張の出力を、パスワードの`stretch`の代わりに使う。サーバーはWebAuthnの署名を検証せず、パスワードと同じく`verifier`と`wrapped_root`だけを扱う。
+
+```
+PRF(credential, salt = credential::PRF_SALT) (32 B, 認証器と端末のみ)
+   │ HKDF "extract"
+   ▼
+stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
+```
+
+| 項目 | 内容 |
+|-|-|
+| protocol | 1パスワード、2パスキー。wrapperごとに持つ |
+| wrapper | アカウント1に対して最大`account::WRAPPER_MAX`個。各wrapperが`protocol, identity, verifier, wrapped_root`を持ち、同じ`root_key`を包む。パスワードのwrapperは1個までで`identity`は空、パスキーはcredential ID(1〜`credential::IDENTITY_MAX` B、システム全体で一意) |
+| ログイン | protocol 1は`identity`にemailを入れ、emailから引く。protocol 2はcredential IDから引く。ダイアログの送信は1つで、パスワードが空で「作成」なしならprotocol 2を使う |
+| 有効化 | パスワードでのみ行う。パスキーはパスワードのセッションに`PUT /v1/account/wrapper`で足す |
+| 登録時のPRF | `create()`がPRF出力を返さない認証器では、続けて同じcredential IDで`get()`を呼ぶ |
+| challenge | 署名を検証しないので、端末の乱数で足りる |
+| 失効 | パスワード変更はパスワードのwrapperだけを差し替える。全wrapperの鍵を失うとデータを失う |
+| 復旧 | パスワードのwrapperを復旧用に残す。パスワードでセッションを得たら、その場でパスキーの追加(`create()`、`PUT /v1/account/wrapper`)を始める。追加の成否は追わない |
+| saltの入れ替え | 未実装。新しいsaltは新しいprotocol番号として足す。`get()`の`first`に新salt、`second`に旧saltを渡して1回の認証で両方の出力を得る。旧出力の鍵で`root_key`を開き、新出力の鍵で包んだwrapperを`PUT /v1/account/wrapper`で足す。旧wrapperの削除はwrapperの削除APIを待つ |
 
 # セッション
 
@@ -127,11 +152,12 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 | Method | Path | Body | Response | 前段 |
 |-|-|-|-|-|
 | GET | `/v1/health` | - | `[1: u8][uptime: u64]` | ループバックのみ許可 |
-| PUT | `/v1/account` | `[protocol: u8][email: str][authentication_key: 32][wrapped_root: bytes]` | 201 `[user: u32]`。403 未許可、409 有効化済み | lockout、form 制限 |
-| PUT | `/v1/session` | `[protocol: u8][email: str][authentication_key: 32]` | 200, `Set-Cookie`, `[user: u32][device: u16][peer: u64][wrapped_root: bytes]`。401 は不在と不一致で同一 | lockout、form 制限 |
+| PUT | `/v1/account` | `[protocol: u8][email: str][authentication_key: 32][wrapped_root: bytes]` | 201 `[user: u32]`。400 protocol 1以外、403 未許可、409 有効化済み | lockout、form 制限 |
+| PUT | `/v1/session` | `[protocol: u8][identity: bytes][authentication_key: 32]`。`identity`はprotocol 1でemail、2でcredential ID | 200, `Set-Cookie`, `[user: u32][device: u16][peer: u64][wrapped_root: bytes]`。401 は不在と不一致で同一 | lockout、form 制限 |
 | GET | `/v1/session` | - | 204 / 401 | `auth_request` 用 |
 | DELETE | `/v1/session` | - | 204 と Cookie 消去 / 401 | |
 | PUT | `/v1/account/password` | `[current: 32][next: 32][wrapped_root: bytes]` | 204 と Cookie 消去(全端末のセッションを失効) | lockout |
+| PUT | `/v1/account/wrapper` | `[protocol: u8][identity: bytes][authentication_key: 32][wrapped_root: bytes]`。protocolは2のみ | 204。409はcredential ID登録済みまたはwrapper数の上限 | lockout |
 | POST | `/v1/meet/poll` | - | `[count: u16]([from: u64][kind: u8][payload: bytes])*` | |
 | POST | `/v1/meet/signal` | `[target: u64][kind: u8][payload: bytes]` | 204。409 は相手の待ち行列が満杯 | |
 | GET | `/v1/meet/ice` | - | TURN 提供元の `iceServers` JSON | `auth_request` の後に提供元へ proxy。server は関与しない |
@@ -207,7 +233,7 @@ root_key (32 B 乱数、初回有効化時に端末が生成)
 
 | Path | Content |
 |-|-|
-| `{SERVER_DATA_PATH}/account.1.{snap,log}` | ユーザー、検証子、`wrapped_root`、端末 |
+| `{SERVER_DATA_PATH}/account.1.{snap,log}` | ユーザー、wrapper(検証子、`wrapped_root`)、端末 |
 | `{SERVER_DATA_PATH}/session.1.{snap,log}` | セッション(ハッシュ、期限) |
 | `{SERVER_DATA_PATH}/user/{user}/{store}.1.{snap,log}` | 同期レコード |
 

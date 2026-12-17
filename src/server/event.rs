@@ -32,7 +32,7 @@ pub enum Event {
 #[derive(Debug, PartialEq)]
 pub struct Credential {
     pub protocol:           u8,
-    pub email:              String,
+    pub identity:           Vec<u8>,
     pub authentication_key: Key,
 }
 
@@ -40,7 +40,7 @@ impl Input<'_> for Credential {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         Some(Self {
             protocol:           Input::decode(input)?,
-            email:              Input::decode(input)?,
+            identity:           Input::decode(input)?,
             authentication_key: Input::decode(input)?,
         })
     }
@@ -49,7 +49,7 @@ impl Input<'_> for Credential {
 #[derive(Debug, PartialEq)]
 pub enum Request {
     Health,
-    Activate { credential: Credential, wrapped_root: Vec<u8> },
+    Activate { email: String, credential: Credential, wrapped_root: Vec<u8> },
     Issue { credential: Credential },
     Revoke,
     Session(session::Request),
@@ -72,15 +72,27 @@ impl Event {
         let body = &mut { message.body };
         let request = match (message.method, segments.as_slice()) {
             (Method::Get, [API_VERSION, "health"]) => Request::Health,
-            (Method::Put, [API_VERSION, "account"]) => Request::Activate {
-                credential:   Input::decode(body)?,
-                wrapped_root: Input::decode(body)?,
-            },
+            (Method::Put, [API_VERSION, "account"]) => {
+                let protocol = u8::decode(body)?;
+                let email = Input::decode(body)?;
+                let authentication_key = Input::decode(body)?;
+                Request::Activate {
+                    email,
+                    credential: Credential { protocol, identity: Vec::new(), authentication_key },
+                    wrapped_root: Input::decode(body)?,
+                }
+            }
             (Method::Put, [API_VERSION, "session"]) => {
                 Request::Issue { credential: Input::decode(body)? }
             }
             (Method::Get, [API_VERSION, "session"]) => Request::Session(session::Request::Check),
             (Method::Delete, [API_VERSION, "session"]) => Request::Revoke,
+            (Method::Put, [API_VERSION, "account", "wrapper"]) => {
+                Request::Session(session::Request::AddWrapper {
+                    credential:   Input::decode(body)?,
+                    wrapped_root: Input::decode(body)?,
+                })
+            }
             (Method::Put, [API_VERSION, "account", "password"]) => {
                 Request::Session(session::Request::ChangePassword {
                     current_key:  Input::decode(body)?,
@@ -125,7 +137,7 @@ mod tests {
     use super::*;
     use crate::{
         Output,
-        credential::PROTOCOL,
+        credential::{PASSKEY_PROTOCOL, PROTOCOL},
         object::Identifier,
         server::{handler::Config, http::raw_request, session::CookiePath, sync::Flags},
     };
@@ -166,7 +178,7 @@ mod tests {
         [3u8; 32].encode(&mut body);
         let credential = Credential {
             protocol:           PROTOCOL,
-            email:              String::from("alice@example.jp"),
+            identity:           b"alice@example.jp".to_vec(),
             authentication_key: [3u8; 32],
         };
         assert_eq!(
@@ -181,6 +193,62 @@ mod tests {
             session(session::Request::Pull { store: String::from("calendar"), since: 9 })
         );
         assert_eq!(decode("POST", "/v1/sync/calendar/pull", &[0; 9]), None);
+    }
+
+    #[test]
+    fn an_activation_carries_no_identity_whatever_its_protocol() {
+        let body = |protocol: u8, identity: Option<&[u8]>| {
+            let mut body = Vec::new();
+            protocol.encode(&mut body);
+            "alice@example.jp".encode(&mut body);
+            [3u8; 32].encode(&mut body);
+            [7u8; 72][..].encode(&mut body);
+            if let Some(identity) = identity {
+                identity.encode(&mut body);
+            }
+            body
+        };
+        let activate = |protocol: u8| {
+            request(
+                Cookie::ZERO,
+                Request::Activate {
+                    email:        String::from("alice@example.jp"),
+                    credential:   Credential {
+                        protocol,
+                        identity: Vec::new(),
+                        authentication_key: [3u8; 32],
+                    },
+                    wrapped_root: [7u8; 72].to_vec(),
+                },
+            )
+        };
+        assert_eq!(decode("PUT", "/v1/account", &body(PROTOCOL, None)), activate(PROTOCOL));
+        assert_eq!(
+            decode("PUT", "/v1/account", &body(PASSKEY_PROTOCOL, None)),
+            activate(PASSKEY_PROTOCOL)
+        );
+        assert_eq!(decode("PUT", "/v1/account", &body(PROTOCOL, Some(b"id"))), None);
+        assert_eq!(decode("PUT", "/v1/account", &body(PASSKEY_PROTOCOL, Some(b"id"))), None);
+    }
+
+    #[test]
+    fn a_wrapper_needs_a_session() {
+        let mut body = Vec::new();
+        PASSKEY_PROTOCOL.encode(&mut body);
+        b"id"[..].encode(&mut body);
+        [3u8; 32].encode(&mut body);
+        [7u8; 72][..].encode(&mut body);
+        assert_eq!(
+            decode("PUT", "/v1/account/wrapper", &body),
+            session(session::Request::AddWrapper {
+                credential:   Credential {
+                    protocol:           PASSKEY_PROTOCOL,
+                    identity:           b"id".to_vec(),
+                    authentication_key: [3u8; 32],
+                },
+                wrapped_root: [7u8; 72].to_vec(),
+            })
+        );
     }
 
     #[test]
