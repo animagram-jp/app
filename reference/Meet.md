@@ -78,23 +78,23 @@ worker.js
 
 `Command::Connection { connection, command }`と`Event::Connection { connection, event }`が対になる。`Description`、`Candidate`、`Data`は両方にあり、中身の型も同じである。`Command`側は相手から届いたものをホストへ渡し、`Event`側は自分のホストが作ったものを受け取る。向きは`Command`か`Event`かで決まり、名前には入れない。
 
-| `ConnectionCommand` | 識別子 | init.js | 中身 | ホストの操作 |
-|-|-|-|-|-|
-| `Create` | 22 | `CONNECTION_CREATE` | `configuration: String` | `RTCPeerConnection`とデータチャネルを作る |
-| `Negotiate` | 23 | `CONNECTION_NEGOTIATE` | なし | `setLocalDescription()`を呼び、結果を`Description`で返す |
-| `Description` | 24 | `CONNECTION_DESCRIPTION` | `Description` | `setRemoteDescription` |
-| `Candidate` | 25 | `CONNECTION_CANDIDATE` | `Candidate` | `addIceCandidate` |
-| `Data` | 26 | `CONNECTION_DATA` | `Vec<u8>` | `RTCDataChannel.send` |
-| `Discard` | 27 | `CONNECTION_DISCARD` | なし | `RTCPeerConnection.close()`。以後その`connection`のイベントを出さない |
-
-| `ConnectionEvent` | 識別子 | init.js | 中身 |
+| `ConnectionCommand` | init.js | 中身 | ホストの操作 |
 |-|-|-|-|
-| `Description` | 12 | `CONNECTION_DESCRIPTION` | `Description` |
-| `Candidate` | 13 | `CONNECTION_CANDIDATE` | `Candidate` |
-| `Data` | 14 | `CONNECTION_DATA` | `Vec<u8>` |
-| `State` | 15 | `CONNECTION_STATE` | `ConnectionState` |
+| `Create` | `CONNECTION_CREATE` | `configuration: String` | `RTCPeerConnection`とデータチャネルを作る |
+| `Negotiate` | `CONNECTION_NEGOTIATE` | なし | `setLocalDescription()`を呼び、結果を`Description`で返す |
+| `Description` | `CONNECTION_DESCRIPTION` | `Description` | `setRemoteDescription` |
+| `Candidate` | `CONNECTION_CANDIDATE` | `Candidate` | `addIceCandidate` |
+| `Data` | `CONNECTION_DATA` | `Vec<u8>` | `RTCDataChannel.send` |
+| `Discard` | `CONNECTION_DISCARD` | なし | `RTCPeerConnection.close()`。以後その`connection`のイベントを出さない |
 
-フレームは`[識別子: u8][connection: u32][中身]`。
+| `ConnectionEvent` | init.js | 中身 |
+|-|-|-|
+| `Description` | `CONNECTION_DESCRIPTION` | `Description` |
+| `Candidate` | `CONNECTION_CANDIDATE` | `Candidate` |
+| `Data` | `CONNECTION_DATA` | `Vec<u8>` |
+| `State` | `CONNECTION_STATE` | `ConnectionState` |
+
+フレームは`[識別子: u8][connection: u32][中身]`。識別子の値はinit.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`を参照する。
 
 | 型 | レイアウト |
 |-|-|

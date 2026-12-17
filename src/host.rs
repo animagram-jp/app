@@ -1876,12 +1876,12 @@ mod wire_tests {
     #[test]
     fn commands_encode_to_their_documented_layouts() {
         let id = header_button_3();
-        let with_id = |command_identifier: u8, tail: &[u8]| {
-            let mut frame = vec![command_identifier];
-            frame.extend_from_slice(&id_bytes());
+        let framed = |name: &str, tail: &[u8]| {
+            let mut frame = vec![init_js::command(name)];
             frame.extend_from_slice(tail);
             frame
         };
+        let with_id = |name: &str, tail: &[u8]| framed(name, &[&id_bytes()[..], tail].concat());
         let encode = |command: Command| {
             let mut frame = Vec::new();
             command.encode(&mut frame);
@@ -1890,7 +1890,7 @@ mod wire_tests {
 
         assert_eq!(
             encode(Command::SetText { id: id.clone(), value: String::from("hi") }),
-            with_id(1, &[2, 0, b'h', b'i'])
+            with_id("SET_TEXT", &[2, 0, b'h', b'i'])
         );
         assert_eq!(
             encode(Command::SetAttribute {
@@ -1898,11 +1898,11 @@ mod wire_tests {
                 attribute: Attribute::Hidden,
                 value:     String::from("x"),
             }),
-            with_id(3, &[8, 0, 1, 0, b'x'])
+            with_id("SET_ATTRIBUTE", &[8, 0, 1, 0, b'x'])
         );
         assert_eq!(
             encode(Command::AddClass { id: id.clone(), value: ClassName::Show }),
-            with_id(5, &[2, 0])
+            with_id("ADD_CLASS", &[2, 0])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1910,7 +1910,7 @@ mod wire_tests {
                 property: StyleProperty::Width,
                 value:    StyleValue::Length(1.5, Unit::Px),
             }),
-            with_id(7, &[8, 0, 3, 0, 0, 192, 63, 3])
+            with_id("SET_STYLE", &[8, 0, 3, 0, 0, 192, 63, 3])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1918,7 +1918,7 @@ mod wire_tests {
                 property: StyleProperty::ZIndex,
                 value:    StyleValue::Integer(-1),
             }),
-            with_id(7, &[9, 0, 1, 255, 255, 255, 255])
+            with_id("SET_STYLE", &[9, 0, 1, 255, 255, 255, 255])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1926,7 +1926,7 @@ mod wire_tests {
                 property: StyleProperty::Cursor,
                 value:    StyleValue::Keyword(Keyword::Grab),
             }),
-            with_id(7, &[3, 0, 2, 3, 0])
+            with_id("SET_STYLE", &[3, 0, 2, 3, 0])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1934,7 +1934,7 @@ mod wire_tests {
                 property: StyleProperty::Background,
                 value:    StyleValue::Text(String::from("red")),
             }),
-            with_id(7, &[1, 0, 6, 3, 0, b'r', b'e', b'd'])
+            with_id("SET_STYLE", &[1, 0, 6, 3, 0, b'r', b'e', b'd'])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1945,7 +1945,7 @@ mod wire_tests {
                     StyleValue::Length(-2.5, Unit::Rem),
                 ]),
             }),
-            with_id(7, &[7, 0, 4, 2, 3, 0, 0, 192, 63, 3, 3, 0, 0, 32, 192, 4])
+            with_id("SET_STYLE", &[7, 0, 4, 2, 3, 0, 0, 192, 63, 3, 3, 0, 0, 32, 192, 4])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1953,24 +1953,24 @@ mod wire_tests {
                 property: StyleProperty::Height,
                 value:    StyleValue::Number(0.5),
             }),
-            with_id(7, &[6, 0, 5, 0, 0, 0, 63])
+            with_id("SET_STYLE", &[6, 0, 5, 0, 0, 0, 63])
         );
         assert_eq!(
             encode(Command::RemoveStyle { id: id.clone(), property: StyleProperty::Cursor }),
-            with_id(8, &[3, 0])
+            with_id("REMOVE_STYLE", &[3, 0])
         );
-        assert_eq!(encode(Command::Focus { id: id.clone() }), with_id(11, &[]));
+        assert_eq!(encode(Command::Focus { id: id.clone() }), with_id("FOCUS", &[]));
         assert_eq!(
             encode(Command::JsFn { id: id.clone(), name: FnName::ShowToast }),
-            with_id(12, &[6, 0])
+            with_id("JS_FN", &[6, 0])
         );
         assert_eq!(
             encode(Command::Error { error: Error::Event(EventError::Decode) }),
-            [13, 2, 2, 0, 1, 0, 0, 0]
+            framed("ERROR", &[2, 2, 0, 1, 0, 0, 0])
         );
         assert_eq!(
             encode(Command::Error { error: Error::Arena(ArenaError::CommandOverflow) }),
-            [13, 2, 1, 0, 1, 0, 0, 0]
+            framed("ERROR", &[2, 1, 0, 1, 0, 0, 0])
         );
         let panic = encode(Command::Error {
             error: Error::Panic(PanicError {
@@ -1978,33 +1978,36 @@ mod wire_tests {
                 message:  String::from("boom"),
             }),
         });
-        assert_eq!(&panic[..6], [13, 2, 3, 0, 1, 0]);
-        assert_eq!(encode(Command::Reload), [15]);
+        assert_eq!(&panic[..6], framed("ERROR", &[2, 3, 0, 1, 0]));
+        assert_eq!(encode(Command::Reload), framed("RELOAD", &[]));
         assert_eq!(
             encode(Command::ReadFile { id: id.clone(), request: 258 }),
-            with_id(16, &[2, 1, 0, 0])
+            with_id("READ_FILE", &[2, 1, 0, 0])
         );
         assert_eq!(
             encode(Command::SetQueryParameter { value: String::from("a=1") }),
-            [17, 3, 0, b'a', b'=', b'1']
+            framed("SET_QUERY_PARAMETER", &[3, 0, b'a', b'=', b'1'])
         );
         assert_eq!(
             encode(Command::SetTimeout { request: 258, delay_in_ms: 1500 }),
-            [18, 2, 1, 0, 0, 220, 5, 0, 0]
+            framed("SET_TIMEOUT", &[2, 1, 0, 0, 220, 5, 0, 0])
         );
-        assert_eq!(encode(Command::Persist), [19]);
+        assert_eq!(encode(Command::Persist), framed("PERSIST", &[]));
         let connection = |command| encode(Command::Connection { connection: 258, command });
         assert_eq!(
             connection(ConnectionCommand::Create { configuration: String::from("{}") }),
-            [22, 2, 1, 0, 0, 2, 0, b'{', b'}']
+            framed("CONNECTION_CREATE", &[2, 1, 0, 0, 2, 0, b'{', b'}'])
         );
-        assert_eq!(connection(ConnectionCommand::Negotiate), [23, 2, 1, 0, 0]);
+        assert_eq!(
+            connection(ConnectionCommand::Negotiate),
+            framed("CONNECTION_NEGOTIATE", &[2, 1, 0, 0])
+        );
         assert_eq!(
             connection(ConnectionCommand::Description(Description {
                 sdp_type: SdpType::Answer,
                 sdp:      String::from("v"),
             })),
-            [24, 2, 1, 0, 0, 2, 1, 0, b'v']
+            framed("CONNECTION_DESCRIPTION", &[2, 1, 0, 0, 2, 1, 0, b'v'])
         );
         assert_eq!(
             connection(ConnectionCommand::Candidate(Candidate {
@@ -2012,12 +2015,24 @@ mod wire_tests {
                 media_id:   String::from("0"),
                 candidate:  String::from("c"),
             })),
-            [25, 2, 1, 0, 0, 3, 0, 1, 0, b'0', 1, 0, b'c']
+            framed("CONNECTION_CANDIDATE", &[2, 1, 0, 0, 3, 0, 1, 0, b'0', 1, 0, b'c'])
         );
-        assert_eq!(connection(ConnectionCommand::Data(vec![9, 8])), [26, 2, 1, 0, 0, 2, 0, 9, 8]);
-        assert_eq!(connection(ConnectionCommand::Discard), [27, 2, 1, 0, 0]);
-        assert_eq!(encode(Command::Occupancy { name: String::from("a") }), [28, 1, 0, b'a']);
-        assert_eq!(encode(Command::Vacancy { name: String::from("a") }), [29, 1, 0, b'a']);
+        assert_eq!(
+            connection(ConnectionCommand::Data(vec![9, 8])),
+            framed("CONNECTION_DATA", &[2, 1, 0, 0, 2, 0, 9, 8])
+        );
+        assert_eq!(
+            connection(ConnectionCommand::Discard),
+            framed("CONNECTION_DISCARD", &[2, 1, 0, 0])
+        );
+        assert_eq!(
+            encode(Command::Occupancy { name: String::from("a") }),
+            framed("OCCUPANCY", &[1, 0, b'a'])
+        );
+        assert_eq!(
+            encode(Command::Vacancy { name: String::from("a") }),
+            framed("VACANCY", &[1, 0, b'a'])
+        );
         assert_eq!(
             encode(Command::Fetch {
                 request: 258,
@@ -2025,7 +2040,7 @@ mod wire_tests {
                 path:    String::from("/a"),
                 body:    vec![9, 8],
             }),
-            [14, 2, 1, 0, 0, 3, 2, 0, b'/', b'a', 2, 0, 9, 8]
+            framed("FETCH", &[2, 1, 0, 0, 3, 2, 0, b'/', b'a', 2, 0, 9, 8])
         );
         assert_eq!(
             encode(Command::CreateCredential {
@@ -2034,7 +2049,7 @@ mod wire_tests {
                 name:    String::from("a"),
                 salt:    vec![9, 8],
             }),
-            [20, 2, 1, 0, 0, 1, 0, 7, 1, 0, b'a', 2, 0, 9, 8]
+            framed("CREATE_CREDENTIAL", &[2, 1, 0, 0, 1, 0, 7, 1, 0, b'a', 2, 0, 9, 8])
         );
         assert_eq!(
             encode(Command::GetCredential {
@@ -2042,7 +2057,7 @@ mod wire_tests {
                 allow:   vec![vec![5], vec![6, 7]],
                 salt:    vec![9],
             }),
-            [21, 2, 1, 0, 0, 2, 0, 1, 0, 5, 2, 0, 6, 7, 1, 0, 9]
+            framed("GET_CREDENTIAL", &[2, 1, 0, 0, 2, 0, 1, 0, 5, 2, 0, 6, 7, 1, 0, 9])
         );
         assert_eq!(
             &panic[6..],
