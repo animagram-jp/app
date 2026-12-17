@@ -54,9 +54,9 @@ translations: none
 
 ```
 init.js (Window)
-  ├── Command.execute             CONNECTION_*を復号してjs/connection.jsの同名の関数へ渡す
+  ├── Command.execute             CONNECTION_*を復号してConnectionの同名のメソッドへ渡す
   ├── Host.queue                  イベントを順に、リングが空くのを待って書く
-  └── js/connection.js
+  └── Connection
         ├── create(connection, configuration)   new RTCPeerConnection(JSON.parse(configuration))
         ├── negotiate(connection)               setLocalDescription() → CONNECTION_DESCRIPTION
         ├── description(connection, sdp_type, sdp)                 setRemoteDescription
@@ -125,9 +125,9 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 `host`のdocテストが次を検査する。
 
 - `Command.IDENTIFIER` / `Event.IDENTIFIER`の並びが、Rustのパターンから作った名前の並びと一致する
-- arena.js、js/connection.js、init.jsのどこかで参照された`Command.IDENTIFIER.*` / `Event.IDENTIFIER.*`の集合が、定義の集合と一致する
-- `CONNECTION_*`の小文字が、js/connection.jsの`export function`と、init.jsの`Connection.*`の参照に、`bind`を加えた集合と一致する
-- js/connection.jsが`CONNECTION_STATE`に続けて書く文字列の集合が、`CONNECTION_STATE`の表と一致する
+- arena.js、init.jsのどこかで参照された`Command.IDENTIFIER.*` / `Event.IDENTIFIER.*`の集合が、定義の集合と一致する
+- `CONNECTION_*`の小文字が、init.jsの`Connection.*`の参照の集合と一致し、`class Connection`の`static`メソッドに含まれる
+- `Connection`が`CONNECTION_STATE`に続けて書く文字列の集合が、`CONNECTION_STATE`の表と一致する
 
 ## 状態
 
@@ -212,9 +212,9 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 
 main threadの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。workerの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。
 
-## js/connection.js
+## Connection
 
-- `export function`は`bind`と、`ConnectionCommand`のvariantと同名の6つである。`bind(Event, queue)`はinit.jsが起動時に1回呼び、`Event.IDENTIFIER`と`Host.queue`を渡す。
+- init.jsの`class Connection`である。`Command.execute`が呼ぶ`static`メソッドは、`ConnectionCommand`のvariantと同名の6つである。
 - `connection`ごとの操作(`create`、`negotiate`、`description`、`candidate`)はPromiseの鎖で直列に実行する。`candidate`は、先に出された`description`が終わってから実行される。
 - データチャネルは`createDataChannel("", { negotiated: true, id: 0 })`で両側が同じものを作る。`binaryType`は`arraybuffer`。文字列のメッセージを受けたら接続を捨てて`failed`を返す。
 - `addIceCandidate`の失敗は記録するだけで、接続は続ける。それ以外の操作の失敗は接続を捨てて`failed`を返す。`description`に`RTCPeerConnection`の状態と合わない`sdp_type`を渡した場合もこれに当たる。
@@ -286,7 +286,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 
 偽ホストは、両側が自分のdescriptionを作り、互いのdescriptionを持ち、互いのcandidateを1件以上受け取った時点で開く。
 
-リング、worker内の`Timeouts`の発火(`serve_event`)、js/connection.jsを通す自動テストは無い。
+リング、worker内の`Timeouts`の発火(`serve_event`)、`Connection`を通す自動テストは無い。
 
 ## 未達成
 

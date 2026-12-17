@@ -1,5 +1,4 @@
 import { bind as bind_style } from "./js/style.js?v={version}";
-import * as Connection from "./js/connection.js?v={version}";
 import {
     ARENA_SIZE, Arena, COMMAND_RING, EVENT_RING, Frame, TEXT_ENCODER,
     bytes, f32, f64, i32, str, u16, u32, u8,
@@ -768,9 +767,165 @@ class Host {
     }
 }
 
+const COMMAND_DATA_SIZE_MAX = 4194304;
+const EVENT_DATA_SIZE_MAX = 16777216;
+const BUFFERED_AMOUNT_LOW = 262144;
+const BUFFERED_AMOUNT_HIGH = 1048576;
+
+class Connection {
+    static entries = new Map();
+
+    static is_current(entry) {
+        return this.entries.get(entry.connection) === entry;
+    }
+
+    static emit(entry, identifier, ...fields) {
+        return host.queue(identifier, entry.connection, ...fields).catch((error) => {
+            console.warn("[connection] event:", entry.connection, error);
+            this.fail(entry);
+        });
+    }
+
+    static fail(entry) {
+        if (!this.is_current(entry)) return;
+        this.discard(entry.connection);
+        this.emit(entry, Event.IDENTIFIER.CONNECTION_STATE, "failed");
+    }
+
+    static run(entry, task) {
+        entry.chain = entry.chain
+            .then(() => (this.is_current(entry) ? task() : undefined))
+            .catch((error) => {
+                console.warn("[connection] failed:", entry.connection, error);
+                this.fail(entry);
+            });
+    }
+
+    static flush(entry) {
+        if (!this.is_current(entry)) return;
+        try {
+            while (entry.command_data.length > 0 && entry.channel.bufferedAmount <= BUFFERED_AMOUNT_HIGH) {
+                const data = entry.command_data.shift();
+                entry.command_data_size -= data.length;
+                entry.channel.send(data);
+            }
+        } catch (error) {
+            console.warn("[connection] data:", entry.connection, error);
+            this.fail(entry);
+        }
+    }
+
+    static create(connection, configuration) {
+        this.discard(connection);
+        const entry = {
+            connection,
+            peer: null,
+            channel: null,
+            command_data: [],
+            command_data_size: 0,
+            event_data_size: 0,
+            chain: Promise.resolve(),
+        };
+        this.entries.set(connection, entry);
+        this.run(entry, () => {
+            const peer = new RTCPeerConnection(configuration === "" ? {} : JSON.parse(configuration));
+            const channel = peer.createDataChannel("", { negotiated: true, id: 0 });
+            channel.binaryType = "arraybuffer";
+            channel.bufferedAmountLowThreshold = BUFFERED_AMOUNT_LOW;
+            entry.peer = peer;
+            entry.channel = channel;
+
+            peer.onicecandidate = ({ candidate }) => {
+                if (!candidate || candidate.candidate === "" || !this.is_current(entry)) return;
+                this.emit(
+                    entry, Event.IDENTIFIER.CONNECTION_CANDIDATE,
+                    candidate.sdpMLineIndex ?? 0, candidate.sdpMid ?? "", candidate.candidate,
+                );
+            };
+            peer.onconnectionstatechange = () => {
+                if (peer.connectionState === "failed") this.fail(entry);
+            };
+            channel.onopen = () => {
+                if (this.is_current(entry)) this.emit(entry, Event.IDENTIFIER.CONNECTION_STATE, "open");
+            };
+            channel.onclose = () => {
+                if (!this.is_current(entry)) return;
+                this.discard(connection);
+                this.emit(entry, Event.IDENTIFIER.CONNECTION_STATE, "closed");
+            };
+            channel.onmessage = ({ data }) => {
+                if (!this.is_current(entry)) return;
+                if (!(data instanceof ArrayBuffer)) {
+                    this.fail(entry);
+                    return;
+                }
+                const bytes = new Uint8Array(data);
+                entry.event_data_size += bytes.length;
+                if (entry.event_data_size > EVENT_DATA_SIZE_MAX) {
+                    console.warn("[connection] event data:", connection, entry.event_data_size);
+                    this.fail(entry);
+                    return;
+                }
+                this.emit(entry, Event.IDENTIFIER.CONNECTION_DATA, bytes).then(() => {
+                    entry.event_data_size -= bytes.length;
+                });
+            };
+            channel.onbufferedamountlow = () => this.flush(entry);
+        });
+    }
+
+    static negotiate(connection) {
+        const entry = this.entries.get(connection);
+        if (!entry) return;
+        this.run(entry, async () => {
+            await entry.peer.setLocalDescription();
+            if (!this.is_current(entry)) return;
+            const { type, sdp } = entry.peer.localDescription;
+            this.emit(entry, Event.IDENTIFIER.CONNECTION_DESCRIPTION, type, sdp);
+        });
+    }
+
+    static description(connection, sdp_type, sdp) {
+        const entry = this.entries.get(connection);
+        if (!entry) return;
+        this.run(entry, () => entry.peer.setRemoteDescription({ type: sdp_type, sdp }));
+    }
+
+    static candidate(connection, media_line, media_id, candidate) {
+        const entry = this.entries.get(connection);
+        if (!entry) return;
+        this.run(entry, async () => {
+            try {
+                await entry.peer.addIceCandidate({ sdpMLineIndex: media_line, sdpMid: media_id, candidate });
+            } catch (error) {
+                console.warn("[connection] candidate:", connection, error);
+            }
+        });
+    }
+
+    static data(connection, data) {
+        const entry = this.entries.get(connection);
+        if (!entry || entry.channel?.readyState !== "open") return;
+        if (entry.command_data_size + data.length > COMMAND_DATA_SIZE_MAX) {
+            console.warn("[connection] command data:", connection, entry.command_data_size + data.length);
+            this.fail(entry);
+            return;
+        }
+        entry.command_data.push(data);
+        entry.command_data_size += data.length;
+        this.flush(entry);
+    }
+
+    static discard(connection) {
+        const entry = this.entries.get(connection);
+        if (!entry) return;
+        this.entries.delete(connection);
+        entry.peer?.close();
+    }
+}
+
 const arena = new Arena();
 const host = new Host();
-Connection.bind(Event, (identifier, ...fields) => host.queue(identifier, ...fields));
 
 let composing_element = null;
 
