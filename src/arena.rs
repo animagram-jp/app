@@ -96,7 +96,7 @@ impl Arena {
     #[inline]
     fn counter_at(&self, start: usize, counter_offset: usize) -> &AtomicU32 {
         // SAFETY: `bytes` is `align(64)` and every `start` / `counter_offset` is a multiple
-        // of 64 inside `ARENA_SIZE` (const asserts above), so the pointer is in bounds and
+        // of 64 inside `Arena::SIZE` (const asserts above), so the pointer is in bounds and
         // 4-aligned. Counters are only ever accessed atomically, by Rust here and by JS
         // through `Atomics`, and the reference lives as long as `ARENA`.
         unsafe {
@@ -109,7 +109,7 @@ impl Arena {
             return None;
         }
         let pointer = (self.bytes.get() as *const u8).wrapping_add(start);
-        // SAFETY: `start <= end <= ARENA_SIZE` was checked, the static is zero-initialized,
+        // SAFETY: `start <= end <= Arena::SIZE` was checked, the static is zero-initialized,
         // and the ring protocol keeps the writer past the write counter while the reader
         // holds `[read, write)`, so the slice is not mutated during its lifetime.
         Some(unsafe { slice::from_raw_parts(pointer, end - start) })
@@ -128,7 +128,7 @@ impl Arena {
             return false;
         }
         let pointer = (self.bytes.get() as *mut u8).wrapping_add(start);
-        // SAFETY: `start + bytes.len() <= ARENA_SIZE` was checked, `bytes` is a Rust slice
+        // SAFETY: `start + bytes.len() <= Arena::SIZE` was checked, `bytes` is a Rust slice
         // outside the arena, and the ring protocol gives the writer exclusive use of
         // `[write, read)` until the write counter is published.
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len()) };
