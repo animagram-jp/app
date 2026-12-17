@@ -149,6 +149,9 @@ jobs:
               with:
                   tool: "cargo-about"
 
+            - name: "npm ci"
+              run: npm ci --prefix reference --ignore-scripts
+
             - name: "build"
               run: reference/build.sh
 

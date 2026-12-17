@@ -634,9 +634,7 @@ async function start() {
     const parameters = new URLSearchParams(location.search);
     if (parameters.has("eruda")) {
         const script = document.createElement("script");
-        script.src = "https://cdn.jsdelivr.net/npm/eruda@3.4.3/eruda.js";
-        script.integrity = "sha384-weDBY9jeIj4NqaiZF9f6PMAMMY4lIu+0CAI+TjBIE73RctCQOxDoEHltYnstRszI";
-        script.crossOrigin = "anonymous";
+        script.src = new URL("./js/eruda.js?v={version}", import.meta.url).href;
         script.onload = () => eruda.init();
         document.body.appendChild(script);
     }
