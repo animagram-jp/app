@@ -2817,7 +2817,13 @@ mod record_tests {
     use alloc::{string::ToString, vec};
 
     use super::*;
-    use crate::{Rng, parse};
+    use crate::{
+        Rng,
+        coc7th::handler::CHARACTER_STORE,
+        digest,
+        object::{Identifier, Record},
+        parse,
+    };
 
     fn sample() -> Investigator {
         let mut investigator = Investigator {
@@ -2849,6 +2855,16 @@ mod record_tests {
         });
         investigator.backstory[Backstory::Trait.index().unwrap()] = "低音声".to_string();
         investigator
+    }
+
+    #[test]
+    fn the_stored_layout_is_frozen_for_the_store_version() {
+        let mut record = Record::new(sample());
+        record.head.set(Identifier::from(7u128.to_le_bytes()));
+        assert_eq!(
+            (CHARACTER_STORE.version, record.to_bytes().len(), digest(&record.to_bytes())),
+            ("0.2", 435, 15_916_452_930_583_874_551)
+        );
     }
 
     #[test]

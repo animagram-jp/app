@@ -17,7 +17,10 @@ use self::gesture::{Gesture, Pointer};
 use crate::{
     ColorScheme, WireError,
     file_store::{FileStore, FileStoreError, StoreId},
-    host::{Command, ElementEvent, FullscreenEvent, VisibilityState},
+    host::{
+        Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
+        VisibilityState,
+    },
 };
 #[cfg(feature = "vault")]
 use crate::{
@@ -57,12 +60,28 @@ pub enum Event {
     /// A recognized gesture. Pushed by `dispatch` itself.
     Gesture(Gesture),
     Window(WindowEvent),
+    VisualViewport(VisualViewportEvent),
     ResponseChunk(ResponseChunk),
     Response(Response),
     StoreLost(StoreId),
     Timeout(u32),
     Persistent,
     BestEffort,
+    Connection {
+        connection: u32,
+        event:      ConnectionEvent,
+    },
+    Vacancy {
+        name: String,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ConnectionEvent {
+    Description(Description),
+    Candidate(Candidate),
+    Data(Vec<u8>),
+    State(ConnectionState),
 }
 
 pub type Opened<S> = Result<<S as FileStore>::Handle, FileStoreError>;
@@ -86,6 +105,12 @@ pub enum WindowEvent {
     PageHide,
     Visibility { state: VisibilityState },
     Fullscreen(FullscreenEvent),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum VisualViewportEvent {
+    Resize { width_in_px: f64, height_in_px: f64, scale: f64 },
+    Scroll { x_in_px: f64, y_in_px: f64 },
 }
 
 // === unlock ===
@@ -278,6 +303,13 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
+    fn process_visual_viewport(
+        &mut self,
+        _event: &VisualViewportEvent,
+    ) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
     fn process_visibility(&mut self, _state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
@@ -303,6 +335,14 @@ pub trait Handler: Sized {
     }
 
     fn process_persistent(&mut self) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_connection(
+        &mut self,
+        _connection: u32,
+        _event: ConnectionEvent,
+    ) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
@@ -477,7 +517,7 @@ pub trait Handler: Sized {
 }
 
 pub mod store {
-    use alloc::{vec, vec::Vec};
+    use alloc::{string::String, vec, vec::Vec};
     use core::{
         iter::Iterator,
         mem::take,
@@ -556,10 +596,30 @@ pub mod store {
         (events, vec![Command::Error { error: Error::FileStore(error) }])
     }
 
-    pub fn startup(id: StoreId, errors: &[Error]) -> Vec<Event> {
-        let retry =
-            errors.iter().any(|error| matches!(error, Error::FileStore(error) if retryable(error)));
-        if retry { vec![Event::StoreLost(id)] } else { vec![] }
+    pub fn startup(id: StoreId, errors: &[Error]) -> (Vec<Event>, Vec<Command>) {
+        let mut failures = errors.iter().filter_map(|error| match error {
+            Error::FileStore(error) => Some(error),
+            _ => None,
+        });
+        match failures.next() {
+            None => (vec![], vec![occupancy(id)]),
+            Some(first) if retryable(first) || failures.any(retryable) => {
+                (vec![Event::StoreLost(id)], vec![])
+            }
+            Some(_) => (vec![], vec![]),
+        }
+    }
+
+    pub fn tenancy(id: StoreId) -> String {
+        id.file("tenancy")
+    }
+
+    pub fn occupancy(id: StoreId) -> Command {
+        Command::Occupancy { name: tenancy(id) }
+    }
+
+    pub fn vacancy(id: StoreId) -> Command {
+        Command::Vacancy { name: tenancy(id) }
     }
 
     pub fn ids<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
@@ -568,6 +628,47 @@ pub mod store {
 
     pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
         ids::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
+    }
+    #[cfg(test)]
+    mod tests {
+        use alloc::string::String;
+
+        use super::*;
+        use crate::event::EventError;
+
+        const ID: StoreId = StoreId { name: "x", version: "0.0" };
+
+        #[test]
+        fn a_store_that_opened_is_occupied_and_one_that_may_open_later_is_lost() {
+            let failed = |error| Error::FileStore(error);
+            let busy = || failed(FileStoreError::NoModificationAllowed(String::new()));
+            let broken = || failed(FileStoreError::Unsupported(String::new()));
+
+            let (events, commands) = startup(ID, &[]);
+            assert!(events.is_empty());
+            assert_eq!(commands, [occupancy(ID)]);
+
+            let (events, commands) = startup(ID, &[Error::Event(EventError::Decode)]);
+            assert!(events.is_empty());
+            assert_eq!(commands, [occupancy(ID)]);
+
+            for errors in [vec![busy()], vec![broken(), busy()], vec![busy(), broken()]] {
+                let (events, commands) = startup(ID, &errors);
+                assert!(matches!(events[..], [Event::StoreLost(id)] if id.name == ID.name));
+                assert!(commands.is_empty());
+            }
+
+            let (events, commands) = startup(ID, &[broken()]);
+            assert!(events.is_empty());
+            assert!(commands.is_empty());
+        }
+
+        #[test]
+        fn occupancy_and_vacancy_name_the_same_tenancy() {
+            assert_eq!(tenancy(ID), "x.0.0.tenancy");
+            assert_eq!(occupancy(ID), Command::Occupancy { name: tenancy(ID) });
+            assert_eq!(vacancy(ID), Command::Vacancy { name: tenancy(ID) });
+        }
     }
 }
 

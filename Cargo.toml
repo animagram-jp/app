@@ -16,6 +16,11 @@ name = "server"
 path = "src/bin/server.rs"
 required-features = ["server"]
 
+[[test]]
+name = "host"
+path = "tests/host.rs"
+test = false
+
 [dependencies]
 arbitrary-int    = "2"
 argon2           = { version = "0.6", default-features = false, features = ["alloc"], optional = true }

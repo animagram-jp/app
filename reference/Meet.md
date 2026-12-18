@@ -18,376 +18,289 @@ translations: none
 
 | 用語 | 説明 |
 |-|-|
-| Offerer | P2P 接続を開始する側。SDP offer を生成する |
-| Answerer | offer を受け取り SDP answer を返す側 |
+| Offerer | P2P接続を開始する側。SDP offerを生成する |
+| Answerer | offerを受け取りSDP answerを返す側 |
 | SDP | Session Description Protocol。メディア形式・コーデック・ネットワーク情報を記述 |
-| ICE candidate | STUN/TURN 経由で取得した通信可能なアドレス候補 (IP:port + protocol) |
-| Trickle ICE | candidate が揃う前から順次サーバーへ送信して接続を早める手法 |
+| ICE candidate | STUN/TURN経由で取得した通信可能なアドレス候補(IP:port + protocol) |
+| Trickle ICE | candidateが揃う前から順次サーバーへ送信して接続を早める手法 |
 
 # ワイヤ
 
-サーバー側の経路と検査は [Server.md](./Server.md) の API 表と Meet 節に従う。
+サーバー側の経路と検査は[Server.md](./Server.md)のAPI表とMeet節に従う。
 
 | 経路 | リクエスト | レスポンス |
 |-|-|-|
 | `POST /v1/meet/poll` | なし | `[count: u16]([from: u64][kind: u8][payload: bytes])*` |
-| `POST /v1/meet/signal` | `[target: u64][kind: u8][payload: bytes]` | 204。409 は相手の待ち行列が満杯 |
-| `GET /v1/meet/ice` | なし | TURN 提供元の `iceServers` JSON。前段が `auth_request` の後に提供元へ proxy する |
+| `POST /v1/meet/signal` | `[target: u64][kind: u8][payload: bytes]` | 204。409は相手の待ち行列が満杯 |
+| `GET /v1/meet/ice` | なし | TURN提供元の`iceServers` JSON。前段が`auth_request`の後に提供元へproxyする |
+
+`payload`はサーバーから見ると`PAYLOAD_MAX`(16KiB)以下のバイト列で、中身は端末同士の取り決めである。
 
 | kind | payload |
 |-|-|
-| 1 offer | SDP 文字列 |
-| 2 answer | SDP 文字列 |
-| 3 candidate | `[media_line: u16][media_id: str][candidate: str]` |
+| 1 offer | `[from_connection: u32][to_connection: u32][SDP: 残り全部のUTF-8]`。`to_connection`は0 |
+| 2 answer | `[from_connection: u32][to_connection: u32][SDP: 残り全部のUTF-8]` |
+| 3 candidate | `[from_connection: u32][to_connection: u32][media_line: u16][media_id: str][candidate: str]` |
 
-`from` はサーバーがセッションの `peer` から埋める。`peer` はログインごとに発行される u64 で、相手の `peer` を知る経路はこの設計の範囲外。
-
-app 側では、この順序と表現への整合を `Command::Fetch` の組み立て直前(`Outgoing::encode`)と `Event::Response` のデコード直後(`Signal::decode`)でのみ取る。`Meet` の状態遷移は型付きの `Signal` / `Payload` だけを扱い、バイト列を見ない。
+- `from`はサーバーがセッションの`peer`から埋める。`peer`はログインごとに発行されるu64で、相手の`peer`を知る経路はこの設計の範囲外。
+- `from_connection`は送信側の`connection`(下記)。`to_connection`は送信側が知っている相手の`connection`で、知らないときは0。
+- `meet::Signal { peer, from_connection, to_connection, payload }`が、POSTの本体とpollの1件の両方を表す。`peer`はPOSTでは`target`、pollでは`from`の位置に入る。`kind`は`Payload::kind`が`payload`から決める。
+- app側では、この順序と表現への整合を`Command::Fetch`の組み立て直前(`Output for Signal`)と`Event::Response`のデコード直後(`meet::decode`)でのみ取る。`Meet`の状態遷移は`Signal`だけを扱い、バイト列を見ない。
+- `meet::decode`は`server::meet::encode`の対で、外側の枠が読める限り、中身が壊れたsignal(`kind`が0や未知、UTF-8でないSDP、余りのあるcandidate)を1件ずつ読み飛ばす。
 
 # Client
 
-`RTCPeerConnection` は Window にしか公開されておらず Worker からは生成できない。app の `Fetch` と同じく、wasm は `Command` を出すだけにして、`init.js` が WebRTC API を実行し、結果を `Event` で wasm へ返す。
+`RTCPeerConnection`はWindowにしか公開されておらずWorkerからは生成できない。appの`Fetch`と同じく、wasmは`Command`を出すだけにして、ホストがWebRTC APIを実行し、結果を`Event`でwasmへ返す。
 
 ```
 init.js (Window)
-  ├── fetch_request()            Command::Fetch → fetch → Event::ResponseChunk
-  ├── open_connection(peer, role)   GET /v1/meet/ice → new RTCPeerConnection
-  │     ├── onicecandidate       → Event::Candidate
-  │     ├── Offerer なら createOffer → setLocalDescription → Event::Description(offer)
-  │     └── onconnectionstatechange → Event::ConnectionState
-  ├── set_remote_description(peer, kind, sdp)
-  │     offer なら createAnswer → setLocalDescription → Event::Description(answer)
-  ├── add_candidate(peer, media_line, media_id, candidate)
-  ├── send_data(peer, data)      RTCDataChannel.send
-  └── close_connection(peer)
+  ├── Command.execute             CONNECTION_*を復号してConnectionの同名のメソッドへ渡す
+  ├── Host.queue                  イベントを順に、リングが空くのを待って書く
+  └── Connection
+        ├── create(connection, configuration)   new RTCPeerConnection(JSON.parse(configuration))
+        ├── negotiate(connection)               setLocalDescription() → CONNECTION_DESCRIPTION
+        ├── description(connection, sdp_type, sdp)                 setRemoteDescription
+        ├── candidate(connection, media_line, media_id, candidate)  addIceCandidate
+        ├── data(connection, data)              RTCDataChannel.send
+        └── discard(connection)                 RTCPeerConnection.close
 
 worker.js
-  └─ Wasm meet.rs (core + alloc)
-       ├── tick(now)                 POLL_INTERVAL ごとに Command::Fetch(POST /meet/poll)
-       ├── connect(peer)             Command::OpenConnection(Offerer)
-       ├── on_signal(Signal)         kind ごとに OpenConnection / SetRemoteDescription / AddCandidate
-       ├── on_description(peer, ..)  Command::Fetch(POST /meet/signal, Offer or Answer)
-       └── on_candidate(peer, ..)    Command::Fetch(POST /meet/signal, Candidate)
+  └─ Wasm meet.rs (core + alloc)  Meet
+       ├── start / offer / discard / send / is_open
+       ├── process_timeout(request, now)                期限切れの接続を捨て、iceとpollを出す
+       ├── process_response(response, now)              iceの応答を設定へ、pollの応答をsignalへ
+       └── process_connection(connection, event, now)   description / candidateをsignalへ、data / stateをNoticeへ
 ```
 
-## ICE 収集の流れ
+`Meet`は`event::Handler`の実装からこの3つの`process_*`を呼ばれる前提の部品で、calendarとcoc7thのhandlerにはまだ組み込まれていない。3つとも、自分の`request`や`connection`でないときは`None`を返す。
 
-1. `init.js` が `RTCPeerConnection` 生成前に `GET /v1/meet/ice` で `iceServers` を取得する
-2. `onicecandidate` で candidate を得るたびに `Event::Candidate` を wasm へ渡す (trickle ICE)
-3. wasm は受け取るたびに `Kind::Candidate` で `POST /v1/meet/signal` を出す
-4. 収集完了を待たない。相手の candidate は `poll` の都度 `AddCandidate` で追加する
+## host.rs
 
-## host.rs への追加
+`Command::Connection { connection, command }`と`Event::Connection { connection, event }`が対になる。`Description`、`Candidate`、`Data`は両方にあり、中身の型も同じである。`Command`側は相手から届いたものをホストへ渡し、`Event`側は自分のホストが作ったものを受け取る。向きは`Command`か`Event`かで決まり、名前には入れない。
 
-```rust
-pub enum Command {
-    Fetch { request: u32, method: Method, path: String, body: Vec<u8> },
-    OpenConnection { peer: u64, role: Role },
-    SetRemoteDescription { peer: u64, kind: Kind, sdp: String },
-    AddCandidate { peer: u64, media_line: u16, media_id: String, candidate: String },
-    SendData { peer: u64, data: Vec<u8> },
-    CloseConnection { peer: u64 },
-}
+| `ConnectionCommand` | init.js | 中身 | ホストの操作 |
+|-|-|-|-|
+| `Create` | `CONNECTION_CREATE` | `configuration: String` | `RTCPeerConnection`とデータチャネルを作る |
+| `Negotiate` | `CONNECTION_NEGOTIATE` | なし | `setLocalDescription()`を呼び、結果を`Description`で返す |
+| `Description` | `CONNECTION_DESCRIPTION` | `Description` | `setRemoteDescription` |
+| `Candidate` | `CONNECTION_CANDIDATE` | `Candidate` | `addIceCandidate` |
+| `Data` | `CONNECTION_DATA` | `Vec<u8>` | `RTCDataChannel.send` |
+| `Discard` | `CONNECTION_DISCARD` | なし | `RTCPeerConnection.close()`。以後その`connection`のイベントを出さない |
 
-pub enum Event {
-    Response(Response),
-    Description { peer: u64, kind: Kind, sdp: String },
-    Candidate { peer: u64, media_line: u16, media_id: String, candidate: String },
-    Data { peer: u64, data: Vec<u8> },
-    ConnectionState { peer: u64, state: ConnectionState },
-}
+| `ConnectionEvent` | init.js | 中身 |
+|-|-|-|
+| `Description` | `CONNECTION_DESCRIPTION` | `Description` |
+| `Candidate` | `CONNECTION_CANDIDATE` | `Candidate` |
+| `Data` | `CONNECTION_DATA` | `Vec<u8>` |
+| `State` | `CONNECTION_STATE` | `ConnectionState` |
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind {
-    Offer = 1,
-    Answer,
-    Candidate,
-}
+フレームは`[識別子: u8][connection: u32][中身]`。識別子の値はinit.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`を参照する。
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Role {
-    Offerer = 1,
-    Answerer,
-}
+| 型 | レイアウト |
+|-|-|
+| `Description` | `[sdp_type: u8][sdp: str]` |
+| `Candidate` | `[media_line: u16][media_id: str][candidate: str]` |
+| `SdpType` | 1 Offer、2 Answer |
+| `ConnectionState` | 1 Open、2 Closed、3 Failed |
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ConnectionState {
-    Connecting = 1,
-    Open,
-    Closed,
-    Failed,
-}
+`SdpType`と`ConnectionState`の0は`Other`で、init.jsの`SDP_TYPE` / `CONNECTION_STATE`とdocテストで突き合わせる。
 
-crate::wire_enum!(u8: Kind, Role, ConnectionState);
+- `configuration`は`RTCPeerConnection`の引数のJSONで、`GET /v1/meet/ice`の応答の本体をそのまま渡す。空文字列は引数なしと同じ。
+- `Negotiate`は、相手のdescriptionを渡す前ならofferを、offerを渡した後ならanswerを作る。どちらになるかは`RTCPeerConnection`の状態で決まり、コマンドには書かない。
+- `ConnectionState::Open`はデータチャネルが開いたこと、`Closed`は相手側から閉じられたこと、`Failed`はそれ以外の理由でホストが接続を捨てたことを表す。`Closed`と`Failed`のあと、ホストはその`connection`を持たない。
 
-impl Kind {
-    pub fn from_u8(value: u8) -> Option<Self> {
-        match value {
-            1 => Some(Self::Offer),
-            2 => Some(Self::Answer),
-            3 => Some(Self::Candidate),
-            _ => None,
-        }
-    }
-}
-```
+`connection`は`Meet`が`Create`のたびに振るidで、ホストは`peer`を知らない。`peer`から`connection`への対応は`Meet`だけが持つ。同じ相手と接続を作り直したあとに、捨てた側の`RTCPeerConnection`から遅れて届くイベントは、`connection`が一致しないので捨てられる。初期値は`Meet::new`に渡した時刻から作り、ページを読み込み直した前後で同じidが並ばないようにする。0は使わない。
 
-## meet.rs
+### 名前の照合
 
-```rust
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::address`が、パターンの`::`に続く名前をSCREAMING_SNAKEにして`_`で繋ぐ。
 
-use crate::{
-    host::{Command, ConnectionState, Kind, Method, Role},
-    Input, Output,
-};
+| Rust | init.js |
+|-|-|
+| `Command::SetText { .. }` | `Command.IDENTIFIER.SET_TEXT` |
+| `Command::Connection { command: ConnectionCommand::Create { .. }, .. }` | `Command.IDENTIFIER.CONNECTION_CREATE` |
+| `Event::Window(WindowEvent::Resize { .. })` | `Event.IDENTIFIER.WINDOW_RESIZE` |
+| `Event::Connection { event: ConnectionEvent::State(_), .. }` | `Event.IDENTIFIER.CONNECTION_STATE` |
 
-pub const POLL_INTERVAL: u64 = 2;
+`host`のdocテストが次を検査する。
 
-pub enum Payload {
-    Description(String),
-    Candidate { media_line: u16, media_id: String, candidate: String },
-}
+- `Command.IDENTIFIER` / `Event.IDENTIFIER`の並びが、Rustのパターンから作った名前の並びと一致する
+- arena.js、init.jsのどこかで参照された`Command.IDENTIFIER.*` / `Event.IDENTIFIER.*`の集合が、定義の集合と一致する
+- `CONNECTION_*`の小文字が、init.jsの`Connection.*`の参照の集合と一致し、`class Connection`の`static`メソッドに含まれる
+- `Connection`が`CONNECTION_STATE`に続けて書く文字列の集合が、`CONNECTION_STATE`の表と一致する
 
-pub struct Signal {
-    pub from: u64,
-    pub kind: Kind,
-    pub payload: Payload,
-}
+## 状態
 
-impl Input<'_> for Signal {
-    fn decode(input: &mut &[u8]) -> Option<Self> {
-        let from = u64::decode(input)?;
-        let kind = Kind::from_u8(u8::decode(input)?)?;
-        let mut bytes = <&[u8]>::decode(input)?;
-        let payload = match kind {
-            Kind::Offer | Kind::Answer => {
-                Payload::Description(String::from(core::str::from_utf8(bytes).ok()?))
-            }
-            Kind::Candidate => {
-                let media_line = u16::decode(&mut bytes)?;
-                let media_id = String::decode(&mut bytes)?;
-                let candidate = String::decode(&mut bytes)?;
-                bytes.is_empty().then_some(Payload::Candidate { media_line, media_id, candidate })?
-            }
-        };
-        Some(Self { from, kind, payload })
-    }
-}
+`Meet`は`peer`ごとに1本だけ接続を持つ。接続ごとに持つのは、自分の`connection`、相手の`connection`(`remote_connection`、相手のdescriptionを渡すまで0)、自分のdescriptionの`sdp_type`、`open`である。
 
-pub fn decode_polled(body: &[u8]) -> Vec<Signal> {
-    let mut rest = body;
-    let Some(count) = u16::decode(&mut rest) else { return Vec::new() };
-    (0..count).map_while(|_| Signal::decode(&mut rest)).collect()
-}
+| 入力 | 条件 | 動作 |
+|-|-|-|
+| `offer(peer)` | 設定(下記)がまだ無い | `peer`を覚え、設定が届いたときに実行する |
+| `offer(peer)` | - | 既存の接続を捨て、`Create`と`Negotiate`を出す(`sdp_type`はOffer) |
+| offer | 接続なし | `Create`、`Description`、`Negotiate`を出す(`sdp_type`はAnswer) |
+| offer | 自分の`sdp_type`がOfferで`open`でなく、かつ自分の`peer`が相手より小さい | 無視する |
+| offer | `from_connection`が`remote_connection`と一致 | 無視する |
+| offer | 上記以外で接続あり | 捨てて、接続なしの場合と同じ。`open`だったなら`Notice::State(peer, Closed)`を出す |
+| answer | 自分の`sdp_type`がOfferで`remote_connection`が0、かつ`to_connection`が自分の`connection` | `Description`を出す |
+| answer | 上記以外 | 無視する |
+| candidate | `from_connection`が`remote_connection`と一致 | `Candidate`を出す |
+| candidate | 上記以外 | 保留する(全体で`CANDIDATE_MAX`件、古い順に捨てる) |
+| `State(Open)` | - | `open`にして`Notice::State(peer, Open)`を出す |
+| `State(Closed)` / `State(Failed)` | - | 接続を捨てて`Notice::State(peer, 同じ値)`を出す |
+| `process_timeout` | `open`でないまま`OPEN_LIMIT_IN_MS`を経過 | 接続を捨てて`Notice::State(peer, Failed)`を出す |
 
-pub struct Outgoing<'a> {
-    pub target: u64,
-    pub kind: Kind,
-    pub payload: &'a Payload,
-}
+保留したcandidateは、その相手のanswerまたはofferを処理した直後に、`from_connection`が一致するものだけを`Candidate`にする。同じ相手の残りは、その時点で捨てる。
 
-impl Output for Outgoing<'_> {
-    fn encode(&self, output: &mut Vec<u8>) {
-        self.target.encode(output);
-        self.kind.encode(output);
-        let mut bytes = Vec::new();
-        match self.payload {
-            Payload::Description(sdp) => bytes.extend_from_slice(sdp.as_bytes()),
-            Payload::Candidate { media_line, media_id, candidate } => {
-                media_line.encode(&mut bytes);
-                str::encode(media_id, &mut bytes);
-                str::encode(candidate, &mut bytes);
-            }
-        }
-        <[u8]>::encode(&bytes, output);
-    }
-}
+これらの規則は、下の「ブラウザで確認した制約」に対応する。
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    Opening = 1,
-    Described,
-    Connected,
-    Closed,
-}
+- candidateの保留: `setRemoteDescription`の前の`addIceCandidate`は失敗する。`fetch`は並行に走るので、candidateのPOSTがofferやanswerのPOSTより先にサーバーへ届くことがある。
+- 作り直し:確立済みの`RTCPeerConnection`に、相手が新しく作った`RTCPeerConnection`のofferを渡しても、Chromiumでは繋がらない。
+- 双方offerの決着:両側が同時に`offer`すると、どちらも相手のofferを受け取る。`peer`の小さい側がOfferのまま続け、大きい側がAnswerに回る。
+- `connection`の照合:接続を作り直すと、前の`connection`に宛てたanswerやcandidateが遅れて届く。照合せずに渡すと、新しい接続に別の接続のanswerが入り、繋がらないまま期限切れを待つことになる。
 
-pub struct Peer {
-    pub role: Role,
-    pub phase: Phase,
-}
+## 失敗の扱い
 
-pub struct Meet {
-    peers: BTreeMap<u64, Peer>,
-    next_request: u32,
-    poll_request: Option<u32>,
-    polled_at: u64,
-}
+| 事象 | 動作 |
+|-|-|
+| iceの応答が200以外(0を含む)、またはUTF-8でない | 設定が無ければ空文字列を設定にする。あれば前の設定を使い続ける |
+| pollの応答が200以外(0を含む) | signalを処理しない。次の`process_timeout`で出し直す |
+| iceやpollの応答が`RESPONSE_LIMIT_IN_MS`経っても来ない | 次の`process_timeout`で出し直す |
+| offer / answerのPOSTが204以外(0、409を含む) | その接続が`open`でなければ捨てて`Notice::State(peer, Failed)`を出す |
+| candidateのPOSTが204以外 | 何もしない |
+| `Data`が不正(空、`last`が0と1以外、`MESSAGE_SIZE_MAX`超過) | 接続を捨てて`Notice::State(peer, Failed)`を出す |
 
-impl Meet {
-    pub const fn new() -> Self {
-        Self { peers: BTreeMap::new(), next_request: 1, poll_request: None, polled_at: 0 }
-    }
+- 401は`Meet`では扱わない。`process_response`が`Some`を返した`Response`の`status`を、呼び出し側が見る。
+- `Meet`は自分から接続し直さない。`Notice::State`の`Closed`か`Failed`を受けた側が、間を置いて`is_open(peer)`が`None`であることを確かめてから`offer(peer)`を呼ぶ。相手のofferに応じている最中に`offer`すると、その接続を自分で捨てることになる。
 
-    pub fn tick(&mut self, now: u64) -> Vec<Command> {
-        if self.poll_request.is_some() || now.saturating_sub(self.polled_at) < POLL_INTERVAL {
-            return Vec::new();
-        }
-        let request = self.issue();
-        self.poll_request = Some(request);
-        self.polled_at = now;
-        alloc::vec![Command::Fetch {
-            request,
-            method: Method::Post,
-            path: String::from("/meet/poll"),
-            body: Vec::new(),
-        }]
-    }
+## データ
 
-    pub fn connect(&mut self, peer: u64) -> Vec<Command> {
-        self.peers.insert(peer, Peer { role: Role::Offerer, phase: Phase::Opening });
-        alloc::vec![Command::OpenConnection { peer, role: Role::Offerer }]
-    }
+`send(peer, message)`は`message`を`[last: u8][chunk]`に分け、1つずつ`Data`を出す。`last`は最後が1、それ以外が0で、`RESPONSE_CHUNK`の`last`と同じ意味である。1つの`Data`は`DATA_SIZE_MAX`(16KiB)以下。受信側は`Assembly`で連結し、`last`が1のときに`Notice::Message(peer, message)`を出す。データチャネルは`ordered`かつ再送ありなので、順序と欠落は扱わない。
 
-    pub fn is_polled(&mut self, request: u32) -> bool {
-        if self.poll_request == Some(request) {
-            self.poll_request = None;
-            return true;
-        }
-        false
-    }
+| 定数 | 値 | 意味 |
+|-|-|-|
+| `DATA_SIZE_MAX` | 16384 | 1つの`Data`の最大バイト数(`last`を含む) |
+| `MESSAGE_SIZE_MAX` | 262144 | 1メッセージの最大バイト数。超えると`SendError::Oversized` |
 
-    pub fn on_signal(&mut self, signal: Signal) -> Vec<Command> {
-        let Signal { from, kind, payload } = signal;
-        match (kind, payload) {
-            (Kind::Offer, Payload::Description(sdp)) => {
-                self.peers.insert(from, Peer { role: Role::Answerer, phase: Phase::Opening });
-                alloc::vec![
-                    Command::OpenConnection { peer: from, role: Role::Answerer },
-                    Command::SetRemoteDescription { peer: from, kind, sdp },
-                ]
-            }
-            (Kind::Answer, Payload::Description(sdp)) => match self.peers.get_mut(&from) {
-                Some(peer) if peer.role == Role::Offerer => {
-                    peer.phase = Phase::Described;
-                    alloc::vec![Command::SetRemoteDescription { peer: from, kind, sdp }]
-                }
-                _ => Vec::new(),
-            },
-            (Kind::Candidate, Payload::Candidate { media_line, media_id, candidate }) => {
-                if !self.peers.contains_key(&from) {
-                    return Vec::new();
-                }
-                alloc::vec![Command::AddCandidate { peer: from, media_line, media_id, candidate }]
-            }
-            _ => Vec::new(),
-        }
-    }
+- `DATA_SIZE_MAX`はブラウザの上限ではなくリングの都合で決めている。`Data`は1つずつリングのフレームになり、フレームは`frame_max`(64KiB)以下、bytesの長さはu16である。`Ring::EVENT`(256KiB)に十数個が入る。
+- `open`でない相手への`send`は`SendError::NotOpen`。
+- ホストは`connection`ごとに、`Command`の`Data`の待ち行列を持つ。`RTCDataChannel.bufferedAmount`が`Connection.BUFFERED_AMOUNT.HIGH`(1MiB)を超えている間は`send`を呼ばず、`bufferedamountlow`(閾値`Connection.BUFFERED_AMOUNT.LOW`、256KiB)で再開する。待ち行列が`Connection.BACKLOG_COMMAND_SIZE_MAX`(4MiB)を超えると、その接続を捨てて`Failed`を返す。
+- ホストは`connection`ごとに、リングへ書けていない`Event`の`Data`の量を数える。`Connection.BACKLOG_EVENT_SIZE_MAX`(16MiB)を超えると、その接続を捨てて`Failed`を返す。
 
-    pub fn on_description(&mut self, peer: u64, kind: Kind, sdp: String) -> Vec<Command> {
-        if let Some(entry) = self.peers.get_mut(&peer) {
-            entry.phase = Phase::Described;
-        }
-        alloc::vec![self.signal(peer, kind, &Payload::Description(sdp))]
-    }
+## 設定とポーリング
 
-    pub fn on_candidate(
-        &mut self,
-        peer: u64,
-        media_line: u16,
-        media_id: String,
-        candidate: String,
-    ) -> Vec<Command> {
-        let payload = Payload::Candidate { media_line, media_id, candidate };
-        alloc::vec![self.signal(peer, Kind::Candidate, &payload)]
-    }
+`start`は`GET /api/v1/meet/ice`と`SetTimeout { request: TIMEOUT_REQUEST, delay_in_ms: POLL_INTERVAL_IN_MS }`を出す。iceの応答が届くと、その本体を`Create`の`configuration`に使う設定として持ち、最初のpollを出す。設定が無い間はpollを出さないので、signalは届かない。
 
-    pub fn on_connection_state(&mut self, peer: u64, state: ConnectionState) -> Vec<Command> {
-        let Some(entry) = self.peers.get_mut(&peer) else { return Vec::new() };
-        match state {
-            ConnectionState::Connecting => Vec::new(),
-            ConnectionState::Open => {
-                entry.phase = Phase::Connected;
-                Vec::new()
-            }
-            ConnectionState::Closed | ConnectionState::Failed => {
-                self.peers.remove(&peer);
-                alloc::vec![Command::CloseConnection { peer }]
-            }
-        }
-    }
+`process_timeout`は、応答待ちのpollが無ければ次のpollを出し、設定が`ICE_INTERVAL_IN_MS`より古ければiceを出し直し、`SetTimeout`を掛け直す。
 
-    fn signal(&mut self, target: u64, kind: Kind, payload: &Payload) -> Command {
-        let mut body = Vec::new();
-        Outgoing { target, kind, payload }.encode(&mut body);
-        Command::Fetch {
-            request: self.issue(),
-            method: Method::Post,
-            path: String::from("/meet/signal"),
-            body,
-        }
-    }
+| 定数 | 値 |
+|-|-|
+| `POLL_INTERVAL_IN_MS` | 2000 |
+| `ICE_INTERVAL_IN_MS` | 600000 |
+| `RESPONSE_LIMIT_IN_MS` | 30000 |
+| `OPEN_LIMIT_IN_MS` | 30000 |
+| `FETCH_REQUESTS` | `1 << 30`から`(1 << 30) + (1 << 16)`の手前まで。`Meet`が出す`Fetch`の`request` |
+| `TIMEOUT_REQUEST` | `1 << 30`。`SetTimeout`の`request` |
 
-    fn issue(&mut self) -> u32 {
-        let request = self.next_request;
-        self.next_request = self.next_request.wrapping_add(1).max(1);
-        request
-    }
-}
-```
+接続の確立には、offerとanswerがそれぞれ相手のpollを1回待つので、`POLL_INTERVAL_IN_MS`の2周期ぶん掛かる。
 
-`app.rs` は `Event::Response(response)` を受けたとき、`meet.is_polled(response.request)` かつ `status == 200` なら `decode_polled(&response.body)` の各 `Signal` を `meet.on_signal` に渡す。
+`SetTimeout`の時間源はビルドで変わる。
 
-## init.js
+| ビルド | `SetTimeout`の実行 |
+|-|-|
+| shared memory(worker) | `App::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`arena::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をworker内で処理する |
+| それ以外(main thread) | init.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
 
-```js
-const KIND_OFFER = 1;
-const KIND_ANSWER = 2;
-const connections = new Map();
+main threadの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。workerの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。
 
-async function open_connection(peer, role) {
-    const response = await fetch(`${API_BASE}/meet/ice`, { credentials: "same-origin" });
-    const { iceServers } = await response.json();
-    const connection = new RTCPeerConnection({ iceServers });
-    const channel = connection.createDataChannel("meet", { negotiated: true, id: 0 });
-    connections.set(peer, { connection, channel });
-    connection.onicecandidate = (e) => {
-        if (e.candidate) emit_candidate(peer, e.candidate.sdpMLineIndex, e.candidate.sdpMid, e.candidate.candidate);
-    };
-    connection.onconnectionstatechange = () => emit_connection_state(peer, connection.connectionState);
-    channel.onmessage = (e) => emit_data(peer, new Uint8Array(e.data));
-    if (role === ROLE_OFFERER) {
-        await connection.setLocalDescription(await connection.createOffer());
-        emit_description(peer, KIND_OFFER, connection.localDescription.sdp);
-    }
-}
+## Connection
 
-async function set_remote_description(peer, kind, sdp) {
-    const { connection } = connections.get(peer);
-    await connection.setRemoteDescription({ type: kind === KIND_OFFER ? "offer" : "answer", sdp });
-    if (kind === KIND_OFFER) {
-        await connection.setLocalDescription(await connection.createAnswer());
-        emit_description(peer, KIND_ANSWER, connection.localDescription.sdp);
-    }
-}
+- init.jsの`class Connection`である。`Command.execute`が呼ぶ`static`メソッドは、`ConnectionCommand`のvariantと同名の6つである。
+- `connection`ごとの操作(`create`、`negotiate`、`description`、`candidate`)はPromiseの鎖で直列に実行する。`candidate`は、先に出された`description`が終わってから実行される。
+- データチャネルは`createDataChannel("", { negotiated: true, id: 0 })`で両側が同じものを作る。`binaryType`は`arraybuffer`。文字列のメッセージを受けたら接続を捨てて`failed`を返す。
+- `addIceCandidate`の失敗は記録するだけで、接続は続ける。それ以外の操作の失敗は接続を捨てて`failed`を返す。`description`に`RTCPeerConnection`の状態と合わない`sdp_type`を渡した場合もこれに当たる。
+- `closed`と`failed`では、返す前に`RTCPeerConnection.close()`を呼んで登録を消す。`Meet`が続けて出す`Discard`は何もしない。
+- `RTCPeerConnection.connectionState`の`disconnected`は通知しない。`failed`と、データチャネルの`close`だけを終了として扱う。
 
-async function add_candidate(peer, media_line, media_id, candidate) {
-    const { connection } = connections.get(peer);
-    await connection.addIceCandidate({ sdpMLineIndex: media_line, sdpMid: media_id, candidate });
-}
-```
+`Host.queue(identifier, ...fields)`は、イベントを1本の待ち行列に積み、先頭から`Host.emit`で書く。リングが満杯なら`setTimeout(0)`のあとに同じイベントを書き直す。書けたときに解決し、符号化に失敗したときに拒否するPromiseを返す。`RESPONSE_CHUNK`、`PERSISTENT`、`BEST_EFFORT`、`CONNECTION_*`がこれを通る。
 
-## 未決
+## ブラウザで確認した制約
 
-- `setRemoteDescription` 前に届いた candidate の扱い。`init.js` で保留するか、wasm 側で `Phase::Described` まで溜めるか
-- 同一 `peer` から 2 本目の offer が来たときの扱い
-- `POLL_INTERVAL` の値と、長時間ポーリングへの差し替え時期
-- ホスト側の失敗からの復帰。`fetch` の status 0、`signal` の 409、`ConnectionState::Failed` のそれぞれで、再試行するか `peers` から外すか
-- `Phase` / `Role` をワイヤに出す必要が生じたときの `bit::field!` 化
+Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。Safariは確かめていない。
+
+| 項目 | Chromium 158 | Firefox 162 |
+|-|-|-|
+| `sctp.maxMessageSize`(同種同士) | 262144 | 1073741823 |
+| `sctp.maxMessageSize`(Chromium⇔Firefox) | 262144 | 262144 |
+| 1回の`send`で届く最大(同種同士) | 262144。262145以上は`send`がTypeErrorで、チャネルは開いたまま | 1048576まで確認 |
+| 送信待ちの上限 | `bufferedAmount`が16MiBに達すると`send`がOperationError | 128MiBを積んでも例外なし |
+| 引数なしの`setLocalDescription()` | offerもanswerも作る | 同左 |
+| `setRemoteDescription`前の`addIceCandidate` | InvalidStateError | InvalidStateError |
+| have-remote-offer中の2本目のoffer | 受理(置き換え) | 受理(置き換え) |
+| 確立済みの接続へ、相手の新しい`RTCPeerConnection`のoffer | `connecting`のまま繋がらない | 繋がる |
+| 双方offer | 暗黙のrollbackで受理 | 暗黙のrollbackで受理 |
+| 相手の`RTCPeerConnection.close()` | 数十msでデータチャネルの`close` | 同左 |
+
+非表示タブで200ms間隔の`setTimeout`が発火する間隔。
+
+| 条件 | main threadの`setTimeout` | workerの`setTimeout` | workerの`Atomics.wait`の時間切れ |
+|-|-|-|-|
+| 表示中 | 200ms | 200ms | 200ms |
+| 非表示0〜380秒(Firefox 162) | 1000ms | 200ms | 200ms |
+| 非表示0〜300秒(Chromium 158) | 1000ms | 200ms | 200ms |
+| 非表示300秒以降、`RTCPeerConnection`なし(Chromium 158) | 60000ms | 200ms | 200ms |
+| 非表示300秒以降、接続済みの`RTCPeerConnection`あり(Chromium 158、420秒まで) | 1000ms | 200ms | 200ms |
+
+## Test
+
+| テスト | 範囲 |
+|-|-|
+| `meet::tests::devices_mesh_after_losses_reloads_and_glare` | 2〜4台の`Meet`、`server::meet::Board`、偽ホストを仮想時刻で動かす。300 seed。feature `server`が要る |
+| `meet::tests`のほかのテスト | 設定が届くまでの`offer`の保留、設定の取得失敗と更新、重複したoffer、`open`でない相手への`send`、期限切れ |
+| `meet`のdocテスト | `Signal`と`decode`の往復、`split`と`Assembly`の往復 |
+| `host`のdocテスト | 上の「名前の照合」と、`SDP_TYPE` / `CONNECTION_STATE`とinit.jsの一致 |
+| `host::event_frame_tests` | `ConnectionEvent`4種のフレームの復号と、途中で切れたフレームの拒否 |
+| `host::wire_tests::commands_encode_to_their_documented_layouts` | `ConnectionCommand`6種のフレームのバイト列 |
+| `arena::ring_tests::timeouts_*`、`app::tests::held_timeouts_*` | `Timeouts`の保持と発火順 |
+
+シミュレーションは、最初の120秒に次を乱数で起こし、その後240秒は何も起こさずに、全ての組が`open`で、偽ホスト上でも相互に開いており、`Meet`の持つ接続と偽ホストの接続が一致することを確かめる。続けて0、1、`DATA_SIZE_MAX - 1`、`DATA_SIZE_MAX`、`MESSAGE_SIZE_MAX`バイトのメッセージを全方向に送り、届いた内容と順序を照合する。
+
+- 全端末が互いに`offer`する(双方offer)
+- `fetch`がサーバーに届く前、または応答が戻る前に失われる(status 0)。iceの取得も含む
+- `fetch`、ホストのイベント、`SetTimeout`の遅延と、`fetch`同士の追い越し
+- ページの読み込み直し(`Meet`と接続を捨てて作り直す。飛行中の`fetch`はサーバーに届く)
+- 確立の失敗(`State(Failed)`)と、開いている接続の切断
+- seedの4件に1件は、iceが404を返す
+
+偽ホストは、上の「ブラウザで確認した制約」に反するコマンドを表明で落とす。
+
+| 表明 | 対応する制約 |
+|-|-|
+| 同じ`connection`を2回`Create`しない | `connection`の一意性 |
+| `configuration`は空か、iceの応答と同じ | - |
+| 1本の接続に`Negotiate`は1回だけで、相手のanswerを渡した後には出さない | - |
+| 1本の接続に`Description`は1回だけ | 確立済みの接続への再offer |
+| offerは`Negotiate`の前の接続にだけ、answerはofferを作った接続にだけ渡す | 双方offer |
+| answerは、その接続のofferに対して作られたものである | `connection`の照合 |
+| `Candidate`は`Description`のあとで、その接続の相手が出したcandidateである | `setRemoteDescription`前の`addIceCandidate`、`connection`の照合 |
+| `Data`は`DATA_SIZE_MAX`以下 | - |
+
+偽ホストは、両側が自分のdescriptionを作り、互いのdescriptionを持ち、互いのcandidateを1件以上受け取った時点で開く。
+
+リング、worker内の`Timeouts`の発火(`serve_event`)、`Connection`を通す自動テストは無い。
+
+## 未達成
+
+- handlerへの組み込み。`Meet`を呼ぶhandlerが無く、相手の`peer`を知る経路も無い
+- `GET /v1/meet/ice`。serverは実装せず、前段に置く前提
+- `Data`を出す側への背圧。`send`を呼ぶ側は、ホストの待ち行列の空きを知る手段を持たない
+- `Host.queue`の再試行は`setTimeout(0)`で、非表示タブでは間引かれる
+- init.jsの`find_name` / `find_number`が、フィールドの型に対応する表を引いていることの照合
+- Safariでの確認
+- 長時間ポーリング、WebSocketへの差し替え([Server.md](./Server.md)のMeet節)
 
 # Cargo features
 
-WebRTC API は `init.js` が呼ぶので、app 側の `web-sys` に `Rtc*` の feature は追加しない。
+WebRTC APIはホストが呼ぶので、app側の`web-sys`に`Rtc*`のfeatureは追加しない。
 
 ```toml
 [features]

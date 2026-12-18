@@ -1,6 +1,6 @@
 import { bind as bind_style } from "./js/style.js?v={version}";
 import {
-    ARENA_SIZE, Arena, COMMAND_RING, EVENT_RING, Frame, TEXT_ENCODER,
+    Arena, Frame, Ring, TEXT_ENCODER,
     bytes, f32, f64, i32, str, u16, u32, u8,
 } from "./js/arena.js?v={version}";
 
@@ -35,11 +35,18 @@ class Command {
         PERSIST: 19,
         CREATE_CREDENTIAL: 20,
         GET_CREDENTIAL: 21,
+        CONNECTION_CREATE: 22,
+        CONNECTION_NEGOTIATE: 23,
+        CONNECTION_DESCRIPTION: 24,
+        CONNECTION_CANDIDATE: 25,
+        CONNECTION_DATA: 26,
+        CONNECTION_DISCARD: 27,
+        OCCUPANCY: 28,
+        VACANCY: 29,
     });
 
     /**
      * Decode and execute 1 command.
-     * The frame is decoded before the DOM is touched, since the DOM may re-enter `Host::drain`.
      *
      * @param {Frame} frame
      */
@@ -88,14 +95,61 @@ class Command {
             const request = u32.decode(frame);
             const user = bytes.decode(frame).slice();
             const name = str.decode(frame);
-            create_credential(request, user, name, bytes.decode(frame).slice());
+            Credential.create(request, user, name, bytes.decode(frame).slice());
             return;
         }
 
         if (identifier === Command.IDENTIFIER.GET_CREDENTIAL) {
             const request = u32.decode(frame);
             const allow = Array.from({ length: u16.decode(frame) }, () => bytes.decode(frame).slice());
-            get_credential(request, allow, bytes.decode(frame).slice());
+            Credential.get(request, allow, bytes.decode(frame).slice());
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.CONNECTION_CREATE) {
+            const connection = u32.decode(frame);
+            Connection.create(connection, str.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.CONNECTION_NEGOTIATE) {
+            Connection.negotiate(u32.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.CONNECTION_DESCRIPTION) {
+            const connection = u32.decode(frame);
+            const sdp_type = find_name(SDP_TYPE, u8.decode(frame));
+            Connection.description(connection, sdp_type, str.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.CONNECTION_CANDIDATE) {
+            const connection = u32.decode(frame);
+            const media_line = u16.decode(frame);
+            const media_id = str.decode(frame);
+            Connection.candidate(connection, media_line, media_id, str.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.CONNECTION_DATA) {
+            const connection = u32.decode(frame);
+            Connection.data(connection, bytes.decode(frame).slice());
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.CONNECTION_DISCARD) {
+            Connection.discard(u32.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.OCCUPANCY) {
+            occupancy(str.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.VACANCY) {
+            vacancy(str.decode(frame));
             return;
         }
 
@@ -137,15 +191,22 @@ class Command {
 class Event {
     static IDENTIFIER = Object.freeze({
         ELEMENT: 1,
-        RESIZE: 2,
-        SCROLL: 3,
-        VISIBILITY: 4,
+        WINDOW_RESIZE: 2,
+        WINDOW_SCROLL: 3,
+        WINDOW_VISIBILITY: 4,
         RESPONSE_CHUNK: 5,
-        FULLSCREEN: 6,
-        PAGE_HIDE: 8,
+        WINDOW_FULLSCREEN: 6,
+        WINDOW_PAGE_HIDE: 8,
         TIMEOUT: 9,
         PERSISTENT: 10,
         BEST_EFFORT: 11,
+        CONNECTION_DESCRIPTION: 12,
+        CONNECTION_CANDIDATE: 13,
+        CONNECTION_DATA: 14,
+        CONNECTION_STATE: 15,
+        VACANCY: 16,
+        VISUAL_VIEWPORT_RESIZE: 17,
+        VISUAL_VIEWPORT_SCROLL: 18,
     });
 
     /**
@@ -181,14 +242,15 @@ class Event {
                 u32.encode(frame, event.pointerId ?? 0);
                 break;
             }
-            case Event.IDENTIFIER.RESIZE:
-            case Event.IDENTIFIER.SCROLL: {
+            case Event.IDENTIFIER.WINDOW_RESIZE:
+            case Event.IDENTIFIER.WINDOW_SCROLL:
+            case Event.IDENTIFIER.VISUAL_VIEWPORT_SCROLL: {
                 const [x, y] = fields;
                 f32.encode(frame, x);
                 f32.encode(frame, y);
                 break;
             }
-            case Event.IDENTIFIER.VISIBILITY: u8.encode(frame, find_number(VISIBILITY_STATE, fields[0])); break;
+            case Event.IDENTIFIER.WINDOW_VISIBILITY: u8.encode(frame, find_number(VISIBILITY_STATE, fields[0])); break;
             case Event.IDENTIFIER.RESPONSE_CHUNK: {
                 const [request, status, last, chunk] = fields;
                 u32.encode(frame, request);
@@ -197,27 +259,51 @@ class Event {
                 bytes.encode(frame, chunk);
                 break;
             }
-            case Event.IDENTIFIER.FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
-            case Event.IDENTIFIER.PAGE_HIDE: break;
+            case Event.IDENTIFIER.WINDOW_FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
+            case Event.IDENTIFIER.WINDOW_PAGE_HIDE: break;
             case Event.IDENTIFIER.TIMEOUT: u32.encode(frame, fields[0]); break;
             case Event.IDENTIFIER.PERSISTENT: break;
             case Event.IDENTIFIER.BEST_EFFORT: break;
+            case Event.IDENTIFIER.CONNECTION_DESCRIPTION: {
+                const [connection, sdp_type, sdp] = fields;
+                u32.encode(frame, connection);
+                u8.encode(frame, find_number(SDP_TYPE, sdp_type));
+                str.encode(frame, sdp);
+                break;
+            }
+            case Event.IDENTIFIER.CONNECTION_CANDIDATE: {
+                const [connection, media_line, media_id, candidate] = fields;
+                u32.encode(frame, connection);
+                u16.encode(frame, media_line);
+                str.encode(frame, media_id);
+                str.encode(frame, candidate);
+                break;
+            }
+            case Event.IDENTIFIER.CONNECTION_DATA: {
+                const [connection, data] = fields;
+                u32.encode(frame, connection);
+                bytes.encode(frame, data);
+                break;
+            }
+            case Event.IDENTIFIER.CONNECTION_STATE: {
+                const [connection, state] = fields;
+                u32.encode(frame, connection);
+                u8.encode(frame, find_number(CONNECTION_STATE, state));
+                break;
+            }
+            case Event.IDENTIFIER.VACANCY: str.encode(frame, fields[0]); break;
+            case Event.IDENTIFIER.VISUAL_VIEWPORT_RESIZE: {
+                const [width, height, scale] = fields;
+                f32.encode(frame, width);
+                f32.encode(frame, height);
+                f32.encode(frame, scale);
+                break;
+            }
             default: throw new RangeError(`identifier: ${identifier}`);
         }
         return frame.head();
     }
 }
-
-const RELOAD_LOG_KEY = "app:reload-log";
-const RELOAD_WINDOW_IN_MS = 60000;
-const RELOAD_LIMIT = 3;
-
-/**
- * 128MiB = 2048 pages
- */
-const MEMORY_MAXIMUM_PAGES = 2048;
-const CHALLENGE_LENGTH = 32;
-const CREDENTIAL_ALGORITHM = [-8, -7, -257];
 
 const POINTER_BUTTON = [
     "main",
@@ -471,6 +557,19 @@ const METHOD = [
     "PUT",
 ];
 
+const SDP_TYPE = [
+    null,
+    "offer",
+    "answer",
+];
+
+const CONNECTION_STATE = [
+    null,
+    "open",
+    "closed",
+    "failed",
+];
+
 const KEYWORD = [
     null,
     "default",
@@ -574,26 +673,35 @@ function find_number(table, name) {
 
 class Host {
     process_event = null;
-    event_frame = new Uint8Array(EVENT_RING.frame_max);
-    command_frame = new Uint8Array(COMMAND_RING.frame_max);
+    event_frame = new Uint8Array(Ring.EVENT.frame_max);
+    command_frame = new Uint8Array(Ring.COMMAND.frame_max);
+    draining = false;
+    queued = [];
+    queue_serving = false;
 
     drain() {
-        for (;;) {
-            const length = arena.read_ring(COMMAND_RING, this.command_frame);
-            if (length === 0) return;
-            try {
-                Command.execute(new Frame(this.command_frame.subarray(0, length)));
-            } catch (error) {
-                console.error("[host] command:", error);
+        if (this.draining) return;
+        this.draining = true;
+        try {
+            for (;;) {
+                const length = arena.read_ring(Ring.COMMAND, this.command_frame);
+                if (length === 0) return;
+                try {
+                    Command.execute(new Frame(this.command_frame.subarray(0, length)));
+                } catch (error) {
+                    console.error("[host] command:", error);
+                }
             }
+        } finally {
+            this.draining = false;
         }
     }
 
     async serve() {
         for (;;) {
-            const write = arena.get_write_count(COMMAND_RING);
+            const write = arena.get_write_count(Ring.COMMAND);
             this.drain();
-            await arena.wait(COMMAND_RING, write);
+            await arena.wait(Ring.COMMAND, write);
         }
     }
 
@@ -607,14 +715,202 @@ class Host {
     emit(identifier, ...fields) {
         const frame = Event.encode(this.event_frame, identifier, ...fields);
         if (frame === undefined) return true;
-        if (!arena.write_ring(EVENT_RING, frame)) return false;
+        if (!arena.write_ring(Ring.EVENT, frame)) return false;
 
-        arena.notify(EVENT_RING);
+        arena.notify(Ring.EVENT);
         if (this.process_event) {
             this.process_event();
             this.drain();
         }
         return true;
+    }
+
+    queue(identifier, ...fields) {
+        return new Promise((resolve, reject) => {
+            this.queued.push([identifier, fields, resolve, reject]);
+            this.serve_queue();
+        });
+    }
+
+    async serve_queue() {
+        if (this.queue_serving) return;
+        this.queue_serving = true;
+        while (this.queued.length > 0) {
+            const [identifier, fields, resolve, reject] = this.queued[0];
+            let written;
+            try {
+                written = this.emit(identifier, ...fields);
+            } catch (error) {
+                this.queued.shift();
+                reject(error);
+                continue;
+            }
+            if (written) {
+                this.queued.shift();
+                resolve();
+            } else {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+        }
+        this.queue_serving = false;
+    }
+}
+
+class Connection {
+    static BACKLOG_COMMAND_SIZE_MAX = 4194304;
+    static BACKLOG_EVENT_SIZE_MAX = 16777216;
+    static BUFFERED_AMOUNT = Object.freeze({
+        LOW: 262144,
+        HIGH: 1048576,
+    });
+    static entries = new Map();
+
+    static is_current(entry) {
+        return this.entries.get(entry.connection) === entry;
+    }
+
+    static emit(entry, identifier, ...fields) {
+        return host.queue(identifier, entry.connection, ...fields).catch((error) => {
+            console.warn("[connection] event:", entry.connection, error);
+            this.fail(entry);
+        });
+    }
+
+    static fail(entry) {
+        if (!this.is_current(entry)) return;
+        this.discard(entry.connection);
+        this.emit(entry, Event.IDENTIFIER.CONNECTION_STATE, "failed");
+    }
+
+    static run(entry, task) {
+        entry.chain = entry.chain
+            .then(() => (this.is_current(entry) ? task() : undefined))
+            .catch((error) => {
+                console.warn("[connection] failed:", entry.connection, error);
+                this.fail(entry);
+            });
+    }
+
+    static flush(entry) {
+        if (!this.is_current(entry)) return;
+        try {
+            while (entry.backlog_command.length > 0 && entry.channel.bufferedAmount <= this.BUFFERED_AMOUNT.HIGH) {
+                const data = entry.backlog_command.shift();
+                entry.backlog_command_size -= data.length;
+                entry.channel.send(data);
+            }
+        } catch (error) {
+            console.warn("[connection] data:", entry.connection, error);
+            this.fail(entry);
+        }
+    }
+
+    static create(connection, configuration) {
+        this.discard(connection);
+        const entry = {
+            connection,
+            peer: null,
+            channel: null,
+            backlog_command: [],
+            backlog_command_size: 0,
+            backlog_event_size: 0,
+            chain: Promise.resolve(),
+        };
+        this.entries.set(connection, entry);
+        this.run(entry, () => {
+            const peer = new RTCPeerConnection(configuration === "" ? {} : JSON.parse(configuration));
+            const channel = peer.createDataChannel("", { negotiated: true, id: 0 });
+            channel.binaryType = "arraybuffer";
+            channel.bufferedAmountLowThreshold = this.BUFFERED_AMOUNT.LOW;
+            entry.peer = peer;
+            entry.channel = channel;
+
+            peer.onicecandidate = ({ candidate }) => {
+                if (!candidate || candidate.candidate === "" || !this.is_current(entry)) return;
+                this.emit(
+                    entry, Event.IDENTIFIER.CONNECTION_CANDIDATE,
+                    candidate.sdpMLineIndex ?? 0, candidate.sdpMid ?? "", candidate.candidate,
+                );
+            };
+            peer.onconnectionstatechange = () => {
+                if (peer.connectionState === "failed") this.fail(entry);
+            };
+            channel.onopen = () => {
+                if (this.is_current(entry)) this.emit(entry, Event.IDENTIFIER.CONNECTION_STATE, "open");
+            };
+            channel.onclose = () => {
+                if (!this.is_current(entry)) return;
+                this.discard(connection);
+                this.emit(entry, Event.IDENTIFIER.CONNECTION_STATE, "closed");
+            };
+            channel.onmessage = ({ data }) => {
+                if (!this.is_current(entry)) return;
+                if (!(data instanceof ArrayBuffer)) {
+                    this.fail(entry);
+                    return;
+                }
+                const bytes = new Uint8Array(data);
+                entry.backlog_event_size += bytes.length;
+                if (entry.backlog_event_size > this.BACKLOG_EVENT_SIZE_MAX) {
+                    console.warn("[connection] event backlog:", connection, entry.backlog_event_size);
+                    this.fail(entry);
+                    return;
+                }
+                this.emit(entry, Event.IDENTIFIER.CONNECTION_DATA, bytes).then(() => {
+                    entry.backlog_event_size -= bytes.length;
+                });
+            };
+            channel.onbufferedamountlow = () => this.flush(entry);
+        });
+    }
+
+    static negotiate(connection) {
+        const entry = this.entries.get(connection);
+        if (!entry) return;
+        this.run(entry, async () => {
+            await entry.peer.setLocalDescription();
+            if (!this.is_current(entry)) return;
+            const { type, sdp } = entry.peer.localDescription;
+            this.emit(entry, Event.IDENTIFIER.CONNECTION_DESCRIPTION, type, sdp);
+        });
+    }
+
+    static description(connection, sdp_type, sdp) {
+        const entry = this.entries.get(connection);
+        if (!entry) return;
+        this.run(entry, () => entry.peer.setRemoteDescription({ type: sdp_type, sdp }));
+    }
+
+    static candidate(connection, media_line, media_id, candidate) {
+        const entry = this.entries.get(connection);
+        if (!entry) return;
+        this.run(entry, async () => {
+            try {
+                await entry.peer.addIceCandidate({ sdpMLineIndex: media_line, sdpMid: media_id, candidate });
+            } catch (error) {
+                console.warn("[connection] candidate:", connection, error);
+            }
+        });
+    }
+
+    static data(connection, data) {
+        const entry = this.entries.get(connection);
+        if (!entry || entry.channel?.readyState !== "open") return;
+        if (entry.backlog_command_size + data.length > this.BACKLOG_COMMAND_SIZE_MAX) {
+            console.warn("[connection] command backlog:", connection, entry.backlog_command_size + data.length);
+            this.fail(entry);
+            return;
+        }
+        entry.backlog_command.push(data);
+        entry.backlog_command_size += data.length;
+        this.flush(entry);
+    }
+
+    static discard(connection) {
+        const entry = this.entries.get(connection);
+        if (!entry) return;
+        this.entries.delete(connection);
+        entry.peer?.close();
     }
 }
 
@@ -663,7 +959,7 @@ async function start() {
         return;
     }
 
-    if (!crossOriginIsolated) {
+    if (typeof SharedArrayBuffer === "undefined") {
         try_recover_to_worker_thread().then((reloading) => {
             if (!reloading) console.error("[init] cross-origin isolation unavailable");
         });
@@ -671,8 +967,8 @@ async function start() {
     }
 
     arena.memory = new WebAssembly.Memory({
-        initial: Math.ceil(ARENA_SIZE / 65536) + 256,
-        maximum: MEMORY_MAXIMUM_PAGES,
+        initial: Math.ceil(Arena.SIZE / 65536) + 256,
+        maximum: Arena.MEMORY_MAXIMUM,
         shared: true,
     });
     let serving = false;
@@ -723,6 +1019,7 @@ function read_environment() {
         -new Date().getTimezoneOffset(),
         preferred_color_scheme(),
         location.search.slice(1),
+        find_number(VISIBILITY_STATE, document.visibilityState),
     ];
 }
 
@@ -751,16 +1048,19 @@ function remove_attribute(element, name) {
 }
 
 function reload() {
+    const log_key = "app:reload-log";
+    const window_in_ms = 60000;
+    const limit = 3;
     try {
         const now_in_ms = Date.now();
-        const log = JSON.parse(sessionStorage.getItem(RELOAD_LOG_KEY) ?? "[]")
-            .filter((time_in_ms) => now_in_ms - time_in_ms < RELOAD_WINDOW_IN_MS);
-        if (log.length >= RELOAD_LIMIT) {
+        const log = JSON.parse(sessionStorage.getItem(log_key) ?? "[]")
+            .filter((time_in_ms) => now_in_ms - time_in_ms < window_in_ms);
+        if (log.length >= limit) {
             console.error("[reload] suppressed:", log.length);
             return false;
         }
         log.push(now_in_ms);
-        sessionStorage.setItem(RELOAD_LOG_KEY, JSON.stringify(log));
+        sessionStorage.setItem(log_key, JSON.stringify(log));
     } catch (error) {
         console.error("[reload] suppressed:", error);
         return false;
@@ -777,10 +1077,23 @@ async function persist() {
         console.warn("[persist] failed:", error);
         return;
     }
-    const identifier = persistent ? Event.IDENTIFIER.PERSISTENT : Event.IDENTIFIER.BEST_EFFORT;
-    while (!host.emit(identifier)) {
-        await new Promise((resolve) => setTimeout(resolve, 0));
-    }
+    await host.queue(persistent ? Event.IDENTIFIER.PERSISTENT : Event.IDENTIFIER.BEST_EFFORT);
+}
+
+const occupancies = new Map();
+
+function occupancy(name) {
+    if (occupancies.has(name)) return;
+    const vacated = new Promise((resolve) => occupancies.set(name, resolve));
+    navigator.locks?.request(name, { mode: "shared" }, () => vacated)
+        .catch((error) => console.warn("[occupancy] failed:", error));
+}
+
+function vacancy(name) {
+    occupancies.get(name)?.();
+    occupancies.delete(name);
+    navigator.locks?.request(name, () => host.queue(Event.IDENTIFIER.VACANCY, name))
+        .catch((error) => console.warn("[vacancy] failed:", error));
 }
 
 const PASSWORD_TOGGLE = 'input[type="checkbox"][data-facet="eye"][aria-controls]';
@@ -826,48 +1139,53 @@ async function read_file(request, element) {
     await emit_response(request, status, body);
 }
 
-async function create_credential(request, user, name, salt) {
-    await emit_credential(request, () => navigator.credentials.create({
-        publicKey: {
-            challenge: crypto.getRandomValues(new Uint8Array(CHALLENGE_LENGTH)),
-            rp: { name: location.hostname },
-            user: { id: user, name, displayName: name },
-            pubKeyCredParams: CREDENTIAL_ALGORITHM.map((alg) => ({ type: "public-key", alg })),
-            authenticatorSelection: { residentKey: "required", userVerification: "required" },
-            extensions: { prf: { eval: { first: salt } } },
-        },
-    }));
-}
+class Credential {
+    static CHALLENGE_LENGTH = 32;
+    static ALGORITHM = [-8, -7, -257];
 
-async function get_credential(request, allow, salt) {
-    await emit_credential(request, () => navigator.credentials.get({
-        publicKey: {
-            challenge: crypto.getRandomValues(new Uint8Array(CHALLENGE_LENGTH)),
-            allowCredentials: allow.map((identity) => ({ type: "public-key", id: identity })),
-            userVerification: "required",
-            extensions: { prf: { eval: { first: salt } } },
-        },
-    }));
-}
-
-async function emit_credential(request, call) {
-    let status;
-    let body;
-    try {
-        const credential = await call();
-        const identity = new Uint8Array(credential.rawId);
-        const output = credential.getClientExtensionResults().prf?.results?.first;
-        const prf = output === undefined ? new Uint8Array(0) : new Uint8Array(output);
-        const frame = new Frame(new Uint8Array(2 * u16.size + identity.length + prf.length));
-        bytes.encode(frame, identity);
-        bytes.encode(frame, prf);
-        status = 200;
-        body = frame.bytes;
-    } catch (error) {
-        status = 0;
-        body = TEXT_ENCODER.encode(String(error?.name ?? error));
+    static async create(request, user, name, salt) {
+        await this.emit(request, () => navigator.credentials.create({
+            publicKey: {
+                challenge: crypto.getRandomValues(new Uint8Array(this.CHALLENGE_LENGTH)),
+                rp: { name: location.hostname },
+                user: { id: user, name, displayName: name },
+                pubKeyCredParams: this.ALGORITHM.map((alg) => ({ type: "public-key", alg })),
+                authenticatorSelection: { residentKey: "required", userVerification: "required" },
+                extensions: { prf: { eval: { first: salt } } },
+            },
+        }));
     }
-    await emit_response(request, status, body);
+
+    static async get(request, allow, salt) {
+        await this.emit(request, () => navigator.credentials.get({
+            publicKey: {
+                challenge: crypto.getRandomValues(new Uint8Array(this.CHALLENGE_LENGTH)),
+                allowCredentials: allow.map((identity) => ({ type: "public-key", id: identity })),
+                userVerification: "required",
+                extensions: { prf: { eval: { first: salt } } },
+            },
+        }));
+    }
+
+    static async emit(request, call) {
+        let status;
+        let body;
+        try {
+            const credential = await call();
+            const identity = new Uint8Array(credential.rawId);
+            const output = credential.getClientExtensionResults().prf?.results?.first;
+            const prf = output === undefined ? new Uint8Array(0) : new Uint8Array(output);
+            const frame = new Frame(new Uint8Array(2 * u16.size + identity.length + prf.length));
+            bytes.encode(frame, identity);
+            bytes.encode(frame, prf);
+            status = 200;
+            body = frame.bytes;
+        } catch (error) {
+            status = 0;
+            body = TEXT_ENCODER.encode(String(error?.name ?? error));
+        }
+        await emit_response(request, status, body);
+    }
 }
 
 async function emit_response(request, status, body) {
@@ -877,9 +1195,7 @@ async function emit_response(request, status, body) {
         const chunk = body.subarray(offset, offset + chunk_size);
         offset += chunk.length;
         const last = offset >= body.length;
-        while (!host.emit(Event.IDENTIFIER.RESPONSE_CHUNK, request, status, last, chunk)) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-        }
+        await host.queue(Event.IDENTIFIER.RESPONSE_CHUNK, request, status, last, chunk);
     } while (offset < body.length);
 }
 
@@ -971,7 +1287,7 @@ function emit_key(event) {
 
 function emit_scroll(event) {
     if (event.target === document) {
-        host.emit(Event.IDENTIFIER.SCROLL, window.scrollX, window.scrollY);
+        host.emit(Event.IDENTIFIER.WINDOW_SCROLL, window.scrollX, window.scrollY);
         return;
     }
     if (!root_of(event.target)) return;
@@ -1049,25 +1365,37 @@ function bind() {
     window.addEventListener("resize", () => {
         clearTimeout(resize_timer);
         resize_timer = setTimeout(() => {
-            host.emit(Event.IDENTIFIER.RESIZE, document.documentElement.clientWidth, window.innerHeight);
+            host.emit(Event.IDENTIFIER.WINDOW_RESIZE, document.documentElement.clientWidth, window.innerHeight);
         }, 100);
+    });
+
+    let visual_viewport_resize_timer;
+    window.visualViewport?.addEventListener("resize", (event) => {
+        clearTimeout(visual_viewport_resize_timer);
+        visual_viewport_resize_timer = setTimeout(() => {
+            const { width, height, scale } = event.target;
+            host.emit(Event.IDENTIFIER.VISUAL_VIEWPORT_RESIZE, width, height, scale);
+        }, 100);
+    });
+    window.visualViewport?.addEventListener("scroll", (event) => {
+        host.emit(Event.IDENTIFIER.VISUAL_VIEWPORT_SCROLL, event.target.offsetLeft, event.target.offsetTop);
     });
 
     document.addEventListener("scroll", emit_scroll, { capture: true, passive: true });
 
     window.addEventListener("pagehide", (event) => {
         if (event.persisted) return;
-        host.emit(Event.IDENTIFIER.PAGE_HIDE);
+        host.emit(Event.IDENTIFIER.WINDOW_PAGE_HIDE);
     });
 
     for (const type of FULLSCREEN_EVENT.slice(1)) {
         document.addEventListener(type, (event) => {
-            host.emit(Event.IDENTIFIER.FULLSCREEN, event.type);
+            host.emit(Event.IDENTIFIER.WINDOW_FULLSCREEN, event.type);
         });
     }
 
     document.addEventListener("visibilitychange", () => {
-        host.emit(Event.IDENTIFIER.VISIBILITY, document.visibilityState);
+        host.emit(Event.IDENTIFIER.WINDOW_VISIBILITY, document.visibilityState);
     });
 }
 

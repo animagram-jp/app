@@ -29,7 +29,7 @@ use crate::{
 };
 
 pub struct Log;
-const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2" };
+pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2" };
 const INVESTIGATOR_LIST: List =
     List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
 const IMPORT_REQUEST: u32 = 1;
@@ -236,8 +236,7 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let events = store::startup(CHARACTER_STORE, &self.startup);
-        let mut commands = Vec::new();
+        let (events, mut commands) = store::startup(CHARACTER_STORE, &self.startup);
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
         commands.push(
             object::Language::<
@@ -549,7 +548,7 @@ mod tests {
     use crate::{
         Output,
         app::App,
-        arena::{ARENA, COMMAND_RING, EVENT_RING, initialize, process_event},
+        arena::{ARENA, Ring, initialize, process_event},
         coc7th::page::Page,
         host::{EventType, init_js},
         object::ToastPart,
@@ -561,8 +560,8 @@ mod tests {
     async fn process_event_emits_one_frame_per_command() {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
-        App::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new()).await;
-        while ARENA.read_ring(COMMAND_RING, |_| ()).is_some() {}
+        App::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
+        while ARENA.read_ring(Ring::COMMAND, |_| ()).is_some() {}
 
         let mut frame = Vec::new();
         frame.push(init_js::event("ELEMENT"));
@@ -577,12 +576,12 @@ mod tests {
         0.0f32.encode(&mut frame);
         frame.extend_from_slice(&0f64.to_le_bytes());
         frame.extend_from_slice(&0u32.to_le_bytes());
-        assert!(ARENA.write_ring(EVENT_RING, &frame));
+        assert!(ARENA.write_ring(Ring::EVENT, &frame));
 
         process_event();
 
         let mut command_identifiers = Vec::new();
-        while let Some(command_identifier) = ARENA.read_ring(COMMAND_RING, |command| command[0]) {
+        while let Some(command_identifier) = ARENA.read_ring(Ring::COMMAND, |command| command[0]) {
             command_identifiers.push(command_identifier);
         }
         assert_eq!(command_identifiers, [init_js::command("JS_FN")]);
@@ -670,6 +669,8 @@ mod handler_tests {
         ));
         let (events, commands) = handler.initial_draw();
         assert!(events.is_empty());
+        let (occupancy, commands) = commands.split_first().unwrap();
+        assert_eq!(*occupancy, store::occupancy(CHARACTER_STORE));
         let (texts, tail) = commands.split_at(commands.len() - 2);
         let (lock, reveal) = tail.split_at(1);
         let expected: Vec<_> = tagged(Page::Html, Language::Ja)

@@ -12,7 +12,7 @@ use arbitrary_int::{traits::Integer, u1, u2};
 
 use crate::{
     Error, Input, Output, bit,
-    event::{Event, ResponseChunk, WindowEvent},
+    event::{ConnectionEvent, Event, ResponseChunk, VisualViewportEvent, WindowEvent},
 };
 
 // === send commands ===
@@ -40,6 +40,63 @@ pub enum Command {
     Persist,
     CreateCredential { request: u32, user: Vec<u8>, name: String, salt: Vec<u8> },
     GetCredential { request: u32, allow: Vec<Vec<u8>>, salt: Vec<u8> },
+    Connection { connection: u32, command: ConnectionCommand },
+    Occupancy { name: String },
+    Vacancy { name: String },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ConnectionCommand {
+    Create { configuration: String },
+    Negotiate,
+    Description(Description),
+    Candidate(Candidate),
+    Data(Vec<u8>),
+    Discard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Description {
+    pub sdp_type: SdpType,
+    pub sdp:      String,
+}
+
+impl Output for Description {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.sdp_type.encode(output);
+        str::encode(&self.sdp, output);
+    }
+}
+
+impl Input<'_> for Description {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        Some(Self { sdp_type: SdpType::from(u8::decode(input)?), sdp: Input::decode(input)? })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub media_line: u16,
+    pub media_id:   String,
+    pub candidate:  String,
+}
+
+impl Output for Candidate {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.media_line.encode(output);
+        str::encode(&self.media_id, output);
+        str::encode(&self.candidate, output);
+    }
+}
+
+impl Input<'_> for Candidate {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        Some(Self {
+            media_line: Input::decode(input)?,
+            media_id:   Input::decode(input)?,
+            candidate:  Input::decode(input)?,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -72,34 +129,52 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 /// # use app::{
 /// #     Error, Output,
 /// #     event::EventError,
-/// #     host::{Attribute, ClassName, Command, FnName, Method, StyleProperty, StyleValue, dom},
+/// #     host::{
+/// #         Attribute, Candidate, ClassName, Command, ConnectionCommand, Description, FnName, Method,
+/// #         SdpType, StyleProperty, StyleValue, dom,
+/// #     },
 /// # };
-/// fn name(command: &Command) -> &'static str {
-///     match command {
-///         Command::SetText { .. } => "SET_TEXT",
-///         Command::SetValue { .. } => "SET_VALUE",
-///         Command::SetAttribute { .. } => "SET_ATTRIBUTE",
-///         Command::RemoveAttribute { .. } => "REMOVE_ATTRIBUTE",
-///         Command::AddClass { .. } => "ADD_CLASS",
-///         Command::RemoveClass { .. } => "REMOVE_CLASS",
-///         Command::SetStyle { .. } => "SET_STYLE",
-///         Command::RemoveStyle { .. } => "REMOVE_STYLE",
-///         Command::ShowModal { .. } => "SHOW_MODAL",
-///         Command::Close { .. } => "CLOSE",
-///         Command::Focus { .. } => "FOCUS",
-///         Command::JsFn { .. } => "JS_FN",
-///         Command::Error { .. } => "ERROR",
-///         Command::Fetch { .. } => "FETCH",
-///         Command::Reload => "RELOAD",
-///         Command::ReadFile { .. } => "READ_FILE",
-///         Command::SetQueryParameter { .. } => "SET_QUERY_PARAMETER",
-///         Command::SetTimeout { .. } => "SET_TIMEOUT",
-///         Command::Persist => "PERSIST",
-///         Command::CreateCredential { .. } => "CREATE_CREDENTIAL",
-///         Command::GetCredential { .. } => "GET_CREDENTIAL",
-///     }
+/// macro_rules! address {
+///     ($command:expr, $($pattern:pat),+ $(,)?) => {
+///         match $command { $($pattern => init_js::address(stringify!($pattern)),)+ }
+///     };
+/// }
+/// fn name(command: &Command) -> String {
+///     address!(
+///         command,
+///         Command::SetText { .. },
+///         Command::SetValue { .. },
+///         Command::SetAttribute { .. },
+///         Command::RemoveAttribute { .. },
+///         Command::AddClass { .. },
+///         Command::RemoveClass { .. },
+///         Command::SetStyle { .. },
+///         Command::RemoveStyle { .. },
+///         Command::ShowModal { .. },
+///         Command::Close { .. },
+///         Command::Focus { .. },
+///         Command::JsFn { .. },
+///         Command::Error { .. },
+///         Command::Fetch { .. },
+///         Command::Reload,
+///         Command::ReadFile { .. },
+///         Command::SetQueryParameter { .. },
+///         Command::SetTimeout { .. },
+///         Command::Persist,
+///         Command::CreateCredential { .. },
+///         Command::GetCredential { .. },
+///         Command::Connection { command: ConnectionCommand::Create { .. }, .. },
+///         Command::Connection { command: ConnectionCommand::Negotiate, .. },
+///         Command::Connection { command: ConnectionCommand::Description(_), .. },
+///         Command::Connection { command: ConnectionCommand::Candidate(_), .. },
+///         Command::Connection { command: ConnectionCommand::Data(_), .. },
+///         Command::Connection { command: ConnectionCommand::Discard, .. },
+///         Command::Occupancy { .. },
+///         Command::Vacancy { .. },
+///     )
 /// }
 /// let id = dom::Id::new(&[(dom::Tag::Body, 0)]);
+/// let connection = |command| Command::Connection { connection: 0, command };
 /// let commands = [
 ///     Command::SetText { id: id.clone(), value: String::new() },
 ///     Command::SetValue { id: id.clone(), value: String::new() },
@@ -126,15 +201,38 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::Persist,
 ///     Command::CreateCredential { request: 0, user: Vec::new(), name: String::new(), salt: Vec::new() },
 ///     Command::GetCredential { request: 0, allow: Vec::new(), salt: Vec::new() },
+///     connection(ConnectionCommand::Create { configuration: String::new() }),
+///     connection(ConnectionCommand::Negotiate),
+///     connection(ConnectionCommand::Description(Description {
+///         sdp_type: SdpType::Offer,
+///         sdp:      String::new(),
+///     })),
+///     connection(ConnectionCommand::Candidate(Candidate {
+///         media_line: 0,
+///         media_id:   String::new(),
+///         candidate:  String::new(),
+///     })),
+///     connection(ConnectionCommand::Data(Vec::new())),
+///     connection(ConnectionCommand::Discard),
+///     Command::Occupancy { name: String::new() },
+///     Command::Vacancy { name: String::new() },
 /// ];
 /// let names: Vec<_> = init_js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
-/// assert_eq!(init_js::references("Command.IDENTIFIER"), BTreeSet::from_iter(names));
+/// assert_eq!(init_js::references("Command.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
 /// for command in &commands {
 ///     let mut frame = Vec::new();
 ///     command.encode(&mut frame);
-///     assert_eq!(frame[0], init_js::command(name(command)), "{}", name(command));
+///     assert_eq!(frame[0], init_js::command(&name(command)), "{}", name(command));
 /// }
+/// let functions: BTreeSet<String> = names
+///     .iter()
+///     .filter_map(|name| name.strip_prefix("CONNECTION_"))
+///     .map(str::to_lowercase)
+///     .collect();
+/// let functions: BTreeSet<&str> = functions.iter().map(String::as_str).collect();
+/// assert!(functions.is_subset(&init_js::methods("Connection")));
+/// assert_eq!(init_js::references("Connection"), functions);
 /// ```
 impl Output for Command {
     fn encode(&self, frame: &mut Vec<u8>) {
@@ -241,11 +339,39 @@ impl Output for Command {
                 }
                 <[u8]>::encode(salt, frame);
             }
+            Command::Connection { connection, ref command } => {
+                frame.push(match *command {
+                    ConnectionCommand::Create { .. } => 22,
+                    ConnectionCommand::Negotiate => 23,
+                    ConnectionCommand::Description(_) => 24,
+                    ConnectionCommand::Candidate(_) => 25,
+                    ConnectionCommand::Data(_) => 26,
+                    ConnectionCommand::Discard => 27,
+                });
+                connection.encode(frame);
+                match *command {
+                    ConnectionCommand::Create { ref configuration } => {
+                        str::encode(configuration, frame);
+                    }
+                    ConnectionCommand::Description(ref description) => description.encode(frame),
+                    ConnectionCommand::Candidate(ref candidate) => candidate.encode(frame),
+                    ConnectionCommand::Data(ref data) => <[u8]>::encode(data, frame),
+                    ConnectionCommand::Negotiate | ConnectionCommand::Discard => {}
+                }
+            }
+            Command::Occupancy { ref name } => {
+                frame.push(28);
+                str::encode(name, frame);
+            }
+            Command::Vacancy { ref name } => {
+                frame.push(29);
+                str::encode(name, frame);
+            }
         }
     }
 }
 
-crate::wire_enum!(u16: Attribute, ClassName, FnName, Keyword, StyleProperty; u8: Method, Unit);
+crate::wire_enum!(u16: Attribute, ClassName, FnName, Keyword, StyleProperty; u8: Method, SdpType, Unit);
 
 /// ```
 /// # use app::host::parse_url_search_params;
@@ -972,6 +1098,49 @@ crate::enumerate! {
     }
 }
 
+crate::enumerate! {
+    /// init.js::CONNECTION_STATE
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::ConnectionState;
+    /// let js = init_js::array("CONNECTION_STATE");
+    /// assert_eq!(js[0], "");
+    /// for (i, name) in js.iter().enumerate().skip(1) {
+    ///     assert_eq!(&format!("{:?}", ConnectionState::from(i as u8)).to_lowercase(), name, "index {i}");
+    /// }
+    /// assert_eq!(ConnectionState::from(js.len() as u8), ConnectionState::Other);
+    /// let emitted = init_js::literals("Event.IDENTIFIER.CONNECTION_STATE, ");
+    /// assert_eq!(emitted, js[1..].iter().map(String::as_str).collect());
+    /// ```
+    pub ConnectionState(u8) {
+        Other,
+        Open,
+        Closed,
+        Failed,
+    }
+}
+
+crate::enumerate! {
+    /// init.js::SDP_TYPE
+    ///
+    /// ```
+    /// # use app::host::init_js;
+    /// # use app::host::SdpType;
+    /// let js = init_js::array("SDP_TYPE");
+    /// assert_eq!(js[0], "");
+    /// for (i, name) in js.iter().enumerate().skip(1) {
+    ///     assert_eq!(&format!("{:?}", SdpType::from(i as u8)).to_lowercase(), name, "index {i}");
+    /// }
+    /// assert_eq!(SdpType::from(js.len() as u8), SdpType::Other);
+    /// ```
+    pub SdpType(u8) {
+        Other,
+        Offer,
+        Answer,
+    }
+}
+
 // === receive (event frame) ===
 
 /// init.js::Event.IDENTIFIER
@@ -979,21 +1148,36 @@ crate::enumerate! {
 /// ```
 /// # use app::host::init_js;
 /// # use std::collections::BTreeSet;
-/// # use app::{Input, event::{Event, WindowEvent}};
-/// fn name(event: &Event) -> Option<&'static str> {
-///     match event {
-///         Event::Element(_) => Some("ELEMENT"),
-///         Event::Window(WindowEvent::Resize { .. }) => Some("RESIZE"),
-///         Event::Window(WindowEvent::Scroll { .. }) => Some("SCROLL"),
-///         Event::Window(WindowEvent::Visibility { .. }) => Some("VISIBILITY"),
-///         Event::ResponseChunk(_) => Some("RESPONSE_CHUNK"),
-///         Event::Window(WindowEvent::Fullscreen(_)) => Some("FULLSCREEN"),
-///         Event::Window(WindowEvent::PageHide) => Some("PAGE_HIDE"),
-///         Event::Timeout(_) => Some("TIMEOUT"),
-///         Event::Persistent => Some("PERSISTENT"),
-///         Event::BestEffort => Some("BEST_EFFORT"),
-///         Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
-///     }
+/// # use app::{Input, event::{ConnectionEvent, Event, VisualViewportEvent, WindowEvent}};
+/// macro_rules! address {
+///     ($event:expr, $($pattern:pat),+ $(,)?) => {
+///         match $event {
+///             $($pattern => Some(init_js::address(stringify!($pattern))),)+
+///             Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
+///         }
+///     };
+/// }
+/// fn name(event: &Event) -> Option<String> {
+///     address!(
+///         event,
+///         Event::Element(_),
+///         Event::Window(WindowEvent::Resize { .. }),
+///         Event::Window(WindowEvent::Scroll { .. }),
+///         Event::Window(WindowEvent::Visibility { .. }),
+///         Event::ResponseChunk(_),
+///         Event::Window(WindowEvent::Fullscreen(_)),
+///         Event::Window(WindowEvent::PageHide),
+///         Event::Timeout(_),
+///         Event::Persistent,
+///         Event::BestEffort,
+///         Event::Connection { event: ConnectionEvent::Description(_), .. },
+///         Event::Connection { event: ConnectionEvent::Candidate(_), .. },
+///         Event::Connection { event: ConnectionEvent::Data(_), .. },
+///         Event::Connection { event: ConnectionEvent::State(_), .. },
+///         Event::Vacancy { .. },
+///         Event::VisualViewport(VisualViewportEvent::Resize { .. }),
+///         Event::VisualViewport(VisualViewportEvent::Scroll { .. }),
+///     )
 /// }
 /// let names: Vec<_> = init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(init_js::references("Event.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
@@ -1001,7 +1185,7 @@ crate::enumerate! {
 ///     let mut frame = vec![init_js::event(expected)];
 ///     frame.resize(64, 0);
 ///     let event = Event::decode(&mut &frame[..]).unwrap_or_else(|| panic!("{expected}"));
-///     assert_eq!(name(&event), Some(expected));
+///     assert_eq!(name(&event).as_deref(), Some(expected));
 /// }
 /// assert!(Event::decode(&mut &[200][..]).is_none());
 /// assert!(Event::decode(&mut &[][..]).is_none());
@@ -1048,6 +1232,26 @@ impl Input<'_> for Event {
             9 => Event::Timeout(Input::decode(&mut input)?),
             10 => Event::Persistent,
             11 => Event::BestEffort,
+            12..=15 => {
+                let connection = Input::decode(&mut input)?;
+                let event = match identifier {
+                    12 => ConnectionEvent::Description(Input::decode(&mut input)?),
+                    13 => ConnectionEvent::Candidate(Input::decode(&mut input)?),
+                    14 => ConnectionEvent::Data(Input::decode(&mut input)?),
+                    _ => ConnectionEvent::State(ConnectionState::from(u8::decode(&mut input)?)),
+                };
+                Event::Connection { connection, event }
+            }
+            16 => Event::Vacancy { name: Input::decode(&mut input)? },
+            17 => Event::VisualViewport(VisualViewportEvent::Resize {
+                width_in_px:  f32::decode(&mut input)? as f64,
+                height_in_px: f32::decode(&mut input)? as f64,
+                scale:        f32::decode(&mut input)? as f64,
+            }),
+            18 => Event::VisualViewport(VisualViewportEvent::Scroll {
+                x_in_px: f32::decode(&mut input)? as f64,
+                y_in_px: f32::decode(&mut input)? as f64,
+            }),
             _ => return None,
         };
         *source = input;
@@ -1063,7 +1267,7 @@ mod event_frame_tests {
     use super::{init_js, *};
     use crate::{
         Rng,
-        event::{Event, WindowEvent},
+        event::{Event, VisualViewportEvent, WindowEvent},
     };
 
     fn decode_event(frame: &[u8]) -> Option<Event> {
@@ -1071,6 +1275,13 @@ mod event_frame_tests {
     }
 
     type Part<'a> = dyn Fn(&mut Vec<u8>) + 'a;
+
+    fn decode_connection(frame: &[u8]) -> (u32, ConnectionEvent) {
+        match decode_event(frame) {
+            Some(Event::Connection { connection, event }) => (connection, event),
+            _ => panic!("not a connection event"),
+        }
+    }
 
     fn pack(kind: u8, parts: &[&Part<'_>]) -> Vec<u8> {
         let mut frame = Vec::new();
@@ -1143,28 +1354,28 @@ mod event_frame_tests {
                     );
                     assert_eq!(event.root_origin(), (x - local_x, y - local_y), "seed {seed}");
                 }
-                name @ ("RESIZE" | "SCROLL") => {
+                name @ ("WINDOW_RESIZE" | "WINDOW_SCROLL") => {
                     let (a, b) = (float(&mut rng), float(&mut rng));
                     let frame = pack(init_js::event(name), &[&|f| a.encode(f), &|f| b.encode(f)]);
                     assert_decodes_only_whole(&frame, seed);
                     let (a, b) = (f64::from(a), f64::from(b));
                     match decode_event(&frame) {
                         Some(Event::Window(WindowEvent::Resize { width_in_px, height_in_px }))
-                            if name == "RESIZE" =>
+                            if name == "WINDOW_RESIZE" =>
                         {
                             assert_eq!((width_in_px, height_in_px), (a, b), "seed {seed}")
                         }
                         Some(Event::Window(WindowEvent::Scroll { x_in_px, y_in_px }))
-                            if name == "SCROLL" =>
+                            if name == "WINDOW_SCROLL" =>
                         {
                             assert_eq!((x_in_px, y_in_px), (a, b), "seed {seed}")
                         }
                         _ => panic!("seed {seed}: wrong window event"),
                     }
                 }
-                "VISIBILITY" => {
+                "WINDOW_VISIBILITY" => {
                     let state = rng.next_u64() as u8;
-                    let frame = pack(init_js::event("VISIBILITY"), &[&|f| f.push(state)]);
+                    let frame = pack(init_js::event("WINDOW_VISIBILITY"), &[&|f| f.push(state)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Window(WindowEvent::Visibility { state: decoded })) =
                         decode_event(&frame)
@@ -1173,9 +1384,9 @@ mod event_frame_tests {
                     };
                     assert_eq!(decoded, VisibilityState::from(state), "seed {seed}");
                 }
-                "FULLSCREEN" => {
+                "WINDOW_FULLSCREEN" => {
                     let event = rng.next_u64() as u8;
-                    let frame = pack(init_js::event("FULLSCREEN"), &[&|f| f.push(event)]);
+                    let frame = pack(init_js::event("WINDOW_FULLSCREEN"), &[&|f| f.push(event)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Window(WindowEvent::Fullscreen(decoded))) =
                         decode_event(&frame)
@@ -1213,8 +1424,8 @@ mod event_frame_tests {
                     };
                     assert_eq!(decoded, request);
                 }
-                "PAGE_HIDE" => assert!(matches!(
-                    decode_event(&[init_js::event("PAGE_HIDE")]),
+                "WINDOW_PAGE_HIDE" => assert!(matches!(
+                    decode_event(&[init_js::event("WINDOW_PAGE_HIDE")]),
                     Some(Event::Window(WindowEvent::PageHide))
                 )),
                 "PERSISTENT" => assert!(matches!(
@@ -1225,6 +1436,119 @@ mod event_frame_tests {
                     decode_event(&[init_js::event("BEST_EFFORT")]),
                     Some(Event::BestEffort)
                 )),
+                "CONNECTION_DESCRIPTION" => {
+                    let (connection, sdp_type) = (rng.next_u64() as u32, rng.next_u64() as u8);
+                    let sdp = rng.string();
+                    let frame = pack(
+                        init_js::event("CONNECTION_DESCRIPTION"),
+                        &[&|f| connection.encode(f), &|f| f.push(sdp_type), &|f| {
+                            str::encode(&sdp, f)
+                        }],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let description = Description { sdp_type: SdpType::from(sdp_type), sdp };
+                    assert_eq!(
+                        decode_connection(&frame),
+                        (connection, ConnectionEvent::Description(description)),
+                        "seed {seed}"
+                    );
+                }
+                "CONNECTION_CANDIDATE" => {
+                    let (connection, media_line) = (rng.next_u64() as u32, rng.next_u64() as u16);
+                    let (media_id, candidate) = (rng.string(), rng.string());
+                    let frame = pack(
+                        init_js::event("CONNECTION_CANDIDATE"),
+                        &[
+                            &|f| connection.encode(f),
+                            &|f| media_line.encode(f),
+                            &|f| str::encode(&media_id, f),
+                            &|f| str::encode(&candidate, f),
+                        ],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let candidate = Candidate { media_line, media_id, candidate };
+                    assert_eq!(
+                        decode_connection(&frame),
+                        (connection, ConnectionEvent::Candidate(candidate)),
+                        "seed {seed}"
+                    );
+                }
+                "CONNECTION_DATA" => {
+                    let connection = rng.next_u64() as u32;
+                    let length = rng.below(40);
+                    let data = rng.bytes(length);
+                    let frame = pack(
+                        init_js::event("CONNECTION_DATA"),
+                        &[&|f| connection.encode(f), &|f| <[u8]>::encode(&data, f)],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    assert_eq!(
+                        decode_connection(&frame),
+                        (connection, ConnectionEvent::Data(data)),
+                        "seed {seed}"
+                    );
+                }
+                "CONNECTION_STATE" => {
+                    let (connection, state) = (rng.next_u64() as u32, rng.next_u64() as u8);
+                    let frame = pack(
+                        init_js::event("CONNECTION_STATE"),
+                        &[&|f| connection.encode(f), &|f| f.push(state)],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    assert_eq!(
+                        decode_connection(&frame),
+                        (connection, ConnectionEvent::State(ConnectionState::from(state))),
+                        "seed {seed}"
+                    );
+                }
+                "VACANCY" => {
+                    let name = rng.string();
+                    let frame = pack(init_js::event("VACANCY"), &[&|f| str::encode(&name, f)]);
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::Vacancy { name: decoded }) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a vacancy event");
+                    };
+                    assert_eq!(decoded, name, "seed {seed}");
+                }
+                "VISUAL_VIEWPORT_RESIZE" => {
+                    let (a, b, c) = (float(&mut rng), float(&mut rng), float(&mut rng));
+                    let frame = pack(
+                        init_js::event("VISUAL_VIEWPORT_RESIZE"),
+                        &[&|f| a.encode(f), &|f| b.encode(f), &|f| c.encode(f)],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::VisualViewport(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a visual viewport event");
+                    };
+                    assert_eq!(
+                        decoded,
+                        VisualViewportEvent::Resize {
+                            width_in_px:  f64::from(a),
+                            height_in_px: f64::from(b),
+                            scale:        f64::from(c),
+                        },
+                        "seed {seed}"
+                    );
+                }
+                "VISUAL_VIEWPORT_SCROLL" => {
+                    let (a, b) = (float(&mut rng), float(&mut rng));
+                    let frame = pack(
+                        init_js::event("VISUAL_VIEWPORT_SCROLL"),
+                        &[&|f| a.encode(f), &|f| b.encode(f)],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::VisualViewport(decoded)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a visual viewport event");
+                    };
+                    assert_eq!(
+                        decoded,
+                        VisualViewportEvent::Scroll {
+                            x_in_px: f64::from(a),
+                            y_in_px: f64::from(b),
+                        },
+                        "seed {seed}"
+                    );
+                }
                 name => panic!("{name} not decoded"),
             }
         }
@@ -1551,12 +1875,12 @@ mod wire_tests {
     #[test]
     fn commands_encode_to_their_documented_layouts() {
         let id = header_button_3();
-        let with_id = |command_identifier: u8, tail: &[u8]| {
-            let mut frame = vec![command_identifier];
-            frame.extend_from_slice(&id_bytes());
+        let framed = |name: &str, tail: &[u8]| {
+            let mut frame = vec![init_js::command(name)];
             frame.extend_from_slice(tail);
             frame
         };
+        let with_id = |name: &str, tail: &[u8]| framed(name, &[&id_bytes()[..], tail].concat());
         let encode = |command: Command| {
             let mut frame = Vec::new();
             command.encode(&mut frame);
@@ -1565,7 +1889,7 @@ mod wire_tests {
 
         assert_eq!(
             encode(Command::SetText { id: id.clone(), value: String::from("hi") }),
-            with_id(1, &[2, 0, b'h', b'i'])
+            with_id("SET_TEXT", &[2, 0, b'h', b'i'])
         );
         assert_eq!(
             encode(Command::SetAttribute {
@@ -1573,11 +1897,11 @@ mod wire_tests {
                 attribute: Attribute::Hidden,
                 value:     String::from("x"),
             }),
-            with_id(3, &[8, 0, 1, 0, b'x'])
+            with_id("SET_ATTRIBUTE", &[8, 0, 1, 0, b'x'])
         );
         assert_eq!(
             encode(Command::AddClass { id: id.clone(), value: ClassName::Show }),
-            with_id(5, &[2, 0])
+            with_id("ADD_CLASS", &[2, 0])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1585,7 +1909,7 @@ mod wire_tests {
                 property: StyleProperty::Width,
                 value:    StyleValue::Length(1.5, Unit::Px),
             }),
-            with_id(7, &[8, 0, 3, 0, 0, 192, 63, 3])
+            with_id("SET_STYLE", &[8, 0, 3, 0, 0, 192, 63, 3])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1593,7 +1917,7 @@ mod wire_tests {
                 property: StyleProperty::ZIndex,
                 value:    StyleValue::Integer(-1),
             }),
-            with_id(7, &[9, 0, 1, 255, 255, 255, 255])
+            with_id("SET_STYLE", &[9, 0, 1, 255, 255, 255, 255])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1601,7 +1925,7 @@ mod wire_tests {
                 property: StyleProperty::Cursor,
                 value:    StyleValue::Keyword(Keyword::Grab),
             }),
-            with_id(7, &[3, 0, 2, 3, 0])
+            with_id("SET_STYLE", &[3, 0, 2, 3, 0])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1609,7 +1933,7 @@ mod wire_tests {
                 property: StyleProperty::Background,
                 value:    StyleValue::Text(String::from("red")),
             }),
-            with_id(7, &[1, 0, 6, 3, 0, b'r', b'e', b'd'])
+            with_id("SET_STYLE", &[1, 0, 6, 3, 0, b'r', b'e', b'd'])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1620,7 +1944,7 @@ mod wire_tests {
                     StyleValue::Length(-2.5, Unit::Rem),
                 ]),
             }),
-            with_id(7, &[7, 0, 4, 2, 3, 0, 0, 192, 63, 3, 3, 0, 0, 32, 192, 4])
+            with_id("SET_STYLE", &[7, 0, 4, 2, 3, 0, 0, 192, 63, 3, 3, 0, 0, 32, 192, 4])
         );
         assert_eq!(
             encode(Command::SetStyle {
@@ -1628,24 +1952,24 @@ mod wire_tests {
                 property: StyleProperty::Height,
                 value:    StyleValue::Number(0.5),
             }),
-            with_id(7, &[6, 0, 5, 0, 0, 0, 63])
+            with_id("SET_STYLE", &[6, 0, 5, 0, 0, 0, 63])
         );
         assert_eq!(
             encode(Command::RemoveStyle { id: id.clone(), property: StyleProperty::Cursor }),
-            with_id(8, &[3, 0])
+            with_id("REMOVE_STYLE", &[3, 0])
         );
-        assert_eq!(encode(Command::Focus { id: id.clone() }), with_id(11, &[]));
+        assert_eq!(encode(Command::Focus { id: id.clone() }), with_id("FOCUS", &[]));
         assert_eq!(
             encode(Command::JsFn { id: id.clone(), name: FnName::ShowToast }),
-            with_id(12, &[6, 0])
+            with_id("JS_FN", &[6, 0])
         );
         assert_eq!(
             encode(Command::Error { error: Error::Event(EventError::Decode) }),
-            [13, 2, 2, 0, 1, 0, 0, 0]
+            framed("ERROR", &[2, 2, 0, 1, 0, 0, 0])
         );
         assert_eq!(
             encode(Command::Error { error: Error::Arena(ArenaError::CommandOverflow) }),
-            [13, 2, 1, 0, 1, 0, 0, 0]
+            framed("ERROR", &[2, 1, 0, 1, 0, 0, 0])
         );
         let panic = encode(Command::Error {
             error: Error::Panic(PanicError {
@@ -1653,21 +1977,61 @@ mod wire_tests {
                 message:  String::from("boom"),
             }),
         });
-        assert_eq!(&panic[..6], [13, 2, 3, 0, 1, 0]);
-        assert_eq!(encode(Command::Reload), [15]);
+        assert_eq!(&panic[..6], framed("ERROR", &[2, 3, 0, 1, 0]));
+        assert_eq!(encode(Command::Reload), framed("RELOAD", &[]));
         assert_eq!(
             encode(Command::ReadFile { id: id.clone(), request: 258 }),
-            with_id(16, &[2, 1, 0, 0])
+            with_id("READ_FILE", &[2, 1, 0, 0])
         );
         assert_eq!(
             encode(Command::SetQueryParameter { value: String::from("a=1") }),
-            [17, 3, 0, b'a', b'=', b'1']
+            framed("SET_QUERY_PARAMETER", &[3, 0, b'a', b'=', b'1'])
         );
         assert_eq!(
             encode(Command::SetTimeout { request: 258, delay_in_ms: 1500 }),
-            [18, 2, 1, 0, 0, 220, 5, 0, 0]
+            framed("SET_TIMEOUT", &[2, 1, 0, 0, 220, 5, 0, 0])
         );
-        assert_eq!(encode(Command::Persist), [19]);
+        assert_eq!(encode(Command::Persist), framed("PERSIST", &[]));
+        let connection = |command| encode(Command::Connection { connection: 258, command });
+        assert_eq!(
+            connection(ConnectionCommand::Create { configuration: String::from("{}") }),
+            framed("CONNECTION_CREATE", &[2, 1, 0, 0, 2, 0, b'{', b'}'])
+        );
+        assert_eq!(
+            connection(ConnectionCommand::Negotiate),
+            framed("CONNECTION_NEGOTIATE", &[2, 1, 0, 0])
+        );
+        assert_eq!(
+            connection(ConnectionCommand::Description(Description {
+                sdp_type: SdpType::Answer,
+                sdp:      String::from("v"),
+            })),
+            framed("CONNECTION_DESCRIPTION", &[2, 1, 0, 0, 2, 1, 0, b'v'])
+        );
+        assert_eq!(
+            connection(ConnectionCommand::Candidate(Candidate {
+                media_line: 3,
+                media_id:   String::from("0"),
+                candidate:  String::from("c"),
+            })),
+            framed("CONNECTION_CANDIDATE", &[2, 1, 0, 0, 3, 0, 1, 0, b'0', 1, 0, b'c'])
+        );
+        assert_eq!(
+            connection(ConnectionCommand::Data(vec![9, 8])),
+            framed("CONNECTION_DATA", &[2, 1, 0, 0, 2, 0, 9, 8])
+        );
+        assert_eq!(
+            connection(ConnectionCommand::Discard),
+            framed("CONNECTION_DISCARD", &[2, 1, 0, 0])
+        );
+        assert_eq!(
+            encode(Command::Occupancy { name: String::from("a") }),
+            framed("OCCUPANCY", &[1, 0, b'a'])
+        );
+        assert_eq!(
+            encode(Command::Vacancy { name: String::from("a") }),
+            framed("VACANCY", &[1, 0, b'a'])
+        );
         assert_eq!(
             encode(Command::Fetch {
                 request: 258,
@@ -1675,7 +2039,7 @@ mod wire_tests {
                 path:    String::from("/a"),
                 body:    vec![9, 8],
             }),
-            [14, 2, 1, 0, 0, 3, 2, 0, b'/', b'a', 2, 0, 9, 8]
+            framed("FETCH", &[2, 1, 0, 0, 3, 2, 0, b'/', b'a', 2, 0, 9, 8])
         );
         assert_eq!(
             encode(Command::CreateCredential {
@@ -1684,7 +2048,7 @@ mod wire_tests {
                 name:    String::from("a"),
                 salt:    vec![9, 8],
             }),
-            [20, 2, 1, 0, 0, 1, 0, 7, 1, 0, b'a', 2, 0, 9, 8]
+            framed("CREATE_CREDENTIAL", &[2, 1, 0, 0, 1, 0, 7, 1, 0, b'a', 2, 0, 9, 8])
         );
         assert_eq!(
             encode(Command::GetCredential {
@@ -1692,7 +2056,7 @@ mod wire_tests {
                 allow:   vec![vec![5], vec![6, 7]],
                 salt:    vec![9],
             }),
-            [21, 2, 1, 0, 0, 2, 0, 1, 0, 5, 2, 0, 6, 7, 1, 0, 9]
+            framed("GET_CREDENTIAL", &[2, 1, 0, 0, 2, 0, 1, 0, 5, 2, 0, 6, 7, 1, 0, 9])
         );
         assert_eq!(
             &panic[6..],
@@ -1755,8 +2119,8 @@ pub mod init_js {
         entries(&rest[..rest.find("\n    ],").unwrap()])
     }
 
-    pub fn object(name: &str) -> Vec<(&'static str, &'static str)> {
-        let rest = after(&format!("const {name} = "));
+    pub fn object(head: &str) -> Vec<(&'static str, &'static str)> {
+        let rest = after(&format!("{head} = "));
         let rest = &rest[rest.find("{\n").unwrap() + 2..];
         rest[..rest.find("\n}").unwrap()]
             .lines()
@@ -1792,6 +2156,45 @@ pub mod init_js {
                 &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap()]
             })
             .collect()
+    }
+
+    pub fn methods(name: &str) -> BTreeSet<&'static str> {
+        let rest = after(&format!("class {name} {{\n"));
+        rest[..rest.find("\n}\n").unwrap()]
+            .lines()
+            .filter_map(|line| line.strip_prefix("    static "))
+            .filter_map(|rest| rest.split_once('(').map(|(name, _)| name))
+            .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            .collect()
+    }
+
+    pub fn literals(head: &str) -> BTreeSet<&'static str> {
+        SOURCE
+            .match_indices(head)
+            .map(|(start, _)| {
+                let rest = &SOURCE[start + head.len()..];
+                let rest =
+                    rest.strip_prefix('"').unwrap_or_else(|| panic!("{head} without literal"));
+                &rest[..rest.find('"').unwrap()]
+            })
+            .collect()
+    }
+
+    pub fn address(pattern: &str) -> String {
+        let mut segments = Vec::new();
+        for (start, _) in pattern.match_indices("::") {
+            let rest = pattern[start + 2..].trim_start();
+            let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+            let mut segment = String::new();
+            for c in rest[..end].chars() {
+                if c.is_ascii_uppercase() && !segment.is_empty() {
+                    segment.push('_');
+                }
+                segment.push(c.to_ascii_uppercase());
+            }
+            segments.push(segment);
+        }
+        segments.join("_")
     }
 
     fn identifier(class: &str, name: &str) -> u8 {

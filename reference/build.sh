@@ -12,11 +12,11 @@ FILE_STORE_FLAGS="-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-mem
 install -m 644 reference/node_modules/@animagram/css/animagram_css.css "$DIST/css/animagram_css.css"
 install -m 644 reference/node_modules/eruda/eruda.js "$DIST/js/eruda.js"
 
-RUSTFLAGS="$FILE_STORE_FLAGS" cargo build --release --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="$FILE_STORE_FLAGS" cargo rustc --release --lib --crate-type cdylib --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
 wasm-bindgen --target web --remove-name-section --out-dir "$COC7TH_DIR/app" --out-name app target/wasm32-unknown-unknown/release/app.wasm
 rm -f "$COC7TH_DIR/app/README.md" "$COC7TH_DIR/app/LICENSE" "$COC7TH_DIR/app/.gitignore"
 
-RUSTFLAGS="$FILE_STORE_FLAGS" cargo build --release --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --no-default-features --features calendar
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="$FILE_STORE_FLAGS" cargo rustc --release --lib --crate-type cdylib --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --no-default-features --features calendar
 wasm-bindgen --target web --remove-name-section --out-dir "$CALENDAR_DIR/app" --out-name app target/wasm32-unknown-unknown/release/app.wasm
 rm -f "$CALENDAR_DIR/app/README.md" "$CALENDAR_DIR/app/LICENSE" "$CALENDAR_DIR/app/.gitignore"
 

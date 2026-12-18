@@ -26,3 +26,22 @@ translations: none
 - ビットレイアウト更新前 -> 中間表現 -> 更新後
 - バイト列 -> 中間表現 -> イクスポートjson
 - インポートjson -> 中間表現 -> バイト列
+
+## 保存レイアウトの版
+
+- 版は`StoreId::version`で、ファイル名`<name>.<version>.snap` / `<name>.<version>.log`に入る。calendarは`calendar.0.5`、coc7thは`investigators.0.2`。レコードの中に版は無い。
+- 版を上げると別のファイルになり、前の版のファイルは残る。前の版を読んで新しい版へ書く処理は無い。残っている版は`Mount::versions`([FileStore.md](./FileStore.md))で分かる。
+- `calendar::tests::the_stored_layout_is_frozen_for_the_store_version`、`coc7th::investigator::record_tests::the_stored_layout_is_frozen_for_the_store_version`、`server::handler::tests::the_stored_layout_is_frozen_for_the_store_version`(`account::Record`、`session::Record`、`sync::Record`と`STORE_VERSION`)は、固定のレコードを符号化したバイト列の長さとFNV-1a(64bit)を、`StoreId::version`と組にして照合する。符号化が変わるとこのテストが落ちるので、`StoreId::version`を上げて値を書き換える。標本に現れない値(使っていないenumの番号など)の変更は検出しない。
+- syncのstore名([Server.md](./Server.md)のAPI表)は英数字と`_`、`-`だけで、`.`を含められない。端末側の同期処理は無く、版の違う端末が同じstoreを共有したときの扱いは決まっていない。
+
+## 移行方式の比較
+
+中間表現を経由する方式と、版ごとに型を凍結して1段ずつ変換する方式(GraphiteEditor/Graphiteの`node-graph/rfcs/document-format-migrations.md`、Frozen format versions節)の違い。
+
+| | 中間表現を経由する | 版ごとに型を凍結して1段ずつ変換する |
+|-|-|-|
+| 変換 | 旧レイアウト → 中間表現と、中間表現 → 現行レイアウト | 版Nの型 → 版N+1の型。古いデータは段を順に通す |
+| 残すコード | 版ごとの「旧レイアウト → 中間表現」 | 版ごとの型定義と復号、段ごとの変換 |
+| 現行の定義を変えたとき | 中間表現が変わると、残してある全ての版の読み取りを直す | 段は凍結した型だけに依存するので、過去の段は変わらない |
+| JSONの入出力 | 同じ中間表現を使う | 別に用意する |
+| 変更の検出 | 上の固定テスト | 現行の定義と最新の凍結版の差をCIで検査する。凍結していない変更があると失敗する |

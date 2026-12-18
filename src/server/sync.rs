@@ -5,15 +5,12 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+use core::result::Result::{self, Err, Ok};
 use core::{
     fmt::{self, Display, Formatter},
-    option::Option::{self, Some},
-    primitive::{u8, u16, u32, u64, usize},
-};
-#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-use core::{
-    option::Option::None,
-    result::Result::{self, Err, Ok},
+    option::Option::{self, None, Some},
+    primitive::{bool, u8, u16, u32, u64, usize},
 };
 
 use arbitrary_int::u1;
@@ -147,6 +144,15 @@ pub struct Entry {
     pub base:       u64,
     pub flags:      Flags,
     pub ciphertext: Vec<u8>,
+}
+
+impl Output for Entry {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.identifier.encode(output);
+        self.base.encode(output);
+        self.flags.encode(output);
+        self.ciphertext.encode(output);
+    }
 }
 
 impl Input<'_> for Entry {
@@ -325,6 +331,50 @@ pub fn encode_push(head: u64, outcomes: &[Outcome]) -> Vec<u8> {
         }
     }
     output
+}
+
+pub fn decode_pull(input: &mut &[u8]) -> Option<(u64, Vec<Record>, bool)> {
+    let head = Input::decode(input)?;
+    let more = u8::decode(input)? != 0;
+    let count = u16::decode(input)?;
+    let records = (0..count)
+        .map(|_| {
+            Some(Record {
+                identifier: Input::decode(input)?,
+                version:    Input::decode(input)?,
+                flags:      Input::decode(input)?,
+                ciphertext: Input::decode(input)?,
+            })
+        })
+        .collect::<Option<Vec<Record>>>()?;
+    Some((head, records, more))
+}
+
+pub fn decode_push(input: &mut &[u8], entries: &[Entry]) -> Option<(u64, Vec<Outcome>)> {
+    let head = Input::decode(input)?;
+    if usize::from(u16::decode(input)?) != entries.len() {
+        return None;
+    }
+    let outcomes = entries
+        .iter()
+        .map(|entry| {
+            let status = u8::decode(input)?;
+            let record = Record {
+                identifier: entry.identifier,
+                version:    Input::decode(input)?,
+                flags:      Input::decode(input)?,
+                ciphertext: Input::decode(input)?,
+            };
+            if status == Status::Accepted as u8 {
+                Some(Outcome::Accepted(record.version))
+            } else if status == Status::Conflict as u8 {
+                Some(Outcome::Conflict(record))
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<Outcome>>>()?;
+    Some((head, outcomes))
 }
 
 #[cfg(test)]

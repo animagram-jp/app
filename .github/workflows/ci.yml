@@ -50,16 +50,37 @@ jobs:
                   persist-credentials: false
 
             - name: "install toolchain"
-              run: rustup toolchain install
+              run: |
+                  rustup toolchain install
+                  rustup toolchain install nightly --profile minimal --component rustfmt
+
+            - name: "resolve rustc version"
+              id: "rustc"
+              run: echo "hash=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+            - name: "cache cargo"
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: |
+                      ~/.cargo/registry/index
+                      ~/.cargo/registry/cache
+                      ~/.cargo/git/db
+                      target
+                  key: "cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.rustc.outputs.hash }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}"
+                  restore-keys: "cargo-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ steps.rustc.outputs.hash }}-"
 
             - name: "cargo fmt"
-              run: cargo fmt --check
+              run: cargo +nightly fmt --check
 
             - name: "cargo clippy"
               run: cargo clippy --locked --all-targets --all-features
 
+            - name: "cargo clippy (tests/host.rs)"
+              run: cargo clippy --locked --all-features --test host
+
             - name: "cargo clippy (wasm)"
               env:
+                  RUSTC_BOOTSTRAP: "1"
                   RUSTFLAGS: "-Ctarget-feature=+atomics,+bulk-memory"
               run: cargo clippy --locked --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
 

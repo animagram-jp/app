@@ -485,6 +485,29 @@ mod tests {
         fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap()
     }
 
+    #[test]
+    fn the_stored_layout_is_frozen_for_the_store_version() {
+        let mut tag = Record::new(Tag::new(Parent::Status, 3, "済"));
+        tag.head.set(identifier(1));
+        let cell =
+            Cell { day: pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), spatial: Spatial(identifier(2)) };
+        let mut appointment = Record::new(Appointment::new(
+            &[cell, cell],
+            at(9, 30),
+            at(10, 0),
+            "題",
+            &[identifier(3)],
+            identifier(4),
+            "note",
+        ));
+        appointment.head.set(identifier(5));
+        let bytes = [tag.to_bytes(), appointment.to_bytes()].concat();
+        assert_eq!(
+            (handler::STORE.version, bytes.len(), crate::digest(&bytes)),
+            ("0.5", 172, 15_730_566_782_265_727_145)
+        );
+    }
+
     fn imported() -> MemoryStore {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         import(&mut store, &sample()).unwrap();

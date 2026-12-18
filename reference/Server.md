@@ -172,10 +172,20 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 - `from` はサーバーがセッションから埋め、クライアントは詐称できない。`target` は任意の `peer` で、受け入れるかは相手側が決める。
 - インメモリ。`target` ごとに `VecDeque`(上限`SERVER_MEET_QUEUE_MAX`件)、寿命`SERVER_MEET_LIFETIME_SECONDS`。ディスクには書かない。
-- `kind` は 1 offer、2 answer、3 candidate。`payload` は SDP の文字列、または `[media_line: u16][media_id: str][candidate: str]`。
+- `kind`は1 offer、2 answer、3 candidate。`payload`は`PAYLOAD_MAX`(16KiB)以下のバイト列で、serverは長さだけを検査する。中身の形式は[Meet.md](./Meet.md)のワイヤ節にある。
 - `/v1/meet/poll` はオンライン申告を兼ね、`last_seen` を更新する。
 - TURN 資格情報は前段が提供元から取得する。server は `GET /v1/session` で `auth_request` に答えるだけで、HTTPS クライアントを持たない。
-- ポーリング間隔が負担になった時は、接続ごとに 1 スレッドを使う長時間ポーリングか WebSocket を `host.rs` に足す。core の `meet.rs` は変えない。
+- ポーリング間隔が負担になった時は、接続ごとに1スレッドを使う長時間ポーリングかWebSocketを`host.rs`に足す。coreの`meet.rs`は変えない。
+
+| | 長時間ポーリング | WebSocket |
+|-|-|-|
+| HTTPの追加実装 | 無し。`/v1/meet/poll`の応答を、signalが届くか保留時間が切れるまで遅らせる | `Upgrade`の受理、`Sec-WebSocket-Accept`(SHA-1とbase64)、フレームの読み書き(マスク解除、分割、ping / pong、close) |
+| 依存 | 増えない | SHA-1の実装が要る。`Cargo.lock`にあるのは`sha2`と`base64ct`(間接依存)で、SHA-1は無い |
+| 接続スレッド | 待っている端末1台につき1本を占有する | 接続中の端末1台につき1本を占有する |
+| 端末側 | `Meet`がpollの応答を受けた直後に次のpollを出す。`Command` / `Event`は増えない | WebSocketを開く、送る、閉じる`Command`と、受信の`Event`、init.jsの実行部が要る |
+| 前段 | 保留時間を前段の読み取りタイムアウトより短くする | `Upgrade`を通す設定が要る |
+
+どちらも、下の並行モデル(`SERVER_CONNECTION_THREAD_COUNT`本のスレッドが`accept`から接続の終了までを受け持つ)のままでは、待っている端末の数がスレッド数で頭打ちになる。待ちを受け持つ仕組みを`host.rs`に足すことが前提になる。
 
 # Sync
 
@@ -186,6 +196,28 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - `push` は各レコードの `base`(端末が最後に見た `version`、未知なら 0)を持ち、サーバーの現在値と一致すれば `head + 1` を振る。不一致はサーバーの現在値を競合として返し、マージは暗号文を復号できる端末側で行う。1 回の push は`sync::PUSH_COUNT_MAX`件、`ciphertext`は`sync::CIPHERTEXT_SIZE_MAX`まで(平文は`vault::PLAINTEXT_SIZE_MAX`まで)。
 - 削除は `flags` の bit 0 を立てた tombstone で、`ciphertext` は空にして保持する。compact 方針は運用で決める。
 - `sync.rs` の `two_devices_converge` が、2 端末がランダムに push / pull を繰り返しても最後の pull で全員がサーバーと一致することを、seed 固定の乱数で確かめている。
+
+## 端末側
+
+`src/sync.rs`の`Replica`が、store1つ分の端末側の状態(`since`と、`identifier`ごとの`base`、内容、未送信の印)を持つ。I/Oと暗号は持たず、内容は不透明なバイト列(`None`は削除)。calendarとcoc7thのhandlerはまだ`Replica`を使っていない。
+
+- `set`は内容を置き換えて未送信にする。`CIPHERTEXT_SIZE_MAX`を超える内容は受け取らない。
+- `request`は、未送信があれば`identifier`順に`PUSH_COUNT_MAX`件までの`Request::Push`、無ければ`Request::Pull { since }`を返す。`Request::body`がAPI表の本文になる。
+- `respond`は、応答の本文を全て復号できたときだけ状態を変える。戻り値は、pullの最後のページを受け取り、未送信が無いときに`Standing::Settled`。pushの後は必ず`Unsettled`で、次のpullで他の端末の変更を受け取る。
+- pullしたレコードの`version`が`base`以下なら読み飛ばす。自分のpushが受理された版を、後のpullで受け取り直す場合がこれに当たる。
+- pushが受理されると`base`をその版にする。送った後に内容が変わっていれば未送信のままにする。
+- 競合(pushの`status`2、または未送信の内容があるところへpullで新しい版が届く)では、サーバーの内容と手元の内容が同じなら未送信を解くだけにする。pushの応答が失われて同じ内容を送り直した場合がこれに当たる。違えば、呼び出し側の`merge(identifier, 手元, サーバー)`の結果を手元の内容にし、`base`をサーバーの版にして、結果がサーバーの内容と違うときだけ未送信にする。
+- 競合の`version`が0(サーバーにレコードが無い)なら`base`を0に戻し、次のpushで作り直す。
+- `Replica`と`Collection`の間を行き来するのは`Request::body`と応答の本文だけで、HTTPのメソッド、パス、ヘッダには依存しない。
+- `sync::simulation`の3つのテストは、端末、実物の`Collection`、ワイヤの符号化を通し、seed固定の乱数で編集、往復、要求と応答の欠落、応答の遅着、サーバーの開き直しを流す。静止後に、未送信が残らないこと、全端末の`since`が`head`に等しいこと、全端末の内容と`base`がサーバーと一致することを別々に検査する。両側を残すマージでは`set`した内容が1つも失われないこと、欠落の無い単独の端末では`merge`が呼ばれずサーバーが最後の内容を持つことも検査する。`SEED=<n>`で1件だけ再現できる。
+
+決めていないこと。
+
+- `Replica`の状態(`since`、`base`、未送信)の保存先。FileStoreのレコードは`base`を持たない。
+- objectごとの`merge`の中身。
+- サーバーの`head`が端末の`since`より小さいとき(サーバーのデータが巻き戻ったとき)の扱い。
+- 再送のたびに暗号化し直すと暗号文が変わり、応答が失われたpushの再送が「同じ内容」と判定されず`merge`に回る。`merge`は同じ平文に対して同じ結果を返す必要がある。
+- 端末側のtombstoneを消す時期。
 
 # FileStore
 

@@ -21,9 +21,9 @@
 
 @media (forced-colors: none) {
     :root {
-        --rgb-animagram: 91 47 145;
+        --rgb-animagram: 87 47 146;
 
-        --color-emphasis-ink: light-dark(rgb(var(--rgb-animagram)), oklch(from rgb(var(--rgb-animagram)) 0.780 0.113 h));
+        --color-emphasis-ink: light-dark(rgb(var(--rgb-animagram)), oklch(from rgb(var(--rgb-animagram)) 0.676 0.155 h));
     }
 }
 

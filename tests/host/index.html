@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html id="html" lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <title>host</title>
+    <script type="module" src="./init.js"></script></head>
+
+<body id="body">
+    <main id="main">
+        <button id="main_button" type="button"></button>
+        <input id="main_input-1">
+        <input id="main_input-2">
+        <output id="main_output"></output></main>
+    <dialog id="dialog">
+        <input id="dialog_input" autofocus></dialog>
+    <script>
+        const texts = [];
+        const observer = new MutationObserver(collect);
+        observer.observe(document.getElementById("main_output"), { childList: true });
+
+        function collect(records) {
+            for (const record of records) {
+                for (const node of record.addedNodes) texts.push(node.data);
+            }
+        }
+
+        function take_texts() {
+            collect(observer.takeRecords());
+            return texts;
+        }
+    </script>
+</body></html>

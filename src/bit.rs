@@ -28,7 +28,7 @@ impl Unit {
     pub const fn valid(self, bits: u32) -> bool {
         match self {
             Self::Bit => bits <= 57,
-            Self::Byte => bits % 8 == 0,
+            Self::Byte => bits.is_multiple_of(8),
         }
     }
 }

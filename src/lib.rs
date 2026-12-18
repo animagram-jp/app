@@ -56,8 +56,12 @@ pub mod credential;
 pub mod event;
 pub mod file_store;
 pub mod host;
+#[cfg(feature = "meet")]
+pub mod meet;
 pub mod object;
 pub mod server;
+#[cfg(feature = "sync")]
+pub mod sync;
 pub mod time;
 #[cfg(feature = "vault")]
 pub mod vault;
@@ -384,7 +388,7 @@ impl<T: Decimal> Output for T {
             return;
         }
         let mut width = FRACTION_WIDTH;
-        while fraction % 10 == 0 {
+        while fraction.is_multiple_of(10) {
             fraction /= 10;
             width -= 1;
         }
@@ -696,6 +700,13 @@ mod error_tests {
             assert_eq!(error.detail(), detail, "{error}");
         }
     }
+}
+
+#[cfg(test)]
+fn digest(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01B3)
+    })
 }
 
 #[cfg(test)]

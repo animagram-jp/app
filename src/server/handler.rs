@@ -61,16 +61,16 @@ impl Config {
 }
 
 pub struct Handler<S: Open> {
-    account:        Account<S>,
-    allowlist:      BTreeSet<String>,
-    board:          Board,
-    by_user_store:  BTreeMap<(u32, String), Collection<S>>,
-    compacted_at:   u64,
-    pub config:     Config,
-    pepper:         Vec<u8>,
-    root:           S::Root,
-    session:        Session<S>,
-    pub started_at: u64,
+    account:       Account<S>,
+    allowlist:     BTreeSet<String>,
+    board:         Board,
+    by_user_store: BTreeMap<(u32, String), Collection<S>>,
+    compacted_at:  u64,
+    pub config:    Config,
+    pepper:        Vec<u8>,
+    root:          S::Root,
+    session:       Session<S>,
+    pub created:   u64,
 }
 
 fn mount<S: Open>(root: &S::Root, id: StoreId) -> Result<S, Error> {
@@ -111,7 +111,7 @@ impl<S: Open> Handler<S> {
             pepper,
             root,
             session: sessions,
-            started_at: started,
+            created: started,
         })
     }
 
@@ -180,7 +180,7 @@ impl<S: Open> Handler<S> {
     pub fn process_health(&self, now: u64) -> (Vec<Event>, Vec<Command>) {
         let mut output = Vec::new();
         1u8.encode(&mut output);
-        now.saturating_sub(self.started_at).encode(&mut output);
+        now.saturating_sub(self.created).encode(&mut output);
         respond(STATUS_OK, None, output)
     }
 
@@ -358,7 +358,8 @@ mod tests {
         credential::{self, PASSKEY_PROTOCOL, PROTOCOL},
         event::{STATUS_CONFLICT, STATUS_UNAUTHORIZED},
         file_store::{File, MemoryStore},
-        server::account::parse_allowlist,
+        object::Identifier,
+        server::account::{self, parse_allowlist},
     };
 
     const PEPPER: &[u8] = b"pepper pepper pepper pepper pepper";
@@ -385,6 +386,42 @@ mod tests {
 
     fn log_size<S: Open>(store: &S) -> u32 {
         store.size(File::Log).unwrap()
+    }
+
+    #[test]
+    fn the_stored_layout_is_frozen_for_the_store_version() {
+        let account = account::Record {
+            email:       String::from("alice@example.jp"),
+            wrappers:    vec![account::Wrapper {
+                protocol:     PROTOCOL,
+                identity:     Vec::new(),
+                verifier:     [1; 32],
+                wrapped_root: ROOT.to_vec(),
+                created:      2,
+            }],
+            created:     2,
+            modified:    3,
+            last_device: 4,
+        };
+        let session = session::Record {
+            digest:  [5; 32],
+            user:    6,
+            device:  7,
+            peer:    8,
+            created: 9,
+            seen:    10,
+        };
+        let sync = sync::Record {
+            identifier: Identifier::from(11u128.to_le_bytes()),
+            version:    12,
+            flags:      sync::Flags::tombstone(),
+            ciphertext: vec![13; 14],
+        };
+        let bytes = [account.to_bytes(), session.to_bytes(), sync.to_bytes()].concat();
+        assert_eq!(
+            (STORE_VERSION, bytes.len(), crate::digest(&bytes)),
+            ("1", 258, 13_477_596_258_019_808_708)
+        );
     }
 
     #[test]

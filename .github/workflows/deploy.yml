@@ -61,10 +61,10 @@ jobs:
             - name: "cargo test"
               run: |
                   cargo test --doc --locked
-                  cargo llvm-cov --branch --no-report --lib --locked
-                  cargo llvm-cov --branch --no-report --lib --locked --features calendar
-                  cargo llvm-cov --branch --no-report --lib --locked --no-default-features --features coc7th
-                  cargo llvm-cov --branch --no-report --lib --locked --features server
+                  RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked
+                  RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked --features calendar
+                  RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked --no-default-features --features coc7th
+                  RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked --features server
                   cargo llvm-cov report --lcov --output-path lcov.info
                   cargo build --locked --features server --bin server
 
@@ -93,6 +93,7 @@ jobs:
 
             - name: "cargo test"
               env:
+                  RUSTC_BOOTSTRAP: "1"
                   RUSTFLAGS: "-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-memory -Clink-arg=--shared-memory -Clink-arg=--max-memory=134217728 -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base"
                   GECKODRIVER: "geckodriver"
                   WASM_BINDGEN_TEST_TIMEOUT: "60"

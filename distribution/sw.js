@@ -19,7 +19,7 @@ const PRECACHE = [
     "./css/style.css?v={version}",
     "./font/IBMPlexSans-Regular.woff2?v={version}",
     "./font/IBMPlexSans-SemiBold.woff2?v={version}",
-    "./image/animagram.png?v={version}",
+    "./image/animagram.svg?v={version}",
 ];
 
 const PRECACHE_URLS = new Set(PRECACHE.map((path) => new URL(path, self.location.href).href));
