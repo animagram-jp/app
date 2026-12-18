@@ -136,9 +136,9 @@ impl Input<'_> for Signal {
 ///     from:    signal.peer,
 ///     kind:    signal.payload.kind(),
 ///     payload: signal.to_bytes()[8 + 1 + 2..].to_vec(),
-///     at:      0,
+///     created: 0,
 /// };
-/// let broken = |kind, payload| board::Signal { from: 7, kind, payload, at: 0 };
+/// let broken = |kind, payload| board::Signal { from: 7, kind, payload, created: 0 };
 /// let body = board::encode(&[
 ///     posted(&offer),
 ///     broken(Kind::Other, Vec::new()),
@@ -231,7 +231,12 @@ struct Peer {
     sdp_type:          SdpType,
     open:              bool,
     assembly:          Assembly,
-    created_at:        u64,
+    created:           u64,
+}
+
+struct Configuration {
+    content: String,
+    valid:   u64,
 }
 
 enum Fetch {
@@ -260,8 +265,7 @@ pub struct Meet {
     fetches:         BTreeMap<u32, (Fetch, u64)>,
     next_request:    u32,
     next_connection: u32,
-    configuration:   Option<String>,
-    configured_at:   u64,
+    configuration:   Option<Configuration>,
 }
 
 impl Meet {
@@ -275,7 +279,6 @@ impl Meet {
             next_request: 0,
             next_connection: (now_in_ms.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32,
             configuration: None,
-            configured_at: now_in_ms,
         }
     }
 
@@ -343,7 +346,7 @@ impl Meet {
             .peers
             .iter()
             .filter(|(_, entry)| {
-                !entry.open && now_in_ms.saturating_sub(entry.created_at) >= OPEN_LIMIT_IN_MS
+                !entry.open && now_in_ms.saturating_sub(entry.created) >= OPEN_LIMIT_IN_MS
             })
             .map(|(peer, _)| *peer)
             .collect();
@@ -352,8 +355,10 @@ impl Meet {
             notices.push(Notice::State(peer, ConnectionState::Failed));
         }
         self.fetches.retain(|_, (_, at)| now_in_ms.saturating_sub(*at) < RESPONSE_LIMIT_IN_MS);
-        let stale = self.configuration.is_none()
-            || now_in_ms.saturating_sub(self.configured_at) >= ICE_INTERVAL_IN_MS;
+        let stale = self
+            .configuration
+            .as_ref()
+            .is_none_or(|configuration| now_in_ms >= configuration.valid);
         if stale && !self.fetches.values().any(|(fetch, _)| matches!(fetch, Fetch::Ice)) {
             commands.push(self.fetch(Fetch::Ice, Vec::new(), now_in_ms));
         }
@@ -382,10 +387,11 @@ impl Meet {
                     .then(|| core::str::from_utf8(&response.body).ok().map(String::from))
                     .flatten();
                 let first = self.configuration.is_none();
-                if fetched.is_some() || first {
-                    self.configuration = Some(fetched.unwrap_or_default());
-                }
-                self.configured_at = now_in_ms;
+                let content = fetched
+                    .or_else(|| self.configuration.take().map(|previous| previous.content))
+                    .unwrap_or_default();
+                let valid = now_in_ms.saturating_add(ICE_INTERVAL_IN_MS);
+                self.configuration = Some(Configuration { content, valid });
                 if first {
                     commands.push(self.fetch(Fetch::Poll, Vec::new(), now_in_ms));
                     for peer in mem::take(&mut self.wanted) {
@@ -559,10 +565,13 @@ impl Meet {
                 sdp_type,
                 open: false,
                 assembly: Assembly::new(),
-                created_at: now_in_ms,
+                created: now_in_ms,
             },
         );
-        let configuration = self.configuration.clone().unwrap_or_default();
+        let configuration = self
+            .configuration
+            .as_ref()
+            .map_or_else(String::new, |configuration| configuration.content.clone());
         (connection, command(connection, ConnectionCommand::Create { configuration }))
     }
 
@@ -1212,7 +1221,7 @@ mod tests {
             from:    2,
             kind:    Kind::Offer,
             payload: offer.to_bytes()[8 + 1 + 2..].to_vec(),
-            at:      0,
+            created: 0,
         };
         let body = board::encode(&[posted.clone(), posted]);
         let response = Response { request, status: STATUS_OK, body };

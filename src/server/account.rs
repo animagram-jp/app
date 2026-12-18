@@ -114,7 +114,7 @@ pub struct Record {
     pub email:       String,
     pub wrappers:    Vec<Wrapper>,
     pub created:     u64,
-    pub changed:     u64,
+    pub modified:    u64,
     pub last_device: u16,
 }
 
@@ -123,7 +123,7 @@ impl Output for Record {
         self.email.encode(output);
         self.wrappers.encode(output);
         self.created.encode(output);
-        self.changed.encode(output);
+        self.modified.encode(output);
         self.last_device.encode(output);
     }
 }
@@ -134,7 +134,7 @@ impl Input<'_> for Record {
             email:       Input::decode(input)?,
             wrappers:    Input::decode(input)?,
             created:     Input::decode(input)?,
-            changed:     Input::decode(input)?,
+            modified:    Input::decode(input)?,
             last_device: Input::decode(input)?,
         })
     }
@@ -255,7 +255,7 @@ impl<S: FileStore> Account<S> {
             email:       email.clone(),
             wrappers:    Vec::from([wrapper]),
             created:     now,
-            changed:     now,
+            modified:    now,
             last_device: 0,
         };
         self.store.encode(user, &account);
@@ -318,7 +318,7 @@ impl<S: FileStore> Account<S> {
         }
         wrapper.verifier = credential::verifier(pepper, next_key);
         wrapper.wrapped_root = wrapped_root.to_vec();
-        account.changed = now;
+        account.modified = now;
         self.store.encode(user, &account);
         Ok(())
     }
@@ -341,7 +341,7 @@ impl<S: FileStore> Account<S> {
         }
         self.index(user, &wrapper);
         account.wrappers.push(wrapper);
-        account.changed = now;
+        account.modified = now;
         self.store.encode(user, &account);
         Ok(())
     }
@@ -426,7 +426,7 @@ mod tests {
                 wrapper(PASSKEY_PROTOCOL, vec![1; 16]),
             ],
             created:     10,
-            changed:     20,
+            modified:    20,
             last_device: 4,
         };
         let bytes = account.to_bytes();
@@ -598,7 +598,7 @@ mod tests {
             accounts.add(PEPPER, 3, alice, &passkey(100, key), &PASSKEY_ROOT),
             Err(AccountError::Full)
         );
-        assert_eq!(accounts.get(alice).unwrap().changed, 3);
+        assert_eq!(accounts.get(alice).unwrap().modified, 3);
     }
 
     #[test]
@@ -646,7 +646,7 @@ mod tests {
         let (_, wrapped_root) = accounts.authenticate(PEPPER, &passkey(1, old)).unwrap();
         assert_eq!(wrapped_root, PASSKEY_ROOT.to_vec());
         let account = accounts.get(user).unwrap();
-        assert_eq!((account.created, account.changed, account.last_device), (1, 5, 2));
+        assert_eq!((account.created, account.modified, account.last_device), (1, 5, 2));
     }
 
     #[test]

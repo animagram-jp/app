@@ -62,13 +62,13 @@ pub struct Signal {
     pub from:    u64,
     pub kind:    Kind,
     pub payload: Vec<u8>,
-    pub at:      u64,
+    pub created: u64,
 }
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 impl Signal {
     fn is_expired(&self, now: u64, lifetime_seconds: NonZeroU64) -> bool {
-        now.saturating_sub(self.at) >= lifetime_seconds.get()
+        now.saturating_sub(self.created) >= lifetime_seconds.get()
     }
 }
 
@@ -113,7 +113,7 @@ impl Board {
         if queue.len() >= usize::from(queue_max.get()) {
             return Err(MeetError::Full(target));
         }
-        queue.push_back(Signal { from, kind, payload, at: now });
+        queue.push_back(Signal { from, kind, payload, created: now });
         Ok(())
     }
 
@@ -162,8 +162,8 @@ mod tests {
     #[test]
     fn signals_encode_in_order() {
         let signals = [
-            Signal { from: 5, kind: Kind::Offer, payload: b"v=0".to_vec(), at: 1 },
-            Signal { from: 6, kind: Kind::Candidate, payload: Vec::new(), at: 2 },
+            Signal { from: 5, kind: Kind::Offer, payload: b"v=0".to_vec(), created: 1 },
+            Signal { from: 6, kind: Kind::Candidate, payload: Vec::new(), created: 2 },
         ];
         let bytes = encode(&signals);
         let mut rest = &bytes[..];
@@ -275,7 +275,7 @@ mod board_tests {
         board.post(5, 1, 2, Kind::Offer, Vec::new(), LIFETIME_SECONDS, QUEUE_MAX).unwrap();
         let got = board.poll(LIFETIME_SECONDS.get() + 2, 2, LIFETIME_SECONDS);
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].at, 5);
+        assert_eq!(got[0].created, 5);
     }
 
     #[test]
@@ -336,7 +336,7 @@ mod board_tests {
                         let got: Vec<(u64, u64)> = board
                             .poll(now, peer, LIFETIME_SECONDS)
                             .iter()
-                            .map(|s| (s.from, s.at))
+                            .map(|s| (s.from, s.created))
                             .collect();
                         let mut expected = model.remove(&peer).unwrap_or_default();
                         expected.retain(|(_, at)| now - at < LIFETIME_SECONDS.get());

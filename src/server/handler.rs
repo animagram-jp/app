@@ -61,16 +61,16 @@ impl Config {
 }
 
 pub struct Handler<S: Open> {
-    account:        Account<S>,
-    allowlist:      BTreeSet<String>,
-    board:          Board,
-    by_user_store:  BTreeMap<(u32, String), Collection<S>>,
-    compacted_at:   u64,
-    pub config:     Config,
-    pepper:         Vec<u8>,
-    root:           S::Root,
-    session:        Session<S>,
-    pub started_at: u64,
+    account:       Account<S>,
+    allowlist:     BTreeSet<String>,
+    board:         Board,
+    by_user_store: BTreeMap<(u32, String), Collection<S>>,
+    compacted_at:  u64,
+    pub config:    Config,
+    pepper:        Vec<u8>,
+    root:          S::Root,
+    session:       Session<S>,
+    pub created:   u64,
 }
 
 fn mount<S: Open>(root: &S::Root, id: StoreId) -> Result<S, Error> {
@@ -111,7 +111,7 @@ impl<S: Open> Handler<S> {
             pepper,
             root,
             session: sessions,
-            started_at: started,
+            created: started,
         })
     }
 
@@ -180,7 +180,7 @@ impl<S: Open> Handler<S> {
     pub fn process_health(&self, now: u64) -> (Vec<Event>, Vec<Command>) {
         let mut output = Vec::new();
         1u8.encode(&mut output);
-        now.saturating_sub(self.started_at).encode(&mut output);
+        now.saturating_sub(self.created).encode(&mut output);
         respond(STATUS_OK, None, output)
     }
 
@@ -400,7 +400,7 @@ mod tests {
                 created:      2,
             }],
             created:     2,
-            changed:     3,
+            modified:    3,
             last_device: 4,
         };
         let session = session::Record {
