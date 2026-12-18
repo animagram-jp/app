@@ -10,10 +10,10 @@
     "theme_color": "#7F878F",
     "icons": [
         {
-            "src": "./image/animagram.png?v={version}",
-            "sizes": "512x512",
-            "type": "image/png",
-            "purpose": "maskable"
+            "src": "./image/animagram.svg?v={version}",
+            "sizes": "any",
+            "type": "image/svg+xml",
+            "purpose": "any"
         }
     ]
 }
