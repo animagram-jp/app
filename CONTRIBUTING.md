@@ -39,11 +39,10 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 
 # Commands
 
-- Setup: `rustup toolchain install`, `rustup toolchain install nightly --profile minimal --component rustfmt`
+- Setup: `rustup toolchain install && rustup toolchain install nightly --profile minimal --component rustfmt`
     - コンパイラ、cargo、clippyはstable(`rust-toolchain.toml`)。
     - `RUSTC_BOOTSTRAP=1`は、stableのcargoとrustcにnightly専用の機能を受け付けさせる。feature `file_store`のwasmビルド、そのclippy、ブラウザテストに付ける。これらが使うnightly専用の機能は、`-Zbuild-std`と、`src/lib.rs`の`feature(stdarch_wasm_atomic_wait)`(`arena.rs`の`memory_atomic_wait32`と`memory_atomic_notify`)。
     - feature `file_store`の無いwasmビルドと、ネイティブのビルド、テストには`RUSTC_BOOTSTRAP=1`を付けない。
-    - rustfmtはnightlyを使う。`rustfmt.toml`の`group_imports`、`imports_granularity`、`struct_field_align_threshold`を、stableのrustfmtは`RUSTC_BOOTSTRAP=1`でも無視する。`rust-toolchain.toml`はstableにrustfmtを入れないので、`cargo fmt`は失敗する。
 - Formatting: `cargo +nightly fmt`
 - Check: `cargo clippy --all-targets --all-features`, `cargo clippy --all-features --test host`
 - Check (wasm): `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
