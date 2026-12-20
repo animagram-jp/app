@@ -40,7 +40,6 @@ use crate::server::{account::AccountError, http::HttpError, session::SessionErro
 use crate::vault::VaultError;
 use crate::{
     arena::{ArenaError, PanicError},
-    event::EventError,
     file_store::FileStoreError,
 };
 
@@ -203,15 +202,16 @@ impl WireError for FrameError {
 
 wire_error! {
     Error {
-        Arena(ArenaError) = 1,
-        Event(EventError) = 2,
+        Frame(FrameError) = 1,
+        Arena(ArenaError) = 2,
         Panic(PanicError) = 3,
         FileStore(FileStoreError) = 4,
-        Frame(FrameError) = 5,
-        #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-        Http(HttpError) = 6,
         #[cfg(feature = "credential")]
-        Credential(CredentialError) = 7,
+        Credential(CredentialError) = 5,
+        #[cfg(feature = "vault")]
+        Vault(VaultError) = 6,
+        #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+        Http(HttpError) = 7,
         #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
         Session(SessionError) = 8,
         #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
@@ -220,8 +220,6 @@ wire_error! {
         Meet(MeetError) = 10,
         #[cfg(feature = "sync")]
         Sync(SyncError) = 11,
-        #[cfg(feature = "vault")]
-        Vault(VaultError) = 12,
     }
 }
 
@@ -641,8 +639,8 @@ mod error_tests {
     fn every_error_has_a_stable_wire_path_and_detail() {
         let message = || String::from("m");
         let mut cases: Vec<(Error, Vec<u16>, &str)> = vec![
-            (Error::Arena(ArenaError::CommandOverflow), vec![1, 1], ""),
-            (Error::Event(EventError::Decode), vec![2, 1], ""),
+            (Error::Frame(FrameError::Decode), vec![1, 1], "Decode"),
+            (Error::Arena(ArenaError::CommandOverflow), vec![2, 1], ""),
             (
                 Error::Panic(PanicError { location: String::from("a.rs:1"), message: message() }),
                 vec![3, 1],
@@ -658,11 +656,10 @@ mod error_tests {
             (Error::FileStore(FileStoreError::NotFound(message())), vec![4, 6], "m"),
             (Error::FileStore(FileStoreError::NoModificationAllowed(message())), vec![4, 7], "m"),
         ]);
-        cases.push((Error::Frame(FrameError::Decode), vec![5, 1], "Decode"));
         #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
         cases.extend([
-            (Error::Http(HttpError::RequestLine), vec![6, 1], "RequestLine"),
-            (Error::Http(HttpError::HeaderTooLarge), vec![6, 6], "HeaderTooLarge"),
+            (Error::Http(HttpError::RequestLine), vec![7, 1], "RequestLine"),
+            (Error::Http(HttpError::HeaderTooLarge), vec![7, 6], "HeaderTooLarge"),
             (Error::Session(SessionError::Frame(FrameError::Decode)), vec![8, 2, 1], "Decode"),
             (Error::Session(SessionError::Record(4)), vec![8, 4], "session record 4"),
             (Error::Account(AccountError::Email(CredentialError::Email)), vec![9, 1, 1], "Email"),
@@ -684,14 +681,14 @@ mod error_tests {
         ]);
         #[cfg(feature = "credential")]
         cases.extend([
-            (Error::Credential(CredentialError::Email), vec![7, 1], "Email"),
-            (Error::Credential(CredentialError::Password), vec![7, 2], "Password"),
-            (Error::Credential(CredentialError::Parameters), vec![7, 3], "Parameters"),
+            (Error::Credential(CredentialError::Email), vec![5, 1], "Email"),
+            (Error::Credential(CredentialError::Password), vec![5, 2], "Password"),
+            (Error::Credential(CredentialError::Parameters), vec![5, 3], "Parameters"),
         ]);
         #[cfg(feature = "vault")]
         cases.extend([
-            (Error::Vault(VaultError::Length(1)), vec![12, 2], "Length(1)"),
-            (Error::Vault(VaultError::Integrity), vec![12, 3], "Integrity"),
+            (Error::Vault(VaultError::Length(1)), vec![6, 2], "Length(1)"),
+            (Error::Vault(VaultError::Integrity), vec![6, 3], "Integrity"),
         ]);
         for (error, path, detail) in cases {
             let mut actual = Vec::new();

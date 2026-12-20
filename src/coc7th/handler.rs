@@ -547,8 +547,8 @@ mod tests {
 
     use crate::{
         Output,
-        app::App,
-        arena::{ARENA, Ring, initialize, process_event},
+        app::{App, process_event},
+        arena::{ARENA, Ring, initialize},
         coc7th::page::Page,
         host::{EventType, init_js},
         object::ToastPart,

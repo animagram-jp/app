@@ -1,6 +1,6 @@
 use alloc::{string::String, vec, vec::Vec};
 use core::{
-    fmt::{self, Debug, Display, Formatter},
+    fmt::Debug,
     future::Future,
     option::Option,
     primitive::{f64, i32, u8, u64},
@@ -15,7 +15,7 @@ use core::{
 
 use self::gesture::{Gesture, Pointer};
 use crate::{
-    ColorScheme, WireError,
+    ColorScheme,
     file_store::{FileStore, FileStoreError, StoreId},
     host::{
         Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
@@ -30,29 +30,6 @@ use crate::{
     object::Form,
     vault::{self, Root, VaultError},
 };
-
-#[derive(Debug, PartialEq)]
-pub enum EventError {
-    Decode,
-}
-
-impl Display for EventError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self)
-    }
-}
-
-impl WireError for EventError {
-    fn identifiers(&self, path: &mut Vec<u16>) {
-        match self {
-            EventError::Decode => path.push(1),
-        }
-    }
-
-    fn detail(&self) -> String {
-        String::new()
-    }
-}
 
 pub enum Event {
     /// DOM event whose target is an element.
@@ -634,7 +611,7 @@ pub mod store {
         use alloc::string::String;
 
         use super::*;
-        use crate::event::EventError;
+        use crate::FrameError;
 
         const ID: StoreId = StoreId { name: "x", version: "0.0" };
 
@@ -648,7 +625,7 @@ pub mod store {
             assert!(events.is_empty());
             assert_eq!(commands, [occupancy(ID)]);
 
-            let (events, commands) = startup(ID, &[Error::Event(EventError::Decode)]);
+            let (events, commands) = startup(ID, &[Error::Frame(FrameError::Decode)]);
             assert!(events.is_empty());
             assert_eq!(commands, [occupancy(ID)]);
 

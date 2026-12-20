@@ -9,14 +9,12 @@ use core::{
     mem,
     option::Option::{None, Some},
     primitive::{bool, f64, i32, u8, u64},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-use crate::arena::Timeouts;
 #[cfg(feature = "calendar")]
 use crate::calendar::handler::Handler;
 #[cfg(all(feature = "coc7th", not(feature = "calendar")))]
@@ -26,11 +24,13 @@ use crate::event::{
     CREATE_CREDENTIAL_REQUEST, GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST,
     REGISTER_REQUEST, WRAPPER_REQUEST,
 };
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+use crate::file_store::Mount;
 use crate::{
-    ColorScheme, Error, Input,
-    arena::{APP, RUNNING, flush},
+    ColorScheme, Error, FrameError, Input,
+    arena::{ARENA, Ring, flush},
     event::{
-        Event, EventError, Handler as _, Opened, Response, WindowEvent,
+        Event, Handler as _, Opened, Response, WindowEvent,
         gesture::{Pointer, Thresholds, detect_device},
         store,
     },
@@ -53,6 +53,40 @@ pub fn now_in_ms() -> u64 {
         use std::time::{SystemTime, UNIX_EPOCH};
 
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    }
+}
+
+pub static mut APP: Option<App> = None;
+pub static RUNNING: AtomicBool = AtomicBool::new(true);
+
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
+pub(crate) struct Timeouts(Vec<(u64, u32)>);
+
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
+impl Timeouts {
+    pub(crate) const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(crate) fn hold(&mut self, commands: &mut Vec<Command>, now_in_ms: u64) {
+        commands.retain(|command| match *command {
+            Command::SetTimeout { request, delay_in_ms } => {
+                self.0.push((now_in_ms + u64::from(delay_in_ms), request));
+                false
+            }
+            _ => true,
+        });
+    }
+
+    pub(crate) fn next_due(&self) -> Option<u64> {
+        self.0.iter().map(|(due_in_ms, _)| *due_in_ms).min()
+    }
+
+    pub(crate) fn take_due(&mut self, now_in_ms: u64) -> Vec<u32> {
+        let mut due: Vec<(u64, u32)> =
+            self.0.extract_if(.., |(due_in_ms, _)| *due_in_ms <= now_in_ms).collect();
+        due.sort_by_key(|(due_in_ms, _)| *due_in_ms);
+        due.into_iter().map(|(_, request)| request).collect()
     }
 }
 
@@ -208,7 +242,7 @@ impl App {
     pub fn process(&mut self, frame: &[u8]) {
         self.handler.now_in_ms = now_in_ms();
         let Some(event) = Event::decode(&mut { frame }) else {
-            self.commands.push(Command::Error { error: Error::Event(EventError::Decode) });
+            self.commands.push(Command::Error { error: Error::Frame(FrameError::Decode) });
             return;
         };
 
@@ -217,7 +251,7 @@ impl App {
 
     #[cfg_attr(
         not(any(test, all(target_arch = "wasm32", target_feature = "atomics"))),
-        expect(dead_code, reason = "only the worker loop in arena.rs drives the reopen flow")
+        expect(dead_code, reason = "only `serve_event` drives the reopen flow")
     )]
     pub(crate) fn opened(&mut self, id: StoreId, opened: Opened<Store>) {
         match &opened {
@@ -237,7 +271,7 @@ impl App {
 
     #[cfg_attr(
         not(any(test, all(target_arch = "wasm32", target_feature = "atomics"))),
-        expect(dead_code, reason = "only the worker loop in arena.rs drives the reopen flow")
+        expect(dead_code, reason = "only `serve_event` drives the reopen flow")
     )]
     pub(crate) fn reopen_wanted(&mut self) -> Option<StoreId> {
         self.reopen.take()
@@ -304,11 +338,88 @@ impl App {
         }
         flush(&app.take_commands());
 
+        RUNNING.store(true, Ordering::Relaxed);
         let slot: *mut Option<App> = &raw mut APP;
         // SAFETY: `start` runs once on the single app thread before `process_event` /
         // `serve_event` start reading `APP`, so no other reference exists.
         unsafe { *slot = Some(app) };
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn process_event() {
+    let slot: *mut Option<App> = &raw mut APP;
+    // SAFETY: `APP` is only touched from the single app thread, and the JS event loop
+    // calls the exported functions one at a time, so no other reference exists while
+    // this one is alive.
+    let Some(app) = (unsafe { (*slot).as_mut() }) else {
+        return;
+    };
+    let processed = ARENA.read_ring(Ring::EVENT, |frame| app.process(frame));
+    if processed.is_some() {
+        flush(&app.take_commands());
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+pub const REOPEN_INTERVAL_IN_MS: u64 = 250;
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+pub const REOPEN_ATTEMPTS: u32 = 40;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+#[wasm_bindgen]
+pub async fn serve_event() {
+    let mut retry: Option<(StoreId, u32, u64)> = None;
+    while RUNNING.load(Ordering::Relaxed) {
+        process_event();
+        let timeout_due;
+        {
+            let slot: *mut Option<App> = &raw mut APP;
+            // SAFETY: same as `process_event`; the reference is dropped before the `await`
+            // and taken again after it.
+            let (wanted, due) = unsafe { (*slot).as_mut() }.map_or((None, None), |app| {
+                app.fire_timeouts(now_in_ms());
+                flush(&app.take_commands());
+                (app.reopen_wanted(), app.next_timeout())
+            });
+            timeout_due = due;
+            if let Some(id) = wanted {
+                retry = Some((id, 0, 0));
+            }
+            if let Some((id, attempts, due_in_ms)) = retry
+                && now_in_ms() >= due_in_ms
+            {
+                match Store::open(id, true).await {
+                    Err(FileStoreError::NoModificationAllowed(_)) if attempts < REOPEN_ATTEMPTS => {
+                        retry = Some((id, attempts + 1, now_in_ms() + REOPEN_INTERVAL_IN_MS));
+                    }
+                    opened => {
+                        retry = None;
+                        // SAFETY: same as above; nothing else borrows `APP` across the `await`.
+                        if let Some(app) = unsafe { (*slot).as_mut() } {
+                            app.opened(id, opened);
+                            flush(&app.take_commands());
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        let write = ARENA.get_write_count(Ring::EVENT);
+        if RUNNING.load(Ordering::Relaxed) && ARENA.get_read_count(Ring::EVENT) == write {
+            let due = [retry.map(|(_, _, due_in_ms)| due_in_ms), timeout_due];
+            let timeout_in_ns =
+                due.into_iter().flatten().min().map_or(-1, |due_in_ms| {
+                    (due_in_ms.saturating_sub(now_in_ms()) * 1_000_000) as i64
+                });
+            // SAFETY: `serve_event` only runs on the dedicated worker.
+            unsafe { ARENA.wait(Ring::EVENT, write, timeout_in_ns) };
+        }
+    }
+    let slot: *mut Option<App> = &raw mut APP;
+    // SAFETY: same as `process_event`. `APP` holds JS handles of this instance, so it is
+    // dropped here, not in the next worker's `App::start`.
+    drop(unsafe { (*slot).take() });
 }
 
 #[cfg(test)]
@@ -477,7 +588,7 @@ mod tests {
         app.process(&[]);
         assert!(matches!(
             &app.commands[..],
-            [.., Command::Error { error: Error::Event(EventError::Decode) }]
+            [.., Command::Error { error: Error::Frame(FrameError::Decode) }]
         ));
         assert_eq!(app.commands.len(), redrawn + 1);
 
@@ -671,5 +782,169 @@ mod tests {
         assert!(!app.take_commands().contains(&store::vacancy(id)));
         app.run(Event::Vacancy { name: store::tenancy(id) });
         assert!(app.reopen_wanted().is_none());
+    }
+
+    #[test]
+    fn timeouts_hold_set_timeout_and_fire_in_due_order() {
+        let mut timeouts = Timeouts::new();
+        assert_eq!(timeouts.next_due(), None);
+        let mut commands = vec![
+            Command::SetTimeout { request: 1, delay_in_ms: 300 },
+            Command::Persist,
+            Command::SetTimeout { request: 2, delay_in_ms: 100 },
+            Command::Reload,
+            Command::SetTimeout { request: 3, delay_in_ms: 100 },
+        ];
+        timeouts.hold(&mut commands, 1_000);
+        assert!(matches!(commands[..], [Command::Persist, Command::Reload]));
+        assert_eq!(timeouts.next_due(), Some(1_100));
+        assert!(timeouts.take_due(1_099).is_empty());
+        assert_eq!(timeouts.take_due(1_100), [2, 3]);
+        assert_eq!(timeouts.next_due(), Some(1_300));
+        let mut commands = vec![Command::SetTimeout { request: 4, delay_in_ms: 0 }];
+        timeouts.hold(&mut commands, 1_200);
+        assert!(commands.is_empty());
+        assert_eq!(timeouts.take_due(5_000), [4, 1]);
+        assert_eq!(timeouts.next_due(), None);
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32", target_feature = "atomics"))]
+mod worker_tests {
+    use alloc::string::String;
+
+    use js_sys::{Array, Function, Object, Promise, Reflect, global};
+    use wasm_bindgen::{JsCast, JsValue, closure::Closure, memory, module};
+    use wasm_bindgen_futures::JsFuture;
+    use wasm_bindgen_test::wasm_bindgen_test;
+    use web_sys::{
+        Blob, BlobPropertyBag, ErrorEvent, MessageEvent, Url, Worker, WorkerGlobalScope,
+        WorkerOptions, WorkerType,
+    };
+
+    use super::*;
+    use crate::{arena::initialize, host::init_js};
+
+    const RESTARTS: u32 = 4;
+    const TIMEOUT_IN_MS: i32 = 20_000;
+
+    const PROBE: &str = "
+const instantiate = WebAssembly.instantiate;
+let exports = null;
+WebAssembly.instantiate = async (...args) => {
+    const result = await instantiate(...args);
+    exports = (result.instance ?? result).exports;
+    return result;
+};
+const post = self.postMessage.bind(self);
+self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_alloc.value });
+";
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(thread_local_v2, js_namespace = ["import", "meta"], js_name = url)]
+        static SCRIPT_URL: String;
+    }
+
+    fn set(target: &JsValue, key: &str, value: &JsValue) {
+        Reflect::set(target, &JsValue::from_str(key), value).unwrap();
+    }
+
+    fn spawn() -> Worker {
+        let parts = Array::of2(
+            &JsValue::from_str(PROBE),
+            &JsValue::from_str(include_str!("../distribution/worker.js")),
+        );
+        let property = BlobPropertyBag::new();
+        property.set_type("text/javascript");
+        let blob = Blob::new_with_str_sequence_and_options(&parts, &property).unwrap();
+        let options = WorkerOptions::new();
+        options.set_type(WorkerType::Module);
+        let worker =
+            Worker::new_with_options(&Url::create_object_url_with_blob(&blob).unwrap(), &options)
+                .unwrap();
+
+        let payload = Object::new();
+        set(&payload, "module", &module());
+        set(&payload, "memory", &memory());
+        let environment = Array::new();
+        environment.push(&JsValue::FALSE);
+        environment.push(&JsValue::from_f64(1024.0));
+        environment.push(&JsValue::from_f64(768.0));
+        environment.push(&JsValue::from_f64(16.0));
+        environment.push(&JsValue::bigint_from_str("0"));
+        environment.push(&JsValue::from_f64(0.0));
+        environment.push(&JsValue::from_str("light"));
+        environment.push(&JsValue::from_str(""));
+        environment.push(&JsValue::from_f64(2.0));
+        set(&payload, "environment", &environment);
+        set(&payload, "app_url", &JsValue::from_str(&SCRIPT_URL.with(String::clone)));
+        let message = Object::new();
+        set(&message, "type", &JsValue::from_str("start"));
+        set(&message, "payload", &payload);
+        worker.post_message(&message).unwrap();
+        worker
+    }
+
+    async fn receive(worker: &Worker, kind: &'static str, restart: u32) -> f64 {
+        let promise = Promise::new(&mut |resolve: Function, reject: Function| {
+            let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+                let data = event.data();
+                let found = Reflect::get(&data, &JsValue::from_str("type")).unwrap();
+                if found.as_string().as_deref() == Some(kind) {
+                    resolve.call1(&JsValue::NULL, &data).unwrap();
+                }
+            });
+            let on_error = {
+                let reject = reject.clone();
+                Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
+                    event.prevent_default();
+                    reject.call1(&JsValue::NULL, &JsValue::from_str(&event.message())).unwrap();
+                })
+            };
+            worker
+                .add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref())
+                .unwrap();
+            worker
+                .add_event_listener_with_callback("error", on_error.as_ref().unchecked_ref())
+                .unwrap();
+            on_message.forget();
+            on_error.forget();
+            global()
+                .unchecked_into::<WorkerGlobalScope>()
+                .set_timeout_with_callback_and_timeout_and_arguments_0(&reject, TIMEOUT_IN_MS)
+                .unwrap();
+        });
+        let message = JsFuture::from(promise)
+            .await
+            .unwrap_or_else(|error| panic!("restart {restart}: no {kind}: {error:?}"));
+        Reflect::get(&message, &JsValue::from_str("stack_alloc")).unwrap().as_f64().unwrap()
+    }
+
+    fn emit_event(frame: &[u8]) {
+        assert!(ARENA.write_ring(Ring::EVENT, frame));
+        ARENA.notify(Ring::EVENT);
+    }
+
+    #[wasm_bindgen_test]
+    async fn every_worker_ends_on_page_hide_freeing_its_stack_and_app() {
+        let slot: *mut Option<App> = &raw mut APP;
+        initialize();
+        // SAFETY: same as `process_event`; no worker is running yet.
+        if unsafe { (*slot).is_some() } {
+            emit_event(&[init_js::event("WINDOW_PAGE_HIDE")]);
+            process_event();
+        }
+        // SAFETY: same as above.
+        drop(unsafe { (*slot).take() });
+
+        for restart in 0..RESTARTS {
+            let worker = spawn();
+            assert_ne!(receive(&worker, "ready", restart).await, 0.0, "restart {restart}");
+            emit_event(&[init_js::event("WINDOW_PAGE_HIDE")]);
+            assert_eq!(receive(&worker, "done", restart).await, 0.0, "restart {restart}");
+            // SAFETY: same as `process_event`; the worker has ended.
+            assert!(unsafe { (*slot).is_none() }, "restart {restart}");
+        }
     }
 }

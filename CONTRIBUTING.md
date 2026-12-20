@@ -165,18 +165,17 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 | Identifier | Module | Feature | Variant |
 |-|-|-|-|
-| 1 | Arena | - | 1 CommandOverflow |
-| 2 | Event | - | 1 Decode |
+| 1 | Frame | - | 1 Decode |
+| 2 | Arena | - | 1 CommandOverflow |
 | 3 | Panic | - | 1 |
 | 4 | FileStore | - | 1 InvalidState, 2 QuotaExceeded, 3 Unsupported, 4 InvalidName, 5 Unknown, 6 NotFound, 7 NoModificationAllowed |
-| 5 | Frame | - | 1 Decode |
-| 6 | Http | server | 1 RequestLine, 4 Version, 5 Header, 6 HeaderTooLarge, 7 BodyTooLarge, 8 ContentLength, 9 TransferEncoding |
-| 7 | Credential | credential | 1 Email, 2 Password, 3 Parameters, 4 Ceremony, 5 Output |
+| 5 | Credential | credential | 1 Email, 2 Password, 3 Parameters, 4 Ceremony, 5 Output |
+| 6 | Vault | vault | 1 Random, 2 Length, 3 Integrity, 4 Generation |
+| 7 | Http | server | 1 RequestLine, 4 Version, 5 Header, 6 HeaderTooLarge, 7 BodyTooLarge, 8 ContentLength, 9 TransferEncoding |
 | 8 | Session | server | 1 Random, 2 Frame, 3 Store, 4 Record |
 | 9 | Account | server | 1 Email, 2 Protocol, 3 WrappedRoot, 4 NotAllowed, 5 AlreadyRegistered, 6 Unauthorized, 7 Record, 8 Store, 9 Identity, 10 Full |
 | 10 | Meet | meet | 2 Payload, 3 SelfAddressed, 4 Full |
 | 11 | Sync | sync | 2 Store, 3 Record, 4 Ciphertext, 6 PushCount |
-| 12 | Vault | vault | 1 Random, 2 Length, 3 Integrity, 4 Generation |
 
 # Source files
 
@@ -189,8 +188,8 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | file_store.rs | [FileStore.md](./reference/FileStore.md). `trait FileStore, trait Mount::{open, names, versions} -> Future, struct OpfsStore, FsStore, MemoryStore`. |
 | object.rs | [Object.md](./reference/Object.md). `Identifier, Created, Modified, Head::{stamp, touch}, trait Body::{Kind, KIND}, Record<B>::{head, body, decode}`と、`[kind: u8][Head][B]`を[Wire format](#wire-format)で並べるその`Output`。`FileStore`上のレコード操作`ids, list, exists`と`new_identifier`。 |
 |-|-|
-| app.rs | startとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。 |
-| arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。shared memoryのビルドでは、`Command::SetTimeout`を`App::take_commands`が`Timeouts`に取り込み、`serve_event`がイベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
+| app.rs | startとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。`APP`と`RUNNING`、イベントループの`process_event`と`serve_event`もここに置く。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。shared memoryのビルドでは、`Command::SetTimeout`を`App::take_commands`が`Timeouts`に取り込み、`serve_event`がイベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
+| arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ(`Arena::{notify, wait}`はshared memoryのビルドだけ)、`emit`、`flush`、`report_error`。appには依存しない。 |
 | distribution/js/arena.js | arena.rsと同じレイアウトとリングバッファのJavaScript側の実装(`Ring, Arena::{write_ring, read_ring}`)と、フレームを読み書きする`Frame`、スカラーの`decode / encode`。DOMに依存しない。`read_ring`は、arena.rsでは`f`を呼んでからreadカウンタを進めるが、こちらでは`destination`へコピーしてreadカウンタを進めたあとに、呼び出し側(`Host::drain`)がコマンドを実行する。この順序は次の3つを理由とする。(1)main threadでは、コマンドの実行(`focus`, `showModal`, `close`)が同期でDOMイベントを発火し、`emit`から`process_event`、`drain`へ再入する。readカウンタを進める前に実行すると、再入した`drain`が同じフレームをもう一度読む。(2)再入した`process_event`が`memory.grow`を起こすと、shared memoryでない場合は`buffer`がdetachされ、リング上を指すviewが無効になる。(3)`TextDecoder.decode`は、shared memory上のviewを受け取らない。再入した`drain`は外側の`command_frame`を上書きするため、`execute`はDOMを操作する前にフレームの`decode`を終える。 |
 | distribution/init.js | ブラウザ側のhost。`Host::{serve, drain, emit, queue}`、`Command::{IDENTIFIER, execute}`(コマンドの実行)、`Event::{IDENTIFIER, encode}`(DOMイベントからeventフレームへ)、`Connection`([Meet.md](./reference/Meet.md)。`host::ConnectionCommand`のvariantと同名の`create`, `negotiate`, `description`, `candidate`, `data`, `discard`。`connection`ごとの`RTCPeerConnection`とデータチャネル、操作の直列化、`Data`の待ち行列)、`Credential`(`host::Command`の`CreateCredential`、`GetCredential`を実行するWebAuthnの`create`, `get`)、host.rsと対応する語彙の表。`Command`、`Event`はappのフレームで、DOMの`Event`はこのファイルでは`globalThis.Event`と書く。 |
 | host.rs | ホストとの境界。Command, Eventのフレーム形式(init.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`。識別子の名前はvariantのパスから`init_js::address`で決まる)、DOM語彙(dom::Id、Attribute、StylePropertyなど)、接続の語彙(ConnectionCommand、Description、Candidate、SdpType、ConnectionState)。 |

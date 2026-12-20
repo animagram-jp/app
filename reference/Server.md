@@ -52,7 +52,7 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 
 | server | client |
 |-|-|
-| `host.rs`(`serve`、`http::frame`、`process_event`、`flush`、`emit`、`report_error`) | `arena.rs`(`serve_event`、リングの長さ prefix、`process_event`、`flush`、`emit`、`report_error`) |
+| `host.rs`(`serve`、`http::frame`、`process_event`、`flush`、`emit`、`report_error`) | `arena.rs`(リングの長さ prefix、`flush`、`emit`、`report_error`)、`app.rs`(`serve_event`、`process_event`) |
 | `http.rs`(`Message`、`Response`) | `host.rs`(`Command`、`Event` のフレーム形式) |
 | `app.rs`(`App::process`、`run`、`dispatch`) | `app.rs`(`App::process`、`run`、`dispatch`) |
 | `event.rs`(`Event::{Request, Session, Maintain}`) | `event.rs`(`Event`) |

@@ -207,7 +207,7 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 
 | ビルド | `SetTimeout`の実行 |
 |-|-|
-| shared memory(worker) | `App::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`arena::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をworker内で処理する |
+| shared memory(worker) | `App::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`app::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をworker内で処理する |
 | それ以外(main thread) | init.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
 
 main threadの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。workerの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。
@@ -260,7 +260,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 | `host`のdocテスト | 上の「名前の照合」と、`SDP_TYPE` / `CONNECTION_STATE`とinit.jsの一致 |
 | `host::event_frame_tests` | `ConnectionEvent`4種のフレームの復号と、途中で切れたフレームの拒否 |
 | `host::wire_tests::commands_encode_to_their_documented_layouts` | `ConnectionCommand`6種のフレームのバイト列 |
-| `arena::ring_tests::timeouts_*`、`app::tests::held_timeouts_*` | `Timeouts`の保持と発火順 |
+| `app::tests::timeouts_*`、`app::tests::held_timeouts_*` | `Timeouts`の保持と発火順 |
 
 シミュレーションは、最初の120秒に次を乱数で起こし、その後240秒は何も起こさずに、全ての組が`open`で、偽ホスト上でも相互に開いており、`Meet`の持つ接続と偽ホストの接続が一致することを確かめる。続けて0、1、`DATA_SIZE_MAX - 1`、`DATA_SIZE_MAX`、`MESSAGE_SIZE_MAX`バイトのメッセージを全方向に送り、届いた内容と順序を照合する。
 

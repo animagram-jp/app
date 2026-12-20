@@ -127,8 +127,7 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 /// # use app::host::init_js;
 /// # use std::collections::BTreeSet;
 /// # use app::{
-/// #     Error, Output,
-/// #     event::EventError,
+/// #     Error, FrameError, Output,
 /// #     host::{
 /// #         Attribute, Candidate, ClassName, Command, ConnectionCommand, Description, FnName, Method,
 /// #         SdpType, StyleProperty, StyleValue, dom,
@@ -192,7 +191,7 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::Close { id: id.clone() },
 ///     Command::Focus { id: id.clone() },
 ///     Command::JsFn { id: id.clone(), name: FnName::ShowToast },
-///     Command::Error { error: Error::Event(EventError::Decode) },
+///     Command::Error { error: Error::Frame(FrameError::Decode) },
 ///     Command::Fetch { request: 0, method: Method::Get, path: String::new(), body: Vec::new() },
 ///     Command::Reload,
 ///     Command::ReadFile { id: id.clone(), request: 0 },
@@ -1727,10 +1726,9 @@ mod wire_tests {
 
     use super::*;
     use crate::{
-        Rng,
+        FrameError, Rng,
         arena::{ArenaError, PanicError},
         bit::Composite,
-        event::EventError,
     };
 
     fn id_bytes() -> [u8; 7] {
@@ -1964,12 +1962,12 @@ mod wire_tests {
             with_id("JS_FN", &[6, 0])
         );
         assert_eq!(
-            encode(Command::Error { error: Error::Event(EventError::Decode) }),
-            framed("ERROR", &[2, 2, 0, 1, 0, 0, 0])
+            encode(Command::Error { error: Error::Frame(FrameError::Decode) }),
+            framed("ERROR", &[2, 1, 0, 1, 0, 6, 0, b'D', b'e', b'c', b'o', b'd', b'e'])
         );
         assert_eq!(
             encode(Command::Error { error: Error::Arena(ArenaError::CommandOverflow) }),
-            framed("ERROR", &[2, 1, 0, 1, 0, 0, 0])
+            framed("ERROR", &[2, 2, 0, 1, 0, 0, 0])
         );
         let panic = encode(Command::Error {
             error: Error::Panic(PanicError {

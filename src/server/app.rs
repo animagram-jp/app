@@ -199,7 +199,7 @@ mod tests {
 
         let missing = harness.send("GET", "/v1/nothing", &[], &[]);
         assert_eq!(missing.status, 400);
-        assert_eq!(error_path(&missing), [5, 1]);
+        assert_eq!(error_path(&missing), [1, 1]);
         assert_eq!(harness.send("POST", "/v1/health", &[], &[]).status, 400);
     }
 
