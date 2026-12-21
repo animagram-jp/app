@@ -28,7 +28,6 @@ use crate::{
     time::{Format, Stamp, Unit, display},
 };
 
-pub struct Log;
 pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: VERSION };
 const INVESTIGATOR_LIST: List =
     List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
@@ -53,7 +52,6 @@ pub struct Handler<S: FileStore> {
     preservation:  Preservation<{ Header::Preservation.number()[0] }>,
     lost:          Vec<(u32, Option<Vec<u8>>)>,
     startup:       Vec<Error>,
-    logs:          Vec<Log>,
 }
 
 impl<S: FileStore> Handler<S> {
@@ -208,7 +206,6 @@ impl<S: Mount> event::Handler for Handler<S> {
             preservation: Preservation::new(Persistence::Stored),
             lost: Vec::new(),
             startup: Vec::new(),
-            logs: Vec::new(),
         };
         match store::open::<S>(CHARACTER_STORE).await {
             Ok(store) => handler.investigators = Some(store),
