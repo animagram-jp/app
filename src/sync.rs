@@ -377,8 +377,8 @@ mod simulation {
 
     use super::*;
     use crate::{
-        Input, Rng, block_on,
-        file_store::{MemoryStore, StoreId, VERSION, cases::mount},
+        Input, Rng, VERSION, block_on,
+        file_store::{MemoryStore, StoreId, cases::mount},
         server::sync::{Collection, PULL_SIZE_MAX, encode_pull, encode_push},
     };
 

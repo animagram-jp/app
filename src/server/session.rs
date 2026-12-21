@@ -340,8 +340,8 @@ impl<S: FileStore> Session<S> {
 mod tests {
     use super::*;
     use crate::{
-        block_on,
-        file_store::{MemoryStore, StoreId, VERSION, cases::mount},
+        VERSION, block_on,
+        file_store::{MemoryStore, StoreId, cases::mount},
     };
 
     const INACTIVITY_SECONDS: NonZeroU64 = NonZeroU64::new(7 * 24 * 3600).unwrap();

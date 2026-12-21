@@ -181,11 +181,11 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 | Path | Content |
 |-|-|
-| lib.rs | `enumerate!, WireError, wire_error!, Input::{decode, from_bytes}, Output::{encode, to_bytes}, Decimal, scalar!, wire_enum!, parse, stringify, Language`. |
+| lib.rs | `enumerate!, WireError, wire_error!, Input::{decode, from_bytes}, Output::{encode, to_bytes}, Decimal, scalar!, wire_enum!, parse, stringify, Version, VERSION, Language`. |
 | bit.rs | Building types with fixed memory layouts: `Unit::{Bit, Byte}, Bits, Field, composite!`. |
 |-|-|
 | time.rs | タイムゾーンとセンチ秒、カレンダー加減算に対応したu64モジュール。 |
-| file_store.rs | [FileStore.md](./reference/FileStore.md). `trait FileStore, trait Mount::{open, names, versions} -> Future, struct OpfsStore, FsStore, MemoryStore, Version, VERSION`. |
+| file_store.rs | [FileStore.md](./reference/FileStore.md). `trait FileStore, trait Mount::{open, names, versions} -> Future, struct OpfsStore, FsStore, MemoryStore`. |
 | object.rs | [Object.md](./reference/Object.md). `Identifier, Created, Modified, Head::{stamp, touch}, trait Body::{Kind, KIND}, Record<B>::{head, body, decode}`と、`[kind: u8][Head][B]`を[Wire format](#wire-format)で並べるその`Output`。`FileStore`上のレコード操作`ids, list, exists`と`new_identifier`。 |
 |-|-|
 | app.rs | startとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。`APP`と`RUNNING`、イベントループの`process_event`と`serve_event`もここに置く。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。shared memoryのビルドでは、`Command::SetTimeout`を`App::take_commands`が`Timeouts`に取り込み、`serve_event`がイベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
@@ -195,7 +195,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | host.rs | ホストとの境界。Command, Eventのフレーム形式(init.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`。識別子の名前はvariantのパスから`init_js::address`で決まる)、DOM語彙(dom::Id、Attribute、StylePropertyなど)、接続の語彙(ConnectionCommand、Description、Candidate、SdpType、ConnectionState)。 |
 | tests/host.rs, tests/host/ | init.jsをブラウザの実ページで動かすテスト。`Site`がdistributionのJavaScriptと`tests/host/index.html`を配信し、appの代わりの`tests/host/app.js`がeventフレームを同期XHRでテスト側へ渡す。テスト側のクロージャが`Event`を受けて`Command`を返し、`Browser`がWebDriver(`GECKODRIVER_REMOTE`)でページを操作する。 |
 |-|-|
-| event.rs | appが受け取るeventの型(Element / Gesture / Window / VisualViewport / ResponseChunk / Response / StoreLost / Timeout / Connection / Vacancy), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`、ページ間のstoreの占有`store::{tenancy, occupancy, vacancy}`. |
+| event.rs | appが受け取るeventの型(Element / Gesture / Window / VisualViewport / ResponseChunk / Response / StoreLost / Timeout / Connection / Vacancy), `Handler` trait, `type Store: FileStore`, `Handler::find`(開くstoreの版を選ぶ既定の実装), `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`、ページ間のstoreの占有`store::{tenancy, occupancy, vacancy}`. |
 | credential.rs | 認証プロトコル。email の正規化、`salt` / `extract`(PRF出力) / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
 | vault.rs | `Root`(`generation`と`root_key`)の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、先頭に`generation`を置き、`generation`と`identifier` を AAD に束ねる)。 |
 |-|-|

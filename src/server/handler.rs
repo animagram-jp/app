@@ -14,11 +14,11 @@ use core::{
 };
 
 use crate::{
-    Error, Output,
+    Error, Output, VERSION,
     bit::Zero,
     credential::Key,
     event::{STATUS_CREATED, STATUS_NO_CONTENT, STATUS_OK},
-    file_store::{StoreId, VERSION},
+    file_store::StoreId,
     server::{
         Open,
         account::{Account, AccountError},
@@ -352,9 +352,10 @@ impl<S: Open> Handler<S> {
 mod tests {
     use super::*;
     use crate::{
+        Version,
         credential::{self, PASSKEY_PROTOCOL, PROTOCOL},
         event::{STATUS_CONFLICT, STATUS_UNAUTHORIZED},
-        file_store::{File, MemoryStore, Version},
+        file_store::{File, MemoryStore},
         object::Identifier,
         server::account::{self, parse_allowlist},
     };

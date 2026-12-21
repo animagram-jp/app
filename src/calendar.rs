@@ -462,8 +462,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        Version,
         event::store::{ids, list},
-        file_store::{MemoryHandles, MemoryStore, Version},
+        file_store::{MemoryHandles, MemoryStore},
         time::pack,
     };
 

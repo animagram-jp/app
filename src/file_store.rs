@@ -55,7 +55,7 @@ use web_sys::{
     FileSystemReadWriteOptions, FileSystemSyncAccessHandle, WorkerGlobalScope,
 };
 
-use crate::{Input, Output, WireError, bit, parse, stringify};
+use crate::{Input, Output, Version, WireError, parse, stringify};
 
 // === wire format & replay ===
 
@@ -382,51 +382,6 @@ fn append(
 
     store.flush(file)?;
     Ok(())
-}
-
-bit::field! {
-    /// ```
-    /// # use app::{file_store::Version, parse, stringify};
-    /// let version = Version([12, 3, 1]);
-    /// assert_eq!(stringify(&version), "01030c");
-    /// assert_eq!(parse::<Version>(b"01030c"), Some(version));
-    /// assert!(Version([255, 0, 0]) < Version([0, 1, 0]));
-    /// assert_eq!(parse::<Version>(b"1.3.12"), None);
-    /// assert_eq!(parse::<Version>(b"01030C"), None);
-    /// assert_eq!(parse::<Version>(b"1030c"), None);
-    /// ```
-    pub Version([u8; 3]),
-}
-
-pub const VERSION: Version = {
-    let (Ok(patch), Ok(minor), Ok(major)) = (
-        u8::from_str_radix(env!("CARGO_PKG_VERSION_PATCH"), 10),
-        u8::from_str_radix(env!("CARGO_PKG_VERSION_MINOR"), 10),
-        u8::from_str_radix(env!("CARGO_PKG_VERSION_MAJOR"), 10),
-    ) else {
-        panic!()
-    };
-    Version([patch, minor, major])
-};
-
-impl Input<'_> for Version {
-    fn decode(input: &mut &[u8]) -> Option<Self> {
-        let digits: [u8; 6] = Input::decode(input)?;
-        if !digits.iter().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')) {
-            return None;
-        }
-        let value = u32::from_str_radix(str::from_utf8(&digits).ok()?, 16).ok()?;
-        let [patch, minor, major, _] = value.to_le_bytes();
-        Some(Self([patch, minor, major]))
-    }
-}
-
-impl Output for Version {
-    fn encode(&self, output: &mut Vec<u8>) {
-        let [patch, minor, major] = self.0;
-        let value = u32::from_le_bytes([patch, minor, major, 0]);
-        output.extend_from_slice(format!("{value:06x}").as_bytes());
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -853,7 +808,10 @@ pub struct OpfsHandles {
 ///
 /// ```no_run
 /// # async fn example() -> Result<(), app::file_store::FileStoreError> {
-/// use app::file_store::{FileStore, Mount, OpfsStore, StoreId, VERSION};
+/// use app::{
+///     VERSION,
+///     file_store::{FileStore, Mount, OpfsStore, StoreId},
+/// };
 ///
 /// let mut store = OpfsStore::open(StoreId { name: "tenant", version: VERSION }, true).await.and_then(OpfsStore::new)?;
 /// let id = store.issue_id();
@@ -1302,7 +1260,7 @@ pub mod cases {
     use alloc::boxed::Box;
 
     use super::*;
-    use crate::Rng;
+    use crate::{Rng, VERSION};
 
     pub const ID_LIMIT: u32 = u32::MAX;
 
@@ -2332,6 +2290,7 @@ mod opfs_tests {
     use wasm_bindgen_test::*;
 
     use super::{cases::*, *};
+    use crate::VERSION;
 
     wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -2445,7 +2404,7 @@ mod opfs_tests {
 #[cfg(all(test, unix))]
 mod fs_tests {
     use super::{cases::*, *};
-    use crate::block_on;
+    use crate::{VERSION, block_on};
 
     struct Root(PathBuf);
 

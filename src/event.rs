@@ -16,7 +16,7 @@ use core::{
 use self::gesture::{Gesture, Pointer};
 use crate::{
     ColorScheme,
-    file_store::{FileStore, FileStoreError, StoreId},
+    file_store::{FileStore, FileStoreError, Mount, StoreId},
     host::{
         Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
         VisibilityState,
@@ -246,6 +246,19 @@ fn get_credential(allow: Vec<Vec<u8>>) -> Command {
 
 pub trait Handler: Sized {
     type Store: FileStore;
+    fn find(id: StoreId) -> impl Future<Output = Result<StoreId, FileStoreError>>
+    where
+        Self::Store: Mount,
+    {
+        async move {
+            let versions = <Self::Store as Mount>::versions(id.name).await?;
+            let version = versions
+                .into_iter()
+                .rfind(|version| version.0[1..] == id.version.0[1..])
+                .unwrap_or(id.version);
+            Ok(StoreId { version, ..id })
+        }
+    }
     fn ready(
         viewport_width_in_px: f64,
         viewport_height_in_px: f64,
@@ -611,7 +624,7 @@ pub mod store {
         use alloc::string::String;
 
         use super::*;
-        use crate::{FrameError, file_store::Version};
+        use crate::{FrameError, Version};
 
         const ID: StoreId = StoreId { name: "x", version: Version([1, 0, 0]) };
 

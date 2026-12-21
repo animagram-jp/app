@@ -5,7 +5,7 @@ use core::{
 };
 
 use crate::{
-    ColorScheme, Error, Language,
+    ColorScheme, Error, Language, VERSION,
     bit::Zero,
     coc7th::{
         Entry,
@@ -22,7 +22,7 @@ use crate::{
         gesture::Pointer,
         store::{self, Persistence},
     },
-    file_store::{FileStore, Mount, StoreId, VERSION},
+    file_store::{FileStore, Mount, StoreId},
     host::{Attribute, Command, ElementEvent, EventType, dom::Id},
     object::{self, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart},
     time::{Format, Stamp, Unit, display},
@@ -52,6 +52,7 @@ pub struct Handler<S: FileStore> {
     preservation:  Preservation<{ Header::Preservation.number()[0] }>,
     lost:          Vec<(u32, Option<Vec<u8>>)>,
     startup:       Vec<Error>,
+    id:            StoreId,
 }
 
 impl<S: FileStore> Handler<S> {
@@ -67,7 +68,7 @@ impl<S: FileStore> Handler<S> {
                 (vec![], commands)
             }
             Err(error) => {
-                let (events, mut commands) = store::failed(CHARACTER_STORE, error);
+                let (events, mut commands) = store::failed(self.id, error);
                 commands.push(self.preservation.mark(Persistence::Unsaved));
                 (events, commands)
             }
@@ -206,8 +207,16 @@ impl<S: Mount> event::Handler for Handler<S> {
             preservation: Preservation::new(Persistence::Stored),
             lost: Vec::new(),
             startup: Vec::new(),
+            id: CHARACTER_STORE,
         };
-        match store::open::<S>(CHARACTER_STORE).await {
+        let opened = match Self::find(CHARACTER_STORE).await {
+            Ok(id) => {
+                handler.id = id;
+                store::open::<S>(id).await
+            }
+            Err(error) => Err(error),
+        };
+        match opened {
             Ok(store) => handler.investigators = Some(store),
             Err(error) => handler.startup.push(Error::FileStore(error)),
         }
@@ -233,7 +242,7 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let (events, mut commands) = store::startup(CHARACTER_STORE, &self.startup);
+        let (events, mut commands) = store::startup(self.id, &self.startup);
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
         commands.push(
             object::Language::<
@@ -542,6 +551,10 @@ mod tests {
 
     use wasm_bindgen_test::*;
 
+    #[cfg(feature = "file_store")]
+    use super::handler_tests::find_version;
+    #[cfg(feature = "file_store")]
+    use crate::file_store::OpfsStore;
     use crate::{
         Output,
         app::{App, process_event},
@@ -583,6 +596,12 @@ mod tests {
         }
         assert_eq!(command_identifiers, [init_js::command("JS_FN")]);
     }
+
+    #[cfg(feature = "file_store")]
+    #[wasm_bindgen_test]
+    async fn a_store_is_found_by_the_major_and_minor_of_its_version() {
+        find_version::<OpfsStore>("opfs_found").await;
+    }
 }
 
 #[cfg(test)]
@@ -592,14 +611,14 @@ mod handler_tests {
 
     use super::*;
     use crate::{
-        En, Input, Output, Rng,
+        En, Input, Output, Rng, Version,
         bit::Zero,
         block_on, credential,
         event::{
             CREATE_CREDENTIAL_REQUEST, GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST,
             REGISTER_REQUEST, WRAPPER_REQUEST,
         },
-        file_store::{FileStoreError, MemoryStore, Mount},
+        file_store::{FileStoreError, MemoryStore, Mount, cases::mount},
         host::{Flags, FnName, KeyName, Method, dom, states},
         object::Authentication,
         vault,
@@ -651,6 +670,51 @@ mod handler_tests {
         let mut written = tagged(target, language);
         written.push((target.to_dom(), None, String::from(label)));
         written
+    }
+
+    pub(super) async fn find_version<S: Mount>(name: &'static str) {
+        let ids = [[3, 1, 0], [5, 1, 0], [4, 2, 0]]
+            .map(|version| StoreId { name, version: Version(version) });
+        for id in ids {
+            mount::<S>(id).await.close();
+        }
+        let find = async |name, version| {
+            <Handler<S> as event::Handler>::find(StoreId { name, version }).await.unwrap().version
+        };
+
+        assert_eq!(find(name, Version([9, 1, 0])).await, ids[1].version);
+        assert_eq!(find(name, Version([0, 1, 0])).await, ids[1].version);
+        assert_eq!(find(name, Version([4, 2, 0])).await, ids[2].version);
+        assert_eq!(find(name, Version([4, 3, 0])).await, Version([4, 3, 0]));
+        assert_eq!(find(name, Version([5, 1, 1])).await, Version([5, 1, 1]));
+        assert_eq!(find(&name[1..], ids[0].version).await, ids[0].version);
+    }
+
+    #[test]
+    fn a_store_is_found_by_the_major_and_minor_of_its_version() {
+        block_on(find_version::<MemoryStore>("found"));
+    }
+
+    #[test]
+    fn a_store_of_another_patch_version_is_opened_and_occupied() {
+        let [patch, minor, major] = CHARACTER_STORE.version.0;
+        let version = Version([patch.wrapping_add(1), minor, major]);
+        let found = StoreId { version, ..CHARACTER_STORE };
+        let apart = StoreId { version: Version([patch, minor.wrapping_add(1), major]), ..found };
+        for id in [found, apart] {
+            block_on(MemoryStore::open(id, true)).unwrap();
+        }
+        let mut handler = block_on(Handler::<MemoryStore>::ready(
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        ));
+        let (_, commands) = handler.initial_draw();
+        assert_eq!(commands[0], store::occupancy(found));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use rectgrid::{
 };
 
 use crate::{
-    ColorScheme, Decimal, Error, Language,
+    ColorScheme, Decimal, Error, Language, VERSION,
     bit::Zero,
     calendar::{
         self, Appointment, CalendarError, Cell, Entry, HOUR_MINUTE, MONTH_DAY, Parent, Spatial,
@@ -26,7 +26,7 @@ use crate::{
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
-    file_store::{FileStore, Mount, StoreId, VERSION},
+    file_store::{FileStore, Mount, StoreId},
     host::{
         Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
@@ -155,6 +155,7 @@ pub struct Handler<S: FileStore> {
     attached:             bool,
     lost:                 Vec<(u32, Option<Vec<u8>>)>,
     startup:              Vec<Error>,
+    id:                   StoreId,
     damaged:              Option<CalendarError>,
     toast:                Toast,
     viewport_width_in_px: f64,
@@ -222,6 +223,7 @@ impl<S: FileStore> Handler<S> {
             attached: false,
             lost: Vec::new(),
             startup: Vec::new(),
+            id: STORE,
             damaged: None,
             toast: Toast::ZERO,
             viewport_width_in_px,
@@ -1438,7 +1440,7 @@ impl<S: FileStore> Handler<S> {
             return (vec![], vec![]);
         };
         if let Err(error) = store.save() {
-            let (events, mut commands) = store::failed(STORE, error);
+            let (events, mut commands) = store::failed(self.id, error);
             commands.push(self.preservation.mark(Persistence::Unsaved));
             return (events, commands);
         }
@@ -1450,7 +1452,7 @@ impl<S: FileStore> Handler<S> {
             return (vec![], vec![]);
         };
         if let Err(error) = store.discard() {
-            return store::failed(STORE, error);
+            return store::failed(self.id, error);
         }
         let locations = self.count_locations();
         let mut commands = Vec::new();
@@ -1740,7 +1742,14 @@ impl<S: Mount> event::Handler for Handler<S> {
         let mut handler = Self::new(viewport_width_in_px, today, rem_in_px);
         handler.now_in_ms = now_in_ms;
         handler.color_scheme = color_scheme;
-        match store::open::<S>(STORE).await {
+        let opened = match Self::find(STORE).await {
+            Ok(id) => {
+                handler.id = id;
+                store::open::<S>(id).await
+            }
+            Err(error) => Err(error),
+        };
+        match opened {
             Ok(opened) => handler.attach(opened),
             Err(error) => handler.startup.push(Error::FileStore(error)),
         }
@@ -1773,7 +1782,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Language.number()[0] },
             { Header::Language.number()[1] },
         >::draw_options());
-        let (events, occupancy) = store::startup(STORE, &self.startup);
+        let (events, occupancy) = store::startup(self.id, &self.startup);
         commands.extend(occupancy);
         let failed = !self.startup.is_empty() || self.damaged.is_some();
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));

@@ -19,6 +19,7 @@ compile_error!("either feature `calendar` or `coc7th` is required");
 extern crate std;
 
 use alloc::{
+    format,
     string::{String, ToString},
     vec::Vec,
 };
@@ -420,6 +421,51 @@ pub fn stringify<T: Output + ?Sized>(value: &T) -> String {
     let mut output = Vec::new();
     value.encode(&mut output);
     String::from_utf8(output).unwrap_or_default()
+}
+
+bit::field! {
+    /// ```
+    /// # use app::{Version, parse, stringify};
+    /// let version = Version([12, 3, 1]);
+    /// assert_eq!(stringify(&version), "01030c");
+    /// assert_eq!(parse::<Version>(b"01030c"), Some(version));
+    /// assert!(Version([255, 0, 0]) < Version([0, 1, 0]));
+    /// assert_eq!(parse::<Version>(b"1.3.12"), None);
+    /// assert_eq!(parse::<Version>(b"01030C"), None);
+    /// assert_eq!(parse::<Version>(b"1030c"), None);
+    /// ```
+    pub Version([u8; 3]),
+}
+
+pub const VERSION: Version = {
+    let (Ok(patch), Ok(minor), Ok(major)) = (
+        u8::from_str_radix(env!("CARGO_PKG_VERSION_PATCH"), 10),
+        u8::from_str_radix(env!("CARGO_PKG_VERSION_MINOR"), 10),
+        u8::from_str_radix(env!("CARGO_PKG_VERSION_MAJOR"), 10),
+    ) else {
+        panic!()
+    };
+    Version([patch, minor, major])
+};
+
+impl Input<'_> for Version {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        let digits: [u8; 6] = Input::decode(input)?;
+        if !digits.iter().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        let value = u32::from_str_radix(str::from_utf8(&digits).ok()?, 16).ok()?;
+        let [patch, minor, major, _] = value.to_le_bytes();
+        Some(Self([patch, minor, major]))
+    }
+}
+
+impl Output for Version {
+    fn encode(&self, output: &mut Vec<u8>) {
+        let [patch, minor, major] = self.0;
+        let value = u32::from_le_bytes([patch, minor, major, 0]);
+        output.extend_from_slice(format!("{value:06x}").as_bytes());
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -29,9 +29,9 @@ translations: none
 
 ## 保存レイアウトの版
 
-- 版は`StoreId::version`で、ファイル名`<name>.<version>.snap` / `<name>.<version>.log`に入る。値は`file_store::VERSION`(`Cargo.toml`の`version`)で、0.0.12なら`calendar.00000c`、`investigators.00000c`。レコードの中に版は無い。
-- 版を上げると別のファイルになり、前の版のファイルは残る。前の版を読んで新しい版へ書く処理は無い。残っている版は`Mount::versions`([FileStore.md](./FileStore.md))で分かる。
-- `calendar::tests::the_stored_layout_is_frozen_for_the_store_version`、`coc7th::investigator::record_tests::the_stored_layout_is_frozen_for_the_store_version`、`server::handler::tests::the_stored_layout_is_frozen_for_the_store_version`(`account::Record`、`session::Record`、`sync::Record`と`file_store::VERSION`)は、固定のレコードを符号化したバイト列の長さとFNV-1a(64bit)を、`StoreId::version`と組にして照合する。`Cargo.toml`の`version`か符号化が変わるとこのテストが落ちるので、値を書き換える。標本に現れない値(使っていないenumの番号など)の変更は検出しない。
+- 版は`StoreId::version`で、ファイル名`<name>.<version>.snap` / `<name>.<version>.log`に入る。値は`lib.rs::VERSION`(`Cargo.toml`の`version`)で、0.0.12なら`calendar.00000c`、`investigators.00000c`。レコードの中に版は無い。
+- majorかminorを上げると別のファイルになり、前の版のファイルは残る。patchだけが違う版は、`event::Handler::find`が既にあるファイルを選ぶので同じファイルを使う。前の版を読んで新しい版へ書く処理は無い。残っている版は`Mount::versions`([FileStore.md](./FileStore.md))で分かる。
+- `calendar::tests::the_stored_layout_is_frozen_for_the_store_version`、`coc7th::investigator::record_tests::the_stored_layout_is_frozen_for_the_store_version`、`server::handler::tests::the_stored_layout_is_frozen_for_the_store_version`(`account::Record`、`session::Record`、`sync::Record`と`lib.rs::VERSION`)は、固定のレコードを符号化したバイト列の長さとFNV-1a(64bit)を、`StoreId::version`と組にして照合する。`Cargo.toml`の`version`か符号化が変わるとこのテストが落ちるので、値を書き換える。標本に現れない値(使っていないenumの番号など)の変更は検出しない。
 - syncのstore名([Server.md](./Server.md)のAPI表)は英数字と`_`、`-`だけで、`.`を含められない。端末側の同期処理は無く、版の違う端末が同じstoreを共有したときの扱いは決まっていない。
 
 ## 移行方式の比較

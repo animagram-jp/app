@@ -476,8 +476,8 @@ mod collection_tests {
         *,
     };
     use crate::{
-        Rng, block_on,
-        file_store::{MemoryStore, StoreId, VERSION, cases::mount},
+        Rng, VERSION, block_on,
+        file_store::{MemoryStore, StoreId, cases::mount},
     };
 
     type State = BTreeMap<Identifier, (u64, bool, Vec<u8>)>;

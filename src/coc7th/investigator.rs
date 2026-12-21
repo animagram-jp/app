@@ -2818,10 +2818,9 @@ mod record_tests {
 
     use super::*;
     use crate::{
-        Rng,
+        Rng, Version,
         coc7th::handler::CHARACTER_STORE,
         digest,
-        file_store::Version,
         object::{Identifier, Record},
         parse,
     };

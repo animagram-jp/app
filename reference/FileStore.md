@@ -33,11 +33,11 @@ translations: none
 バックエンドに依存する部分は、`Mount::open` / `from_handle`(実装の構築) / `index` / `index_mut`(`Index`へのaccessor)と、ファイル操作のプリミティブ6つ(`size` / `read_at` / `write_at` / `flush` / `truncate` / `close`。どちらのファイルかは`File::Snapshot` / `File::Log`で指定する)だけである。ロジック(`new` / `save` / `discard` / `compact`ほか)はtraitのデフォルト実装として1箇所にだけ書き、`OpfsStore`、`FsStore`、`MemoryStore`が共有する。short read / short writeのループ(`read_all` / `append`)もプリミティブの上に1つだけある。
 
 ```rust
-/// 版。`[patch, minor, major]`の3 bytesで、比較はlittle endianのu24として行う。
+/// `lib.rs`の版。`[patch, minor, major]`の3 bytesで、比較はlittle endianのu24として行う。
 /// `Input::decode` / `Output::encode`は、major、minor、patchの順に並べた小文字16進6桁を読み書きする(0.0.12は`00000c`)。
 pub struct Version(pub [u8; 3]);
 
-/// `Cargo.toml`の`version`(`CARGO_PKG_VERSION_MAJOR` / `MINOR` / `PATCH`)。各部が255を超えるとコンパイルが失敗する。
+/// `lib.rs`の定数。`Cargo.toml`の`version`(`CARGO_PKG_VERSION_MAJOR` / `MINOR` / `PATCH`)。各部が255を超えるとコンパイルが失敗する。
 pub const VERSION: Version;
 
 /// ストアの識別。ファイル名にバージョンを含める(`{name}.{version}.{snap|log}`)。
@@ -137,7 +137,7 @@ pub struct MemoryHandles {
 | `FsStore` | `cfg(unix)` | 同期の固有メソッド`FsStore::open(root, id, create)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー(`server::Open`経由) |
 | `MemoryStore` | 常に | `MemoryStore::handles(id, create)`と、それを包む`Mount::open` | `app::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
 
-`Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`(テスト)はrootの`read_dir`、`MemoryStore`はテストで保持している名前(テスト以外は空)。`Mount::versions(name)`は、その名前から`StoreId::version_in`で`<name>.<version>.<拡張子>`の`<version>`を`Version`として読み、読めない名前を除いたうえで、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。
+`Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`(テスト)はrootの`read_dir`、`MemoryStore`はテストで保持している名前(テスト以外は空)。`Mount::versions(name)`は、その名前から`StoreId::version_in`で`<name>.<version>.<拡張子>`の`<version>`を`Version`として読み、読めない名前を除いたうえで、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。どの版を開くかは`event::Handler::find`が決める。`Mount::versions`のうちmajorとminorが`id`と同じ版の最大のものを`id`の版と入れ替えて返し、無ければ`id`をそのまま返す。各handlerは`ready`でこれを呼び、返った`StoreId`を保持して`store::open`、`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。
 
 `MemoryStore::handles`は、テストでは`StoreId`ごとのバイト列をスレッドローカルに保持して共有する。テスト以外では毎回新しい空のハンドルを返し、`create: false`は常に`NotFound`になる。
 

@@ -432,9 +432,9 @@ mod tests {
     #[cfg(feature = "calendar")]
     use crate::file_store::{FileStore, MemoryHandles};
     use crate::{
-        Output, Rng, block_on,
+        Output, Rng, VERSION, block_on,
         event::{ResponseChunk, gesture::Gesture},
-        file_store::{Mount, VERSION},
+        file_store::Mount,
         host::{dom, init_js},
     };
 

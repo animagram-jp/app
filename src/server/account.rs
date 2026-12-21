@@ -361,8 +361,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        FrameError, block_on,
-        file_store::{MemoryStore, StoreId, VERSION, cases::mount},
+        FrameError, VERSION, block_on,
+        file_store::{MemoryStore, StoreId, cases::mount},
     };
 
     const PEPPER: &[u8] = b"pepper pepper pepper pepper pepper";
