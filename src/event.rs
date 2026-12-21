@@ -611,9 +611,9 @@ pub mod store {
         use alloc::string::String;
 
         use super::*;
-        use crate::FrameError;
+        use crate::{FrameError, file_store::Version};
 
-        const ID: StoreId = StoreId { name: "x", version: "0.0" };
+        const ID: StoreId = StoreId { name: "x", version: Version([1, 0, 0]) };
 
         #[test]
         fn a_store_that_opened_is_occupied_and_one_that_may_open_later_is_lost() {
@@ -642,7 +642,7 @@ pub mod store {
 
         #[test]
         fn occupancy_and_vacancy_name_the_same_tenancy() {
-            assert_eq!(tenancy(ID), "x.0.0.tenancy");
+            assert_eq!(tenancy(ID), "x.000001.tenancy");
             assert_eq!(occupancy(ID), Command::Occupancy { name: tenancy(ID) });
             assert_eq!(vacancy(ID), Command::Vacancy { name: tenancy(ID) });
         }

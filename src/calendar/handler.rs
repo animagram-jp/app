@@ -26,7 +26,7 @@ use crate::{
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
-    file_store::{FileStore, Mount, StoreId},
+    file_store::{FileStore, Mount, StoreId, VERSION},
     host::{
         Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit,
         dom::Id, parse_url_search_params,
@@ -51,7 +51,7 @@ const CARD_POOL: usize = 380;
 const DRAG_Z_INDEX: i32 = 1000;
 const HANDLE_IN_REM: f64 = 0.5;
 const HANDLE_MAX: f64 = 0.35;
-pub(super) const STORE: StoreId = StoreId { name: "calendar", version: "0.5" };
+pub(super) const STORE: StoreId = StoreId { name: "calendar", version: VERSION };
 const NEW_UNITS: f64 = 4.0;
 const ROW_IN_REM: f64 = 1.75;
 const ZOOM_MIN: f64 = 1.0;

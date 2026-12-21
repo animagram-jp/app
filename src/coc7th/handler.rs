@@ -22,14 +22,14 @@ use crate::{
         gesture::Pointer,
         store::{self, Persistence},
     },
-    file_store::{FileStore, Mount, StoreId},
+    file_store::{FileStore, Mount, StoreId, VERSION},
     host::{Attribute, Command, ElementEvent, EventType, dom::Id},
     object::{self, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart},
     time::{Format, Stamp, Unit, display},
 };
 
 pub struct Log;
-pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: "0.2" };
+pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: VERSION };
 const INVESTIGATOR_LIST: List =
     List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
 const IMPORT_REQUEST: u32 = 1;

@@ -341,7 +341,7 @@ mod tests {
     use super::*;
     use crate::{
         block_on,
-        file_store::{MemoryStore, StoreId, cases::mount},
+        file_store::{MemoryStore, StoreId, VERSION, cases::mount},
     };
 
     const INACTIVITY_SECONDS: NonZeroU64 = NonZeroU64::new(7 * 24 * 3600).unwrap();
@@ -445,7 +445,7 @@ mod tests {
     fn an_issued_token_authenticates_until_revoked() {
         let id = StoreId {
             name:    "session_an_issued_token_authenticates_until_revoked",
-            version: "0",
+            version: VERSION,
         };
         let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
         let (cookie, issued) = sessions.issue(100, 7, 1).unwrap();
@@ -471,7 +471,7 @@ mod tests {
     fn purge_removes_expired_sessions_and_the_rest_survive_reopen() {
         let id = StoreId {
             name:    "session_purge_removes_expired_sessions_and_the_rest_survive_reopen",
-            version: "0",
+            version: VERSION,
         };
         let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
         let (fresh, _) = sessions.issue(1000, 1, 1).unwrap();
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn revoke_user_drops_every_device() {
-        let id = StoreId { name: "session_revoke_user_drops_every_device", version: "0" };
+        let id = StoreId { name: "session_revoke_user_drops_every_device", version: VERSION };
         let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
         let (a, _) = sessions.issue(1, 5, 1).unwrap();
         let (b, _) = sessions.issue(1, 5, 2).unwrap();
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn open_rejects_a_corrupt_record() {
-        let id = StoreId { name: "session_open_rejects_a_corrupt_record", version: "0" };
+        let id = StoreId { name: "session_open_rejects_a_corrupt_record", version: VERSION };
         let mut store = block_on(mount::<MemoryStore>(id));
         store.set(1, alloc::vec![1, 2, 3]);
         store.save().unwrap();

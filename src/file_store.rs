@@ -55,7 +55,7 @@ use web_sys::{
     FileSystemReadWriteOptions, FileSystemSyncAccessHandle, WorkerGlobalScope,
 };
 
-use crate::{Input, Output, WireError};
+use crate::{Input, Output, WireError, bit, parse, stringify};
 
 // === wire format & replay ===
 
@@ -384,20 +384,65 @@ fn append(
     Ok(())
 }
 
+bit::field! {
+    /// ```
+    /// # use app::{file_store::Version, parse, stringify};
+    /// let version = Version([12, 3, 1]);
+    /// assert_eq!(stringify(&version), "01030c");
+    /// assert_eq!(parse::<Version>(b"01030c"), Some(version));
+    /// assert!(Version([255, 0, 0]) < Version([0, 1, 0]));
+    /// assert_eq!(parse::<Version>(b"1.3.12"), None);
+    /// assert_eq!(parse::<Version>(b"01030C"), None);
+    /// assert_eq!(parse::<Version>(b"1030c"), None);
+    /// ```
+    pub Version([u8; 3]),
+}
+
+pub const VERSION: Version = {
+    let (Ok(patch), Ok(minor), Ok(major)) = (
+        u8::from_str_radix(env!("CARGO_PKG_VERSION_PATCH"), 10),
+        u8::from_str_radix(env!("CARGO_PKG_VERSION_MINOR"), 10),
+        u8::from_str_radix(env!("CARGO_PKG_VERSION_MAJOR"), 10),
+    ) else {
+        panic!()
+    };
+    Version([patch, minor, major])
+};
+
+impl Input<'_> for Version {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        let digits: [u8; 6] = Input::decode(input)?;
+        if !digits.iter().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        let value = u32::from_str_radix(str::from_utf8(&digits).ok()?, 16).ok()?;
+        let [patch, minor, major, _] = value.to_le_bytes();
+        Some(Self([patch, minor, major]))
+    }
+}
+
+impl Output for Version {
+    fn encode(&self, output: &mut Vec<u8>) {
+        let [patch, minor, major] = self.0;
+        let value = u32::from_le_bytes([patch, minor, major, 0]);
+        output.extend_from_slice(format!("{value:06x}").as_bytes());
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct StoreId {
     pub name:    &'static str,
-    pub version: &'static str,
+    pub version: Version,
 }
 
 impl StoreId {
     pub fn file(&self, extension: &str) -> String {
-        format!("{}.{}.{}", self.name, self.version, extension)
+        format!("{}.{}.{}", self.name, stringify(&self.version), extension)
     }
 
-    pub fn version_in<'a>(name: &str, file: &'a str) -> Option<&'a str> {
+    pub fn version_in(name: &str, file: &str) -> Option<Version> {
         let (version, _) = file.strip_prefix(name)?.strip_prefix('.')?.rsplit_once('.')?;
-        Some(version)
+        parse(version.as_bytes())
     }
 }
 
@@ -715,14 +760,11 @@ pub trait Mount: FileStore {
 
     fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>>;
 
-    fn versions(name: &str) -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
+    fn versions(name: &str) -> impl Future<Output = Result<Vec<Version>, FileStoreError>> {
         async move {
             let names = Self::names().await?;
-            let mut versions: Vec<String> = names
-                .iter()
-                .filter_map(|file| StoreId::version_in(name, file))
-                .map(String::from)
-                .collect();
+            let mut versions: Vec<Version> =
+                names.iter().filter_map(|file| StoreId::version_in(name, file)).collect();
             versions.sort();
             versions.dedup();
             Ok(versions)
@@ -811,9 +853,9 @@ pub struct OpfsHandles {
 ///
 /// ```no_run
 /// # async fn example() -> Result<(), app::file_store::FileStoreError> {
-/// use app::file_store::{FileStore, Mount, OpfsStore, StoreId};
+/// use app::file_store::{FileStore, Mount, OpfsStore, StoreId, VERSION};
 ///
-/// let mut store = OpfsStore::open(StoreId { name: "tenant", version: "0.0" }, true).await.and_then(OpfsStore::new)?;
+/// let mut store = OpfsStore::open(StoreId { name: "tenant", version: VERSION }, true).await.and_then(OpfsStore::new)?;
 /// let id = store.issue_id();
 /// store.set(id, b"payload".to_vec());
 /// store.save()?;                                  // durable from here
@@ -1303,8 +1345,6 @@ pub mod cases {
     pub fn sever_record() -> Vec<u8> {
         LogRecord::set(1, b"aaa".to_vec()).to_bytes()[..7].to_vec()
     }
-
-    pub const VERSION: &str = "0.0";
 
     pub async fn mount<S: Mount>(id: StoreId) -> S {
         S::open(id, true).await.and_then(S::new).unwrap()
@@ -1955,14 +1995,17 @@ pub mod cases {
     // === recorded behavior ===
 
     pub async fn list_versions<S: Mount>(name: &'static str) {
-        let ids = [StoreId { name, version: "0.1" }, StoreId { name, version: "0.2" }];
+        let ids = [
+            StoreId { name, version: Version([255, 0, 0]) },
+            StoreId { name, version: Version([0, 1, 0]) },
+        ];
         mount::<S>(ids[0]).await.close();
         let held = mount::<S>(ids[1]).await;
 
-        assert_eq!(S::versions(name).await.unwrap(), ["0.1", "0.2"]);
+        assert_eq!(S::versions(name).await.unwrap(), ids.map(|id| id.version));
         assert!(S::versions(&name[1..]).await.unwrap().is_empty());
         let names = S::names().await.unwrap();
-        assert!(names.iter().any(|file| StoreId::version_in(name, file) == Some("0.2")));
+        assert!(names.iter().any(|file| StoreId::version_in(name, file) == Some(ids[1].version)));
         assert!(names.is_sorted());
 
         held.close();
@@ -2159,7 +2202,7 @@ mod memory_tests {
 
     #[test]
     fn open_creates_a_missing_store_only_when_asked() {
-        let id = StoreId { name: "absent", version: "7" };
+        let id = StoreId { name: "absent", version: Version([7, 0, 0]) };
         for _ in 0..2 {
             assert!(matches!(
                 block_on(MemoryStore::open(id, false)),
@@ -2172,10 +2215,10 @@ mod memory_tests {
 
     #[test]
     fn versions_of_a_store_do_not_share_data() {
-        let first = StoreId { name: "versions", version: "0.0" };
-        let second = StoreId { name: "versions", version: "0.1" };
-        assert_eq!(second.file("snap"), "versions.0.1.snap");
-        assert_eq!(first.file("log"), "versions.0.0.log");
+        let first = StoreId { name: "versions", version: Version([1, 0, 0]) };
+        let second = StoreId { name: "versions", version: Version([0, 1, 0]) };
+        assert_eq!(second.file("snap"), "versions.000100.snap");
+        assert_eq!(first.file("log"), "versions.000001.log");
 
         let mut store = block_on(cases::mount::<MemoryStore>(first));
         store.set(1, b"v1".to_vec());
@@ -2266,13 +2309,17 @@ mod memory_tests {
 
     #[test]
     fn a_file_name_gives_the_version_only_for_its_own_store() {
-        assert_eq!(StoreId::version_in("calendar", "calendar.0.5.snap"), Some("0.5"));
-        assert_eq!(StoreId::version_in("calendar", "calendar.5.log"), Some("5"));
-        assert_eq!(StoreId::version_in("calendar", "calendar_2.0.5.snap"), None);
+        let version = Version([12, 0, 0]);
+        assert_eq!(StoreId::version_in("calendar", "calendar.00000c.snap"), Some(version));
+        assert_eq!(StoreId::version_in("calendar", "calendar.00000c.log"), Some(version));
+        assert_eq!(StoreId::version_in("calendar", "calendar_2.00000c.snap"), None);
         assert_eq!(StoreId::version_in("calendar", "calendar.snap"), None);
         assert_eq!(StoreId::version_in("calendar", "calendar"), None);
-        assert_eq!(StoreId::version_in("calendar", "investigators.0.2.snap"), None);
-        let id = StoreId { name: "calendar", version: "0.5" };
+        assert_eq!(StoreId::version_in("calendar", "investigators.00000c.snap"), None);
+        assert_eq!(StoreId::version_in("calendar", "calendar.0.5.snap"), None);
+        assert_eq!(StoreId::version_in("calendar", "calendar.0000c.snap"), None);
+        assert_eq!(StoreId::version_in("calendar", "calendar.000000c.snap"), None);
+        let id = StoreId { name: "calendar", version };
         assert_eq!(StoreId::version_in(id.name, &id.file("snap")), Some(id.version));
     }
 }
@@ -2307,7 +2354,7 @@ mod opfs_tests {
 
     #[wasm_bindgen_test]
     async fn open_creates_a_missing_store_only_when_asked() {
-        let id = StoreId { name: "opfs_never_created", version: "9" };
+        let id = StoreId { name: "opfs_never_created", version: Version([9, 0, 0]) };
         assert!(matches!(OpfsStore::open(id, false).await, Err(FileStoreError::NotFound(_))));
     }
 
@@ -2430,26 +2477,26 @@ mod fs_tests {
     #[test]
     fn open_creates_a_missing_store_only_when_asked() {
         let root = Root::new("missing");
-        let id = StoreId { name: "never_created", version: "9" };
+        let id = StoreId { name: "never_created", version: Version([9, 0, 0]) };
         assert!(matches!(FsStore::open(&root.0, id, false), Err(FileStoreError::NotFound(_))));
         assert!(FsStore::open(&root.0, id, true).is_ok());
         assert!(FsStore::open(&root.0, id, false).is_ok());
-        assert!(root.0.join("never_created.9.snap").is_file());
-        assert!(root.0.join("never_created.9.log").is_file());
+        assert!(root.0.join("never_created.000009.snap").is_file());
+        assert!(root.0.join("never_created.000009.log").is_file());
     }
 
     #[test]
     fn open_accepts_nested_names_and_rejects_invalid_ones() {
         let root = Root::new("names");
-        let nested = StoreId { name: "user/42/calendar", version: "1" };
+        let nested = StoreId { name: "user/42/calendar", version: Version([1, 0, 0]) };
         let mut store = block_on(mount::<FsStore>(nested));
         store.set(1, b"n".to_vec());
         store.save().unwrap();
-        assert!(root.0.join("user/42/calendar.1.log").is_file());
+        assert!(root.0.join("user/42/calendar.000001.log").is_file());
         assert_eq!(block_on(mount::<FsStore>(nested)).get(1), Some(&b"n"[..]));
 
         for name in ["", "/etc", "a/../b", "./a", "a//b", "a b", "a.b", "日本"] {
-            let id = StoreId { name, version: "1" };
+            let id = StoreId { name, version: Version([1, 0, 0]) };
             assert!(
                 matches!(FsStore::open(&root.0, id, true), Err(FileStoreError::InvalidName(_))),
                 "{name:?}"

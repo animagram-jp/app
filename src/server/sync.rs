@@ -477,7 +477,7 @@ mod collection_tests {
     };
     use crate::{
         Rng, block_on,
-        file_store::{MemoryStore, StoreId, cases::mount},
+        file_store::{MemoryStore, StoreId, VERSION, cases::mount},
     };
 
     type State = BTreeMap<Identifier, (u64, bool, Vec<u8>)>;
@@ -495,7 +495,7 @@ mod collection_tests {
     fn push_assigns_versions_and_reports_conflicts() {
         let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
             name:    "user/1/push",
-            version: "0",
+            version: VERSION,
         })))
         .unwrap();
         let outcomes = collection
@@ -538,7 +538,7 @@ mod collection_tests {
     fn push_rejects_an_oversized_ciphertext_and_too_many_entries() {
         let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
             name:    "user/1/limits",
-            version: "0",
+            version: VERSION,
         })))
         .unwrap();
         let oversized = Entry {
@@ -560,7 +560,7 @@ mod collection_tests {
     fn pull_returns_records_in_version_order_up_to_the_size_limit() {
         let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
             name:    "user/1/pull",
-            version: "0",
+            version: VERSION,
         })))
         .unwrap();
         collection.push(&[entry(1, 0, b"a"), entry(2, 0, b"b"), entry(3, 0, b"c")]).unwrap();
@@ -587,7 +587,7 @@ mod collection_tests {
 
     #[test]
     fn a_reopened_collection_keeps_records_and_rejects_corrupt_ones() {
-        let id = StoreId { name: "user/1/reopen", version: "0" };
+        let id = StoreId { name: "user/1/reopen", version: VERSION };
         let mut collection = Collection::new(block_on(mount::<MemoryStore>(id))).unwrap();
         collection.push(&[entry(1, 0, b"a"), entry(2, 0, b"b")]).unwrap();
         collection.push(&[entry(2, 2, b"b2")]).unwrap();
@@ -631,7 +631,7 @@ mod collection_tests {
             let mut rng = Rng::new(seed);
             let id = StoreId {
                 name:    Box::leak(format!("user/1/converge_{seed}").into_boxed_str()),
-                version: "0",
+                version: VERSION,
             };
             let mut collection = Collection::new(block_on(mount::<MemoryStore>(id))).unwrap();
             let mut oracle: State = BTreeMap::new();

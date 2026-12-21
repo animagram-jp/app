@@ -434,7 +434,7 @@ mod tests {
     use crate::{
         Output, Rng, block_on,
         event::{ResponseChunk, gesture::Gesture},
-        file_store::Mount,
+        file_store::{Mount, VERSION},
         host::{dom, init_js},
     };
 
@@ -735,9 +735,9 @@ mod tests {
     fn a_lost_store_is_remembered_once_for_the_serve_loop() {
         let mut app = new_app();
         assert!(app.reopen_wanted().is_none());
-        let id = StoreId { name: "x", version: "0.0" };
+        let id = StoreId { name: "x", version: VERSION };
         app.run(Event::StoreLost(id));
-        assert_eq!(app.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", "0.0")));
+        assert_eq!(app.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", VERSION)));
         assert!(app.reopen_wanted().is_none());
         app.opened(id, block_on(Store::open(id, true)));
         assert!(app.events.is_empty());
@@ -748,20 +748,20 @@ mod tests {
         let visibility = |state| Event::Window(WindowEvent::Visibility { state });
         let mut app = new_app();
         app.take_commands();
-        let id = StoreId { name: "x", version: "0.0" };
+        let id = StoreId { name: "x", version: VERSION };
 
         app.opened(id, Err(FileStoreError::NoModificationAllowed(String::new())));
         assert!(app.take_commands().contains(&store::vacancy(id)));
         assert!(app.reopen_wanted().is_none());
 
-        app.run(Event::Vacancy { name: String::from("y.0.0.tenancy") });
+        app.run(Event::Vacancy { name: store::tenancy(StoreId { name: "y", version: VERSION }) });
         assert!(app.reopen_wanted().is_none());
 
         app.run(visibility(VisibilityState::Hidden));
         app.run(Event::Vacancy { name: store::tenancy(id) });
         assert!(app.reopen_wanted().is_none());
         app.run(visibility(VisibilityState::Visible));
-        assert_eq!(app.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", "0.0")));
+        assert_eq!(app.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", VERSION)));
         app.run(visibility(VisibilityState::Hidden));
         app.run(visibility(VisibilityState::Visible));
         app.run(Event::Vacancy { name: store::tenancy(id) });
@@ -776,7 +776,7 @@ mod tests {
     fn a_store_that_fails_for_another_reason_is_not_awaited() {
         let mut app = new_app();
         app.take_commands();
-        let id = StoreId { name: "x", version: "0.0" };
+        let id = StoreId { name: "x", version: VERSION };
 
         app.opened(id, Err(FileStoreError::InvalidState(String::new())));
         assert!(!app.take_commands().contains(&store::vacancy(id)));

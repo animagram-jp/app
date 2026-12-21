@@ -18,7 +18,7 @@ use crate::{
     bit::Zero,
     credential::Key,
     event::{STATUS_CREATED, STATUS_NO_CONTENT, STATUS_OK},
-    file_store::StoreId,
+    file_store::{StoreId, VERSION},
     server::{
         Open,
         account::{Account, AccountError},
@@ -31,7 +31,6 @@ use crate::{
     },
 };
 
-pub const STORE_VERSION: &str = "1";
 pub const ACCOUNT_STORE: &str = "account";
 pub const SESSION_STORE: &str = "session";
 
@@ -93,13 +92,11 @@ impl<S: Open> Handler<S> {
         allowlist: BTreeSet<String>,
         config: Config,
     ) -> Result<Self, Error> {
-        let mut accounts =
-            mount::<S>(&root, StoreId { name: ACCOUNT_STORE, version: STORE_VERSION })
-                .and_then(|store| Account::new(store, &pepper).map_err(Error::Account))?;
+        let mut accounts = mount::<S>(&root, StoreId { name: ACCOUNT_STORE, version: VERSION })
+            .and_then(|store| Account::new(store, &pepper).map_err(Error::Account))?;
         accounts.compact().map_err(Error::Account)?;
-        let mut sessions =
-            mount::<S>(&root, StoreId { name: SESSION_STORE, version: STORE_VERSION })
-                .and_then(|store| Session::new(store).map_err(Error::Session))?;
+        let mut sessions = mount::<S>(&root, StoreId { name: SESSION_STORE, version: VERSION })
+            .and_then(|store| Session::new(store).map_err(Error::Session))?;
         sessions.compact().map_err(Error::Session)?;
         Ok(Self {
             account: accounts,
@@ -146,7 +143,7 @@ impl<S: Open> Handler<S> {
         if !self.by_user_store.contains_key(&key) {
             let id = StoreId {
                 name:    Box::leak(format!("user/{user}/{store}").into_boxed_str()),
-                version: STORE_VERSION,
+                version: VERSION,
             };
             let mut collection = mount::<S>(&self.root, id)
                 .and_then(|store| Collection::new(store).map_err(Error::Sync))?;
@@ -357,7 +354,7 @@ mod tests {
     use crate::{
         credential::{self, PASSKEY_PROTOCOL, PROTOCOL},
         event::{STATUS_CONFLICT, STATUS_UNAUTHORIZED},
-        file_store::{File, MemoryStore},
+        file_store::{File, MemoryStore, Version},
         object::Identifier,
         server::account::{self, parse_allowlist},
     };
@@ -419,8 +416,8 @@ mod tests {
         };
         let bytes = [account.to_bytes(), session.to_bytes(), sync.to_bytes()].concat();
         assert_eq!(
-            (STORE_VERSION, bytes.len(), crate::digest(&bytes)),
-            ("1", 258, 13_477_596_258_019_808_708)
+            (VERSION, bytes.len(), crate::digest(&bytes)),
+            (Version([12, 0, 0]), 258, 13_477_596_258_019_808_708)
         );
     }
 

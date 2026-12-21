@@ -33,9 +33,16 @@ translations: none
 バックエンドに依存する部分は、`Mount::open` / `from_handle`(実装の構築) / `index` / `index_mut`(`Index`へのaccessor)と、ファイル操作のプリミティブ6つ(`size` / `read_at` / `write_at` / `flush` / `truncate` / `close`。どちらのファイルかは`File::Snapshot` / `File::Log`で指定する)だけである。ロジック(`new` / `save` / `discard` / `compact`ほか)はtraitのデフォルト実装として1箇所にだけ書き、`OpfsStore`、`FsStore`、`MemoryStore`が共有する。short read / short writeのループ(`read_all` / `append`)もプリミティブの上に1つだけある。
 
 ```rust
+/// 版。`[patch, minor, major]`の3 bytesで、比較はlittle endianのu24として行う。
+/// `Input::decode` / `Output::encode`は、major、minor、patchの順に並べた小文字16進6桁を読み書きする(0.0.12は`00000c`)。
+pub struct Version(pub [u8; 3]);
+
+/// `Cargo.toml`の`version`(`CARGO_PKG_VERSION_MAJOR` / `MINOR` / `PATCH`)。各部が255を超えるとコンパイルが失敗する。
+pub const VERSION: Version;
+
 /// ストアの識別。ファイル名にバージョンを含める(`{name}.{version}.{snap|log}`)。
 /// レイアウトを変えるときはversionを上げ、旧versionのストアを読んで移す。
-pub struct StoreId { pub name: &'static str, pub version: &'static str }
+pub struct StoreId { pub name: &'static str, pub version: Version }
 
 pub enum File { Snapshot, Log }
 
@@ -81,7 +88,7 @@ pub trait FileStore: Sized {
 pub trait Mount: FileStore {
     fn open(id: StoreId, create: bool) -> impl Future<Output = Result<Self::Handle, FileStoreError>>;
     fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>>;
-    fn versions(name: &str) -> impl Future<Output = Result<Vec<String>, FileStoreError>> { /* デフォルト実装 */ }
+    fn versions(name: &str) -> impl Future<Output = Result<Vec<Version>, FileStoreError>> { /* デフォルト実装 */ }
 }
 
 /// OPFS実装
@@ -130,7 +137,7 @@ pub struct MemoryHandles {
 | `FsStore` | `cfg(unix)` | 同期の固有メソッド`FsStore::open(root, id, create)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー(`server::Open`経由) |
 | `MemoryStore` | 常に | `MemoryStore::handles(id, create)`と、それを包む`Mount::open` | `app::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
 
-`Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`(テスト)はrootの`read_dir`、`MemoryStore`はテストで保持している名前(テスト以外は空)。`Mount::versions(name)`は、その名前から`StoreId::version_in`で`<name>.<version>.<拡張子>`の`<version>`を取り出し、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。
+`Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`(テスト)はrootの`read_dir`、`MemoryStore`はテストで保持している名前(テスト以外は空)。`Mount::versions(name)`は、その名前から`StoreId::version_in`で`<name>.<version>.<拡張子>`の`<version>`を`Version`として読み、読めない名前を除いたうえで、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。
 
 `MemoryStore::handles`は、テストでは`StoreId`ごとのバイト列をスレッドローカルに保持して共有する。テスト以外では毎回新しい空のハンドルを返し、`create: false`は常に`NotFound`になる。
 
@@ -318,7 +325,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | Item | Port | Parameter | Return | Description |
 |-|-|-|-|-|
 | - | `fletcher32` | `&[u8]` | `u32` | チェックサム関数 |
-| `StoreId` | `file` | `&self, extension: &str` | `String` | `{name}.{version}.{extension}`を作る |
+| `StoreId` | `file` | `&self, extension: &str` | `String` | `{name}.{version}.{extension}`を作る。`{version}`は`stringify(&version)` |
 | `IdSet` | `insert` / `remove` | `id` | `bool` | 昇順を保って挿入、削除する。変化があれば`true` |
 | `Index` | `confirmed` | `&self, log_bytes: &[u8]` | `Result<&[u8], FileStoreError>` | 読み直したlogのうち`log_end`までを返す。長さが`log_end`未満なら`Unknown` |
 | `LogRecord` | `set` | `id: u32, data: Vec<u8>` | `Self` | Setレコードを構築する |
@@ -453,7 +460,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | `open_creates_a_missing_store_only_when_asked` | `create = false`で存在しないstoreは`NotFound`で、作られもしない |
 | `versions_of_a_store_do_not_share_data` | 同名でversionが違うstoreは別ファイル |
 | `the_versions_of_a_store_are_listed_while_one_is_open` | 同名で版の違うstoreを2つ作り、片方を開いたまま`Mount::versions`が両方の版を返す。名前の違うstoreの版は返さない |
-| `a_file_name_gives_the_version_only_for_its_own_store` | `StoreId::version_in`は`StoreId::file`の逆で、別のstoreの名前や版の無い名前からは`None` |
+| `a_file_name_gives_the_version_only_for_its_own_store` | `StoreId::version_in`は`StoreId::file`の逆で、別のstoreの名前、版の無い名前、16進6桁でない版からは`None` |
 | `a_reopened_store_replays_the_pending_diff_exactly` | 再オープンしたstoreに未保存の差分を`replay`すると、元の現在値と未保存の差分が一致する |
 | `short_reads_and_writes_are_looped_to_completion` | `read_all` / `append`のループ。1回のread / writeを3バイトまでに制限しても、`save` / `compact` / `discard`とreopenの結果が変わらない |
 | `stalled_io_fails_as_unknown_instead_of_looping` | 進捗0を返し続けるread / writeで、`save` / `discard` / `compact`が`Unknown`で失敗し(ループしない)、RAMと未保存の差分が変わらない |
