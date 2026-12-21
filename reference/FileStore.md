@@ -133,7 +133,7 @@ pub struct MemoryHandles {
 
 | 実装 | 条件 | ハンドルの取得 | 使う場所 |
 |-|-|-|-|
-| `OpfsStore` | feature `file_store` | `Mount::open`(非同期) | ブラウザのdedicated worker。`app::Store`は、feature `file_store`が有効でテストでないとき`OpfsStore` |
+| `OpfsStore` | feature `file_store` | `Mount::open`(非同期) | ブラウザのdedicated worker agent。`app::Store`は、feature `file_store`が有効でテストでないとき`OpfsStore` |
 | `FsStore` | `cfg(unix)` | 同期の固有メソッド`FsStore::open(root, id, create)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー(`server::Open`経由) |
 | `MemoryStore` | 常に | `MemoryStore::handles(id, create)`と、それを包む`Mount::open` | `app::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
 
@@ -197,7 +197,7 @@ Webの応答性の目安([RAIL](https://web.dev/rail):入力への応答は100 m
 | 〜3万 | 〜100 ms | 応答の100 ms前後 |
 | 〜10万 | 〜0.35 s | 100 msを超える。実行中の進捗表示が要る |
 
-`compact`はdedicated workerの同期処理で、実行中はappのイベント処理も止まる(UIのメインスレッドは止まらない)。いつ呼ぶかはcallerが決める。ブラウザ側の`calendar`と`coc7th`のhandlerは`compact`を呼ばない。サーバーは、storeを開いた直後と、`SERVER_COMPACT_INTERVAL_SECONDS`ごとの`Handler::maintain`で呼ぶ。
+`compact`はdedicated worker agentの同期処理で、実行中はappのイベント処理も止まる(window agentは止まらない)。いつ呼ぶかはcallerが決める。ブラウザ側の`calendar`と`coc7th`のhandlerは`compact`を呼ばない。サーバーは、storeを開いた直後と、`SERVER_COMPACT_INTERVAL_SECONDS`ごとの`Handler::maintain`で呼ぶ。
 
 # Opfs implement
 
@@ -353,7 +353,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 - DocTest(`cargo test --doc`): `issue_id` / `get` / `set` / `delete` / `save` / `discard`の使用例と契約(saveの冪等リトライ、discardのロールバック、setの未確定可視性等)をMemoryStoreで実行する。`open` / `new` / `close` / `compact`は単体例が無意味なため個別DocTestを持たず、`OpfsStore` structのライフサイクル例(open→new→issue_id→set→save→get→compact→close)でカバーする。OPFSはhostで実行できないため、この例だけ`no_run`でコンパイル検証する。
 - MemoryStore: `FileStore`の実装の1つで、テスト専用ではない(`app::Store`は、feature `file_store`が無いかテストのとき`MemoryStore`)。ディスクの代わりに`Vec<u8>`のsnapshot / logを持ち、traitのデフォルト実装をそのまま使う。テストでは`open(id)`が`StoreId`ごとのディスクを共有するので、reopenも再現できる。calendarとcoc7thの`Handler`テスト、サーバーのテストでも使う。故障注入は`FaultInjector`がtraitの層で行うので、MemoryStoreに専用のスイッチは持たない。
 - Host unit test(`cargo test`): MemoryStoreと純関数。OPFSには触れない。
-- Opfs integration test([CONTRIBUTING.md](../CONTRIBUTING.md)のBrowser test):実OPFS + Dedicated Worker上で、hostと同じシナリオテスト本体を`OpfsStore`で実行する(シナリオはhostが300 seed×80操作、OPFSとFsが6 seed×40操作)。torn断片は、storeをcloseした上でテストがraw SyncAccessHandleを開いてlog末尾に注入し再現する。
+- Opfs integration test([CONTRIBUTING.md](../CONTRIBUTING.md)のBrowser test):実OPFS + dedicated worker agent上で、hostと同じシナリオテスト本体を`OpfsStore`で実行する(シナリオはhostが300 seed×80操作、OPFSとFsが6 seed×40操作)。torn断片は、storeをcloseした上でテストがraw SyncAccessHandleを開いてlog末尾に注入し再現する。
 - Fs integration test(`cargo test`、unix):一時ディレクトリの実ファイル上で、hostと同じシナリオテスト本体を`FsStore`で実行する。torn断片は、storeをcloseした上でテストがlogファイルの末尾に直接追記して再現する。
 
 ## テストマップ
@@ -479,7 +479,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 
 実OPFS(Chromium 158、Firefox 162)で確かめた挙動:
 
-- `FileSystemSyncAccessHandle`を開いたままのファイルも、ディレクトリの列挙(`keys()` / `entries()`)に現れ、`getFile()`で`size`を読める。開いているのが同じworkerでも、別のページのworkerでも同じで、windowからもworkerからも読める。
+- `FileSystemSyncAccessHandle`を開いたままのファイルも、ディレクトリの列挙(`keys()` / `entries()`)に現れ、`getFile()`で`size`を読める。開いているのが同じdedicated worker agentでも、別のページのdedicated worker agentでも同じで、window agentからもdedicated worker agentからも読める。
 - ハンドルを持つページが閉じる、再読み込みする、ほかへ移ると、別のページで待っていた`navigator.locks.request`は約20 ms以内に取得でき、その直後の`createSyncAccessHandle`は1回目で成功する。
 
 ## Opfs integration tests

@@ -73,7 +73,7 @@ pub struct Arena {
     bytes: UnsafeCell<[u8; Arena::SIZE]>,
 }
 
-// SAFETY: the app runs on exactly one thread (main thread or dedicated worker, see
+// SAFETY: the app runs in exactly one agent (window agent or dedicated worker agent, see
 // CONTRIBUTING.md). The only other party is JS, which touches the arena through
 // `Atomics` on the counters and the ring protocol below, never concurrently with Rust
 // on the same bytes.
@@ -230,12 +230,12 @@ impl Arena {
     ///
     /// # Safety
     ///
-    /// Only a dedicated worker may call this: `memory.atomic.wait32` traps on the main thread.
+    /// Only a dedicated worker agent may call this: `memory.atomic.wait32` traps in the window agent.
     #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
     pub(crate) unsafe fn wait(&self, ring: Ring, write: u32, timeout_in_ns: i64) {
         let pointer = self.counter_at(ring.start, Ring::COUNTER_WRITE_OFFSET).as_ptr() as *mut i32;
         // SAFETY: the counter pointer is 4-aligned shared memory (see `counter_at`), and the
-        // caller runs on a dedicated worker.
+        // caller runs in a dedicated worker agent.
         unsafe { memory_atomic_wait32(pointer, write as i32, timeout_in_ns) };
     }
 }

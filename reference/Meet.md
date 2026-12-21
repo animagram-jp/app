@@ -50,7 +50,8 @@ translations: none
 
 # Client
 
-`RTCPeerConnection`はWindowにしか公開されておらずWorkerからは生成できない。appの`Fetch`と同じく、wasmは`Command`を出すだけにして、ホストがWebRTC APIを実行し、結果を`Event`でwasmへ返す。
+`RTCPeerConnection`はWorkerからは生成できない。
+`Fetch`と同じく、Wasmは`Command`を出し、ホストがWebRTC APIを実行し、結果を`Event`でwasmへ返す。
 
 ```
 init.js (Window)
@@ -207,10 +208,10 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 
 | ビルド | `SetTimeout`の実行 |
 |-|-|
-| shared memory(worker) | `App::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`app::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をworker内で処理する |
-| それ以外(main thread) | init.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
+| shared memory(dedicated worker agent) | `App::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`app::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をdedicated worker agent内で処理する |
+| それ以外(window agent) | init.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
 
-main threadの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。workerの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。
+window agentの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。dedicated worker agentの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。
 
 ## Connection
 
@@ -242,7 +243,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 
 非表示タブで200ms間隔の`setTimeout`が発火する間隔。
 
-| 条件 | main threadの`setTimeout` | workerの`setTimeout` | workerの`Atomics.wait`の時間切れ |
+| 条件 | window agentの`setTimeout` | dedicated worker agentの`setTimeout` | dedicated worker agentの`Atomics.wait`の時間切れ |
 |-|-|-|-|
 | 表示中 | 200ms | 200ms | 200ms |
 | 非表示0〜380秒(Firefox 162) | 1000ms | 200ms | 200ms |
@@ -286,7 +287,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 
 偽ホストは、両側が自分のdescriptionを作り、互いのdescriptionを持ち、互いのcandidateを1件以上受け取った時点で開く。
 
-リング、worker内の`Timeouts`の発火(`serve_event`)、`Connection`を通す自動テストは無い。
+リング、dedicated worker agent内の`Timeouts`の発火(`serve_event`)、`Connection`を通す自動テストは無い。
 
 ## 未達成
 

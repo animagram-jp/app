@@ -804,7 +804,7 @@ pub struct OpfsHandles {
 ///
 /// # Examples
 ///
-/// Full lifecycle (requires a dedicated worker, hence `no_run`):
+/// Full lifecycle (requires a dedicated worker agent, hence `no_run`):
 ///
 /// ```no_run
 /// # async fn example() -> Result<(), app::file_store::FileStoreError> {
@@ -2284,7 +2284,7 @@ mod memory_tests {
 
 #[cfg(all(test, target_arch = "wasm32", feature = "file_store"))]
 mod opfs_tests {
-    //! Runs against real OPFS inside a dedicated worker
+    //! Runs against real OPFS inside a dedicated worker agent
     //! (`run_in_dedicated_worker` — the environment
     //! `FileSystemSyncAccessHandle` requires).
     use wasm_bindgen_test::*;

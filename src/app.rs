@@ -412,7 +412,7 @@ pub async fn serve_event() {
                 due.into_iter().flatten().min().map_or(-1, |due_in_ms| {
                     (due_in_ms.saturating_sub(now_in_ms()) * 1_000_000) as i64
                 });
-            // SAFETY: `serve_event` only runs on the dedicated worker.
+            // SAFETY: `serve_event` only runs in the dedicated worker agent.
             unsafe { ARENA.wait(Ring::EVENT, write, timeout_in_ns) };
         }
     }

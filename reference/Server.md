@@ -12,7 +12,7 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 |-|-|
 | 前段 | リバースプロキシ。server は 内部向けにHTTP/1.1 で待ち受ける。TLS 終端、レート制限、ロックアウト、静的配信、圧縮、セキュリティヘッダは前段に任せる。 |
 | ホスト | Linux。プロセス管理(systemd など)の下で非特権ユーザーとして稼働する。 |
-| クライアント | app の wasm worker。リクエストは`credentials: "same-origin"`で、bodyは [Wire format](../CONTRIBUTING.md#wire-format) に従う。 |
+| クライアント | app(wasm32)。リクエストは`credentials: "same-origin"`で、bodyは [Wire format](../CONTRIBUTING.md#wire-format) に従う。 |
 | レスポンス | `Cache-Control: no-store` を常に付ける。 |
 | データ | サーバーは利用者データの平文を一切持たない。鍵は端末にしか存在せず、サーバーは暗号文と、その版管理だけを扱う。 |
 
