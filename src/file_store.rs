@@ -6,7 +6,7 @@
 //! - `<name>.<version>.snap` — clean snapshot, rewritten only by `compact`
 //! - `<name>.<version>.log`  — append-only diffs accumulated since the last compact
 //!
-//! Log record wire format (variable length, all integers little-endian):
+//! Log record layout (variable length, all integers little-endian):
 //! `[operation: 1][id: 4][len: 4][data: len][checksum: 4]`
 //! - `operation`: 1 = set, 2 = delete (a delete carries no data, `len == 0`).
 //!   0 is deliberately unassigned: `fletcher32` of an all-zero span is 0, so
@@ -57,7 +57,7 @@ use web_sys::{
 
 use crate::{Input, Output, Version, WireError, parse, stringify};
 
-// === wire format & replay ===
+// === log record & replay ===
 
 /// Fletcher-32 over `data`, consumed as little-endian u16 words with a
 /// trailing odd byte folded in as-is. Detects torn or corrupt log records.
@@ -84,7 +84,7 @@ enum Operation {
     Delete,
 }
 
-/// One decoded record of the snapshot/log wire format (layout in module docs).
+/// One decoded record of the snapshot/log (layout in module docs).
 struct LogRecord {
     operation: Operation,
     id:        u32,
@@ -99,7 +99,7 @@ impl LogRecord {
         Self { operation: Operation::Delete, id, data: Vec::new() }
     }
 
-    /// Serialize to the wire format, trailing checksum included.
+    /// Serialize, trailing checksum included.
     fn to_bytes(&self) -> Vec<u8> {
         let length = self.data.len() as u32;
         let mut header = [0u8; 9];
@@ -2055,7 +2055,7 @@ mod memory_tests {
         disk.log.0.borrow_mut().bytes.extend_from_slice(&sever_record());
     }
 
-    // === wire format ===
+    // === log record ===
 
     #[test]
     fn fletcher32_matches_known_checksums() {
@@ -2065,7 +2065,7 @@ mod memory_tests {
     }
 
     #[test]
-    fn records_match_the_handcrafted_wire_layout() {
+    fn records_match_the_handcrafted_layout() {
         assert_eq!(
             LogRecord::set(42, b"hello".to_vec()).to_bytes(),
             handcraft_record(1, 42, b"hello")

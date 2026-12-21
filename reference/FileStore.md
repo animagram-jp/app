@@ -161,7 +161,7 @@ pub struct MemoryHandles {
     順序の条件が2つある。(1)相手のファイルに未flushの書き込みがある間はtruncateしない(snapshotのflush前にlogを空にしない)。(2)手順3で`log_end = 0`をtruncateの前に置く。truncateは「効いたのにエラーを返す」ことがあり(`InvalidStateError`は「変更に失敗」も含む)、そのとき`log_end`が空のファイルの先を指したままだと、以後の呼び出しが「logが縮んだ」で恒久的に失敗する。この時点でsnapshotだけが確定状態の全体を持つので、`log_end`を先に0にしても失うものはない。
 
     コストは、書き込みが全件コピー分だけ増えること。手順2以降で失敗して再試行を繰り返すと、成功するまでコピーがlogに1回ずつ追記される。
-- wire formatのopは1 = set / 2 = deleteで、0は意図的な欠番。`fletcher32`はゼロ列に対し0を返すため、op 0を割り当てるとゼロ埋め領域が正当なレコード(`set(0, [])`)として解釈されてしまう。0を欠番にすることでゼロ埋めは必ずreplayを停止させる。
+- logレコードのopは1 = set / 2 = deleteで、0は意図的な欠番。`fletcher32`はゼロ列に対し0を返すため、op 0を割り当てるとゼロ埋め領域が正当なレコード(`set(0, [])`)として解釈されてしまう。0を欠番にすることでゼロ埋めは必ずreplayを停止させる。
 - saveの原子性はレコード粒度(仕様)。クラッシュ時、未確認batchのうち完全に永続化されたレコードまでが次回openで可視になりうる(部分バッチ可視)。`save()`がOkを返していない以上caller視点で未コミットであり、バッチ単位の原子性が必要ならトランザクション境界を握るcaller側で扱う。
 - `issue_id()`はプロセス生存中の単調増加のみを保証する(削除済みidの再発行を許容): `new()`は`memory.keys().max()`から`next_id`を復元するため、削除済みのidは反映されず、再起動を挟むと過去に削除済みのidを再び払い出しうる。これは次の前提により仕様とする: storeのidを独立した外部参照として保持することは無い(idはstore内部で閉じ、他ストアや外部に耐久的な参照として保存されない)。この前提の下では:
     - 再発行されるidは必ず削除済み(`memory`に生存エントリが無い)ものなので、衝突する相手が存在しない。log上に残る旧set / deleteは`build_memory`が順に適用するため、復元結果も正しい。
@@ -372,7 +372,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | メソッド | 事後条件(RAM / disk) | 全探索 | シナリオ | 記録 |
 |-|-|-|-|-|
 | `open` | 存在しないstoreを`create = false`で開く、version違いのstoreを分ける(host)。存在しないstoreを開く(OPFS)。存在しないstoreを開く、入れ子の名前を受け付けて不正な名前を拒む(Fs) | 対象外(排他ロックの失敗のみ) | | |
-| `new`(replay) | wire format・replayの純関数テスト、未保存の差分をreopenしたstoreに積み直す。tornな尾を持つlogのreplayと、次のsaveによる切除(Fs) | 空欄(読むだけでdiskを変えない。`read_all`を`discard`と共有) | ○(torn注入) | |
+| `new`(replay) | logレコード・replayの純関数テスト、未保存の差分をreopenしたstoreに積み直す。tornな尾を持つlogのreplayと、次のsaveによる切除(Fs) | 空欄(読むだけでdiskを変えない。`read_all`を`discard`と共有) | ○(torn注入) | |
 | I/Oヘルパー(`read_all` / `append`) | 1回を3バイトに制限したread / write(trickle)、進捗0のread / write(stall) | 全探索の中で通る | | |
 | 単一writer前提の破れ(logが`log_end`より縮む) | logを縮める(shrink)。`save` / `discard` / `compact`が対象 | | | |
 | `issue_id` / `get` / `decode` / `range` / `set` / `encode` / `delete` | 空欄(RAMのみ。個別テストは持たない) | 対象外(I/Oなし) | ○ | |
@@ -453,7 +453,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | Test | Target |
 |-|-|
 | `fletcher32_matches_known_checksums` | 空入力→0、偶数長(`abcdef`)→`0x56502D2A`、奇数長(`abcde`)→`0xF04FC729`。ディスク上のchecksumを固定する |
-| `records_match_the_handcrafted_wire_layout` | `to_bytes`が`[op][id][len][data][checksum]`の仕様どおりのバイト列になる(テストが独立に組み立てたバイト列と一致) |
+| `records_match_the_handcrafted_layout` | `to_bytes`が`[op][id][len][data][checksum]`の仕様どおりのバイト列になる(テストが独立に組み立てたバイト列と一致) |
 | `records_with_unassigned_operations_are_rejected` | op 0と3以上は、checksumが正しくても`None`(op 0を欠番にする根拠:ゼロ埋め領域がレコードとして読めてしまう) |
 | `records_with_oversized_lengths_are_rejected` | 長さ欄が`u32::MAX`付近や`1 << 31`のレコードは、op 1 / 2とも`None` |
 | `replay_keeps_every_record_before_the_first_damage` | ランダムなset / delete列をsnapshotとlogとして組み、logのあらゆる切り詰め位置と、ランダムな1バイト破損で、`build_memory`の結果と消費バイト数が「完全なレコードの接頭辞」を適用したoracleと一致する |
