@@ -18,13 +18,13 @@ use crate::{
     },
 };
 
-pub struct App<S: Open> {
+pub struct Queue<S: Open> {
     events:   VecDeque<Event>,
     handler:  Handler<S>,
     commands: Vec<Command>,
 }
 
-impl<S: Open> App<S> {
+impl<S: Open> Queue<S> {
     pub fn new(handler: Handler<S>) -> Self {
         Self { events: VecDeque::new(), handler, commands: Vec::new() }
     }
@@ -122,8 +122,8 @@ mod tests {
     const ROOT: [u8; 72] = [7u8; 72];
 
     struct Harness {
-        app: App<MemoryStore>,
-        now: u64,
+        queue: Queue<MemoryStore>,
+        now:   u64,
     }
 
     fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
@@ -140,7 +140,7 @@ mod tests {
                 Config::new(),
             )
             .unwrap();
-            Self { app: App::new(handler), now: 100 }
+            Self { queue: Queue::new(handler), now: 100 }
         }
 
         fn send(
@@ -150,8 +150,8 @@ mod tests {
             headers: &[(&str, &str)],
             body: &[u8],
         ) -> Response {
-            self.app.process(self.now, &raw_request(method, path, headers, body));
-            let mut commands = self.app.take_commands();
+            self.queue.process(self.now, &raw_request(method, path, headers, body));
+            let mut commands = self.queue.take_commands();
             assert_eq!(commands.len(), 1);
             let address = SocketAddr::from(([127, 0, 0, 1], 0));
             let Ok(response) = commands.remove(0).response(&host::Config::new(address)) else {
@@ -239,7 +239,7 @@ mod tests {
             401
         );
 
-        harness.now += harness.app.handler.config.session_inactivity_seconds.get();
+        harness.now += harness.queue.handler.config.session_inactivity_seconds.get();
         assert_eq!(harness.send("GET", "/v1/session", &[("Cookie", &cookie)], &[]).status, 401);
 
         let (_, cookie) = harness.issue("alice@example.jp", &key);

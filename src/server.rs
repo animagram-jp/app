@@ -6,8 +6,6 @@ pub mod sync;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod account;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-pub mod app;
-#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod event;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod handler;
@@ -15,6 +13,8 @@ pub mod handler;
 pub mod host;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod http;
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+pub mod queue;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub mod session;
 

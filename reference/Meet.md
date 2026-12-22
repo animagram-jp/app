@@ -208,7 +208,7 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 
 | ビルド | `SetTimeout`の実行 |
 |-|-|
-| shared memory(dedicated worker agent) | `App::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`app::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をdedicated worker agent内で処理する |
+| shared memory(dedicated worker agent) | `Queue::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`queue::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をdedicated worker agent内で処理する |
 | それ以外(window agent) | init.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
 
 window agentの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。dedicated worker agentの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。

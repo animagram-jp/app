@@ -557,11 +557,11 @@ mod tests {
     use crate::file_store::OpfsStore;
     use crate::{
         Output,
-        app::{App, process_event},
         arena::{ARENA, Ring, initialize},
         coc7th::page::Page,
         host::{EventType, init_js},
         object::ToastPart,
+        queue::{Queue, process_event},
     };
 
     const CLICK: u8 = 3;
@@ -570,7 +570,7 @@ mod tests {
     async fn process_event_emits_one_frame_per_command() {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
-        App::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
+        Queue::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
         while ARENA.read_ring(Ring::COMMAND, |_| ()).is_some() {}
 
         let mut frame = Vec::new();

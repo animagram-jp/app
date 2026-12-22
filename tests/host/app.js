@@ -35,7 +35,7 @@ export function process_event() {
     exchange("./event", event_frame.slice(0, length));
 }
 
-export const App = {
+export const Queue = {
     async start() {
         exchange("./start", null);
     },

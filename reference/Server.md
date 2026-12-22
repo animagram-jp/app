@@ -31,9 +31,9 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 │   http::frame ─ keep-alive, Connection               │
 │   frame / Event::Maintain             ▲ Command      │
 │        │                              │ Response     │
-│        ▼  Mutex<App<FsStore>>         │              │
+│        ▼  Mutex<Queue<FsStore>>       │              │
 │ ┌──────────────────────────────────────────────────┐ │
-│ │ app.rs (core + alloc)                            │ │
+│ │ queue.rs (core + alloc)                          │ │
 │ │  frame ─ Event::decode (event.rs) ─ Request      │ │
 │ │  Request ─ Handler::admit ─ Session              │ │
 │ │  Session ─ Handler::process_* ─ Command          │ │
@@ -52,9 +52,9 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 
 | server | client |
 |-|-|
-| `host.rs`(`serve`、`http::frame`、`process_event`、`flush`、`emit`、`report_error`) | `arena.rs`(リングの長さ prefix、`flush`、`emit`、`report_error`)、`app.rs`(`serve_event`、`process_event`) |
+| `host.rs`(`serve`、`http::frame`、`process_event`、`flush`、`emit`、`report_error`) | `arena.rs`(リングの長さ prefix、`flush`、`emit`、`report_error`)、`queue.rs`(`serve_event`、`process_event`) |
 | `http.rs`(`Message`、`Response`) | `host.rs`(`Command`、`Event` のフレーム形式) |
-| `app.rs`(`App::process`、`run`、`dispatch`) | `app.rs`(`App::process`、`run`、`dispatch`) |
+| `queue.rs`(`Queue::process`、`run`、`dispatch`) | `queue.rs`(`Queue::process`、`run`、`dispatch`) |
 | `event.rs`(`Event::{Request, Session, Maintain}`) | `event.rs`(`Event`) |
 | `handler.rs`(`Handler::process_*`) | `Handler::process_*` |
 
@@ -245,7 +245,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 ## 並行モデル
 
 - `std::net` のブロッキング I/O。`SERVER_CONNECTION_THREAD_COUNT` 本のスレッドが同じ `TcpListener` で `accept` し、接続ごとに読み取り`SERVER_READ_TIMEOUT_SECONDS`、書き込み`SERVER_WRITE_TIMEOUT_SECONDS`のタイムアウトで keep-alive を回す。
-- 状態は`Mutex<App>`1つ。`App::process` は短い同期関数で、ロック保持中に I/O をしない(FileStore の `save` だけが例外で、これは設計上ロック内で行う)。
+- 状態は`Mutex<Queue>`1つ。`Queue::process` は短い同期関数で、ロック保持中に I/O をしない(FileStore の `save` だけが例外で、これは設計上ロック内で行う)。
 - `serve`を呼んだスレッドが`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとに`Event::Maintain`を実行し、その都度、終了した接続スレッドの有無を確かめる。接続スレッドの終了(`accept`の失敗、debugビルドでのpanic)と`Mutex`のpoisonを検出すると`serve`が`Err`を返してプロセスが終了し、プロセス管理側が再起動する。releaseビルドは`panic = "abort"`なので、panicの時点でプロセスが終了する。poison後の接続には500を返す。
 - maintainの失敗は`host::Command::Error`としてstderrに出す。
 - 設定の誤りは終了コード2で終了する。プロセス管理側はこれを再起動しない(`RestartPreventExitStatus=2`)。

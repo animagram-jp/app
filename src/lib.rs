@@ -44,7 +44,6 @@ use crate::{
     file_store::FileStoreError,
 };
 
-pub mod app;
 pub mod arena;
 pub mod bit;
 #[cfg(feature = "calendar")]
@@ -59,6 +58,7 @@ pub mod host;
 #[cfg(feature = "meet")]
 pub mod meet;
 pub mod object;
+pub mod queue;
 pub mod server;
 #[cfg(feature = "sync")]
 pub mod sync;
