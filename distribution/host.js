@@ -926,7 +926,7 @@ const service_worker_registration = SERVICE_WORKER_URL !== null && "serviceWorke
     })
     : Promise.resolve(null);
 
-async function start() {
+async function main() {
     const parameters = new URLSearchParams(location.search);
     if (parameters.has("eruda")) {
         const script = document.createElement("script");
@@ -961,7 +961,7 @@ async function start() {
 
     if (typeof SharedArrayBuffer === "undefined") {
         try_recover_to_worker_thread().then((reloading) => {
-            if (!reloading) console.error("[init] cross-origin isolation unavailable");
+            if (!reloading) console.error("[host] cross-origin isolation unavailable");
         });
         return;
     }
@@ -1407,4 +1407,4 @@ function preferred_color_scheme() {
     return `${scheme}${contrast}`;
 }
 
-start();
+main();

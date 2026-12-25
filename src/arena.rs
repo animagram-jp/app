@@ -345,7 +345,7 @@ mod ring_tests {
     use crate::{
         Input, Rng,
         event::Event,
-        host::{EventType, dom, init_js},
+        host::{EventType, dom, js},
     };
 
     const TEST_RING: Ring = Ring { start: 0, data_size: 256, frame_max: 100 };
@@ -369,7 +369,7 @@ mod ring_tests {
     }
 
     fn js_number(object: &str, field: &str) -> usize {
-        let (_, value) = init_js::object(object)
+        let (_, value) = js::object(object)
             .into_iter()
             .find(|(key, _)| *key == field)
             .unwrap_or_else(|| panic!("{object}.{field} not found"));
@@ -377,33 +377,29 @@ mod ring_tests {
     }
 
     #[test]
-    fn layout_constants_match_init_js() {
+    fn layout_constants_match_js() {
         assert!(
-            init_js::SOURCE.contains(&format!(
+            js::SOURCE.contains(&format!(
                 "static COUNTER_WRITE_OFFSET = {};",
                 Ring::COUNTER_WRITE_OFFSET
             ))
         );
         assert!(
-            init_js::SOURCE
+            js::SOURCE
                 .contains(&format!("static COUNTER_READ_OFFSET = {};", Ring::COUNTER_READ_OFFSET))
         );
-        assert!(init_js::SOURCE.contains(&format!("static DATA_OFFSET = {};", Ring::DATA_OFFSET)));
-        assert!(
-            init_js::SOURCE.contains(&format!("static LENGTH_PREFIX = {};", Ring::LENGTH_PREFIX))
-        );
-        assert!(init_js::SOURCE.contains(&format!("static ALIGNMENT = {};", size_of::<u32>())));
+        assert!(js::SOURCE.contains(&format!("static DATA_OFFSET = {};", Ring::DATA_OFFSET)));
+        assert!(js::SOURCE.contains(&format!("static LENGTH_PREFIX = {};", Ring::LENGTH_PREFIX)));
+        assert!(js::SOURCE.contains(&format!("static ALIGNMENT = {};", size_of::<u32>())));
         assert_eq!(js_number("static EVENT", "start"), Ring::EVENT.start);
         assert_eq!(js_number("static EVENT", "data_size"), Ring::EVENT.data_size);
         assert_eq!(js_number("static EVENT", "frame_max"), Ring::EVENT.frame_max);
         assert_eq!(js_number("static COMMAND", "data_size"), Ring::COMMAND.data_size);
-        assert!(init_js::object("static COMMAND").contains(&("frame_max", "Ring.EVENT.frame_max")));
+        assert!(js::object("static COMMAND").contains(&("frame_max", "Ring.EVENT.frame_max")));
         assert_eq!(Ring::COMMAND.frame_max, Ring::EVENT.frame_max);
+        assert!(js::SOURCE.contains(&format!("static PADDING_MARK = {:#X};", Ring::PADDING_MARK)));
         assert!(
-            init_js::SOURCE.contains(&format!("static PADDING_MARK = {:#X};", Ring::PADDING_MARK))
-        );
-        assert!(
-            init_js::object("static COMMAND")
+            js::object("static COMMAND")
                 .contains(&("start", "Ring.EVENT.start + Ring.DATA_OFFSET + Ring.EVENT.data_size"))
         );
         assert_eq!(
@@ -468,7 +464,7 @@ mod ring_tests {
         ] {
             let id = dom::Id::new(&[(dom::Tag::Form, 0)]);
             let value = "x".repeat(submitted_length_max(html));
-            let mut frame = vec![init_js::event("ELEMENT"), EventType::Submit as u8];
+            let mut frame = vec![js::event("ELEMENT"), EventType::Submit as u8];
             id.encode(&mut frame);
             frame.extend([0, 0]);
             str::encode(&value, &mut frame);

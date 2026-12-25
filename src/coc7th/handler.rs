@@ -559,7 +559,7 @@ mod tests {
         Output,
         arena::{ARENA, Ring, initialize},
         coc7th::page::Page,
-        host::{EventType, init_js},
+        host::{EventType, js},
         object::ToastPart,
         queue::{Queue, process_event},
     };
@@ -574,7 +574,7 @@ mod tests {
         while ARENA.read_ring(Ring::COMMAND, |_| ()).is_some() {}
 
         let mut frame = Vec::new();
-        frame.push(init_js::event("ELEMENT"));
+        frame.push(js::event("ELEMENT"));
         frame.push(CLICK);
         Page::Toast(ToastPart::Slot(1)).to_dom().encode(&mut frame);
         frame.push(0);
@@ -594,7 +594,7 @@ mod tests {
         while let Some(command_identifier) = ARENA.read_ring(Ring::COMMAND, |command| command[0]) {
             command_identifiers.push(command_identifier);
         }
-        assert_eq!(command_identifiers, [init_js::command("JS_FN")]);
+        assert_eq!(command_identifiers, [js::command("JS_FN")]);
     }
 
     #[cfg(feature = "file_store")]

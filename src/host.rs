@@ -121,10 +121,10 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
         .collect()
 }
 
-/// init.js::Command.IDENTIFIER
+/// host.js::Command.IDENTIFIER
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use std::collections::BTreeSet;
 /// # use app::{
 /// #     Error, FrameError, Output,
@@ -135,7 +135,7 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 /// # };
 /// macro_rules! address {
 ///     ($command:expr, $($pattern:pat),+ $(,)?) => {
-///         match $command { $($pattern => init_js::address(stringify!($pattern)),)+ }
+///         match $command { $($pattern => js::address(stringify!($pattern)),)+ }
 ///     };
 /// }
 /// fn name(command: &Command) -> String {
@@ -216,13 +216,13 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::Occupancy { name: String::new() },
 ///     Command::Vacancy { name: String::new() },
 /// ];
-/// let names: Vec<_> = init_js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
+/// let names: Vec<_> = js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
-/// assert_eq!(init_js::references("Command.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
+/// assert_eq!(js::references("Command.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
 /// for command in &commands {
 ///     let mut frame = Vec::new();
 ///     command.encode(&mut frame);
-///     assert_eq!(frame[0], init_js::command(&name(command)), "{}", name(command));
+///     assert_eq!(frame[0], js::command(&name(command)), "{}", name(command));
 /// }
 /// let functions: BTreeSet<String> = names
 ///     .iter()
@@ -230,8 +230,8 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     .map(str::to_lowercase)
 ///     .collect();
 /// let functions: BTreeSet<&str> = functions.iter().map(String::as_str).collect();
-/// assert!(functions.is_subset(&init_js::methods("Connection")));
-/// assert_eq!(init_js::references("Connection"), functions);
+/// assert!(functions.is_subset(&js::methods("Connection")));
+/// assert_eq!(js::references("Connection"), functions);
 /// ```
 impl Output for Command {
     fn encode(&self, frame: &mut Vec<u8>) {
@@ -449,12 +449,12 @@ bit::field! {
 }
 
 bit::composite! {
-    /// init.js::key_flags
+    /// host.js::key_flags
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::{bit::Composite, host::{Alt, Ctrl, Flags, Meta, PointerButton, Repeat, Shift}};
-    /// let body = init_js::function("key_flags");
+    /// let body = js::function("key_flags");
     /// let shifts: Vec<u32> = body
     ///     .split("<< ")
     ///     .skip(1)
@@ -513,13 +513,13 @@ impl ElementEvent {
 }
 
 crate::enumerate! {
-    /// init.js::POINTER_BUTTON
+    /// host.js::POINTER_BUTTON
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::PointerButton;
     /// # use arbitrary_int::u2;
-    /// let js = init_js::array("POINTER_BUTTON");
+    /// let js = js::array("POINTER_BUTTON");
     /// let mut sorted = js.clone();
     /// sorted.sort();
     /// for (i, name) in sorted.iter().enumerate() {
@@ -538,10 +538,10 @@ crate::enumerate! {
     }
 }
 
-/// init.js::ATTRIBUTE
+/// host.js::ATTRIBUTE
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::Attribute;
 /// let variants = [
 ///     (Attribute::AriaCurrent as usize, "aria-current"),
@@ -559,7 +559,7 @@ crate::enumerate! {
 ///     (Attribute::Src as usize, "src"),
 ///     (Attribute::Type as usize, "type"),
 /// ];
-/// let js = init_js::array("ATTRIBUTE");
+/// let js = js::array("ATTRIBUTE");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -584,16 +584,16 @@ pub enum Attribute {
     Type,
 }
 
-/// init.js::CLASS_NAME
+/// host.js::CLASS_NAME
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::ClassName;
 /// let variants = [
 ///     (ClassName::Hide as usize, "hide"),
 ///     (ClassName::Show as usize, "show"),
 /// ];
-/// let js = init_js::array("CLASS_NAME");
+/// let js = js::array("CLASS_NAME");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -606,10 +606,10 @@ pub enum ClassName {
     Show,
 }
 
-/// init.js::KEYWORD
+/// host.js::KEYWORD
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::Keyword;
 /// let variants = [
 ///     (Keyword::Default as usize, "default"),
@@ -619,7 +619,7 @@ pub enum ClassName {
 ///     (Keyword::NsResize as usize, "ns-resize"),
 ///     (Keyword::NwseResize as usize, "nwse-resize"),
 /// ];
-/// let js = init_js::array("KEYWORD");
+/// let js = js::array("KEYWORD");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -636,10 +636,10 @@ pub enum Keyword {
     NwseResize,
 }
 
-/// init.js::STYLE_PROPERTY
+/// host.js::STYLE_PROPERTY
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::StyleProperty;
 /// let variants = [
 ///     (StyleProperty::Background as usize, "background"),
@@ -652,7 +652,7 @@ pub enum Keyword {
 ///     (StyleProperty::Width as usize, "width"),
 ///     (StyleProperty::ZIndex as usize, "z-index"),
 /// ];
-/// let js = init_js::array("STYLE_PROPERTY");
+/// let js = js::array("STYLE_PROPERTY");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -672,10 +672,10 @@ pub enum StyleProperty {
     ZIndex,
 }
 
-/// init.js::UNIT
+/// host.js::UNIT
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::Unit;
 /// let variants = [
 ///     (Unit::Em as usize, "em"),
@@ -687,7 +687,7 @@ pub enum StyleProperty {
 ///     (Unit::Vmin as usize, "vmin"),
 ///     (Unit::Vw as usize, "vw"),
 /// ];
-/// let js = init_js::array("UNIT");
+/// let js = js::array("UNIT");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -706,10 +706,10 @@ pub enum Unit {
     Vw,
 }
 
-/// init.js::style_value
+/// host.js::style_value
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use std::collections::BTreeSet;
 /// # use app::{Output, host::{Keyword, StyleValue, Unit}};
 /// let values = [
@@ -728,7 +728,7 @@ pub enum Unit {
 ///         frame[0]
 ///     })
 ///     .collect();
-/// let cases: BTreeSet<u8> = init_js::namespace("style_value")
+/// let cases: BTreeSet<u8> = js::namespace("style_value")
 ///     .split("case ")
 ///     .skip(1)
 ///     .map(|rest| rest[..rest.find(':').unwrap()].parse().unwrap())
@@ -781,10 +781,10 @@ impl Output for StyleValue {
     }
 }
 
-/// init.js::JS_FN.NAME
+/// host.js::JS_FN.NAME
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::FnName;
 /// let variants = [
 ///     (FnName::CopyText as usize, "copy_text"),
@@ -794,7 +794,7 @@ impl Output for StyleValue {
 ///     (FnName::RequestFullscreen as usize, "request_fullscreen"),
 ///     (FnName::ShowToast as usize, "show_toast"),
 /// ];
-/// let js = init_js::member("JS_FN", "NAME");
+/// let js = js::member("JS_FN", "NAME");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -811,10 +811,10 @@ pub enum FnName {
     ShowToast,
 }
 
-/// init.js::METHOD
+/// host.js::METHOD
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::Method;
 /// let variants = [
 ///     (Method::Delete as usize, "DELETE"),
@@ -822,7 +822,7 @@ pub enum FnName {
 ///     (Method::Post as usize, "POST"),
 ///     (Method::Put as usize, "PUT"),
 /// ];
-/// let js = init_js::array("METHOD");
+/// let js = js::array("METHOD");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -838,12 +838,12 @@ pub enum Method {
 }
 
 crate::enumerate! {
-    /// init.js::EVENT_TYPE
+    /// host.js::EVENT_TYPE
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::EventType;
-    /// let js = init_js::array("EVENT_TYPE");
+    /// let js = js::array("EVENT_TYPE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", EventType::from(i as u8)).to_lowercase(), name, "index {i}");
@@ -877,10 +877,10 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::KEY_NAME
+    /// host.js::KEY_NAME
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::KeyName;
     /// const SYMBOLS: [(&str, &str); 42] = [
     ///     ("Ampersand", "&"),
@@ -939,7 +939,7 @@ crate::enumerate! {
     ///         None => name,
     ///     }
     /// }
-    /// let js = init_js::array("KEY_NAME");
+    /// let js = js::array("KEY_NAME");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&key_string(KeyName::from(i as u8)), name, "index {i}");
@@ -1055,12 +1055,12 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::FULLSCREEN_EVENT
+    /// host.js::FULLSCREEN_EVENT
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::FullscreenEvent;
-    /// let js = init_js::array("FULLSCREEN_EVENT");
+    /// let js = js::array("FULLSCREEN_EVENT");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     let event = FullscreenEvent::from(i as u8);
@@ -1077,12 +1077,12 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::VISIBILITY_STATE
+    /// host.js::VISIBILITY_STATE
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::VisibilityState;
-    /// let js = init_js::array("VISIBILITY_STATE");
+    /// let js = js::array("VISIBILITY_STATE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", VisibilityState::from(i as u8)).to_lowercase(), name, "index {i}");
@@ -1098,18 +1098,18 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::CONNECTION_STATE
+    /// host.js::CONNECTION_STATE
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::ConnectionState;
-    /// let js = init_js::array("CONNECTION_STATE");
+    /// let js = js::array("CONNECTION_STATE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", ConnectionState::from(i as u8)).to_lowercase(), name, "index {i}");
     /// }
     /// assert_eq!(ConnectionState::from(js.len() as u8), ConnectionState::Other);
-    /// let emitted = init_js::literals("Event.IDENTIFIER.CONNECTION_STATE, ");
+    /// let emitted = js::literals("Event.IDENTIFIER.CONNECTION_STATE, ");
     /// assert_eq!(emitted, js[1..].iter().map(String::as_str).collect());
     /// ```
     pub ConnectionState(u8) {
@@ -1121,12 +1121,12 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::SDP_TYPE
+    /// host.js::SDP_TYPE
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::SdpType;
-    /// let js = init_js::array("SDP_TYPE");
+    /// let js = js::array("SDP_TYPE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", SdpType::from(i as u8)).to_lowercase(), name, "index {i}");
@@ -1142,16 +1142,16 @@ crate::enumerate! {
 
 // === receive (event frame) ===
 
-/// init.js::Event.IDENTIFIER
+/// host.js::Event.IDENTIFIER
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use std::collections::BTreeSet;
 /// # use app::{Input, event::{ConnectionEvent, Event, VisualViewportEvent, WindowEvent}};
 /// macro_rules! address {
 ///     ($event:expr, $($pattern:pat),+ $(,)?) => {
 ///         match $event {
-///             $($pattern => Some(init_js::address(stringify!($pattern))),)+
+///             $($pattern => Some(js::address(stringify!($pattern))),)+
 ///             Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
 ///         }
 ///     };
@@ -1178,10 +1178,10 @@ crate::enumerate! {
 ///         Event::VisualViewport(VisualViewportEvent::Scroll { .. }),
 ///     )
 /// }
-/// let names: Vec<_> = init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
-/// assert_eq!(init_js::references("Event.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
+/// let names: Vec<_> = js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
+/// assert_eq!(js::references("Event.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
 /// for expected in names {
-///     let mut frame = vec![init_js::event(expected)];
+///     let mut frame = vec![js::event(expected)];
 ///     frame.resize(64, 0);
 ///     let event = Event::decode(&mut &frame[..]).unwrap_or_else(|| panic!("{expected}"));
 ///     assert_eq!(name(&event).as_deref(), Some(expected));
@@ -1263,7 +1263,7 @@ mod event_frame_tests {
     use alloc::vec::Vec;
     use core::matches;
 
-    use super::{init_js, *};
+    use super::{js, *};
     use crate::{
         Rng,
         event::{Event, VisualViewportEvent, WindowEvent},
@@ -1304,8 +1304,7 @@ mod event_frame_tests {
 
     #[test]
     fn random_frames_decode_to_their_fields_and_every_proper_prefix_is_rejected() {
-        let names: Vec<_> =
-            init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
+        let names: Vec<_> = js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
         for seed in 0..500 {
             let mut rng = Rng::new(seed);
             match names[rng.below(names.len())] {
@@ -1318,7 +1317,7 @@ mod event_frame_tests {
                     let (time, pointer) =
                         (rng.next_u64() as i32 as f64 / 4.0, rng.next_u64() as u32);
                     let frame = pack(
-                        init_js::event("ELEMENT"),
+                        js::event("ELEMENT"),
                         &[
                             &|f| f.push(kind),
                             &|f| id.encode(f),
@@ -1355,7 +1354,7 @@ mod event_frame_tests {
                 }
                 name @ ("WINDOW_RESIZE" | "WINDOW_SCROLL") => {
                     let (a, b) = (float(&mut rng), float(&mut rng));
-                    let frame = pack(init_js::event(name), &[&|f| a.encode(f), &|f| b.encode(f)]);
+                    let frame = pack(js::event(name), &[&|f| a.encode(f), &|f| b.encode(f)]);
                     assert_decodes_only_whole(&frame, seed);
                     let (a, b) = (f64::from(a), f64::from(b));
                     match decode_event(&frame) {
@@ -1374,7 +1373,7 @@ mod event_frame_tests {
                 }
                 "WINDOW_VISIBILITY" => {
                     let state = rng.next_u64() as u8;
-                    let frame = pack(init_js::event("WINDOW_VISIBILITY"), &[&|f| f.push(state)]);
+                    let frame = pack(js::event("WINDOW_VISIBILITY"), &[&|f| f.push(state)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Window(WindowEvent::Visibility { state: decoded })) =
                         decode_event(&frame)
@@ -1385,7 +1384,7 @@ mod event_frame_tests {
                 }
                 "WINDOW_FULLSCREEN" => {
                     let event = rng.next_u64() as u8;
-                    let frame = pack(init_js::event("WINDOW_FULLSCREEN"), &[&|f| f.push(event)]);
+                    let frame = pack(js::event("WINDOW_FULLSCREEN"), &[&|f| f.push(event)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Window(WindowEvent::Fullscreen(decoded))) =
                         decode_event(&frame)
@@ -1400,7 +1399,7 @@ mod event_frame_tests {
                     let length = rng.below(40);
                     let bytes = rng.bytes(length);
                     let frame = pack(
-                        init_js::event("RESPONSE_CHUNK"),
+                        js::event("RESPONSE_CHUNK"),
                         &[&|f| request.encode(f), &|f| status.encode(f), &|f| f.push(last), &|f| {
                             <[u8]>::encode(&bytes, f)
                         }],
@@ -1416,7 +1415,7 @@ mod event_frame_tests {
                 }
                 "TIMEOUT" => {
                     let request = rng.next_u64() as u32;
-                    let frame = pack(init_js::event("TIMEOUT"), &[&|f| request.encode(f)]);
+                    let frame = pack(js::event("TIMEOUT"), &[&|f| request.encode(f)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Timeout(decoded)) = decode_event(&frame) else {
                         panic!("seed {seed}: not a timeout");
@@ -1424,22 +1423,22 @@ mod event_frame_tests {
                     assert_eq!(decoded, request);
                 }
                 "WINDOW_PAGE_HIDE" => assert!(matches!(
-                    decode_event(&[init_js::event("WINDOW_PAGE_HIDE")]),
+                    decode_event(&[js::event("WINDOW_PAGE_HIDE")]),
                     Some(Event::Window(WindowEvent::PageHide))
                 )),
                 "PERSISTENT" => assert!(matches!(
-                    decode_event(&[init_js::event("PERSISTENT")]),
+                    decode_event(&[js::event("PERSISTENT")]),
                     Some(Event::Persistent)
                 )),
                 "BEST_EFFORT" => assert!(matches!(
-                    decode_event(&[init_js::event("BEST_EFFORT")]),
+                    decode_event(&[js::event("BEST_EFFORT")]),
                     Some(Event::BestEffort)
                 )),
                 "CONNECTION_DESCRIPTION" => {
                     let (connection, sdp_type) = (rng.next_u64() as u32, rng.next_u64() as u8);
                     let sdp = rng.string();
                     let frame = pack(
-                        init_js::event("CONNECTION_DESCRIPTION"),
+                        js::event("CONNECTION_DESCRIPTION"),
                         &[&|f| connection.encode(f), &|f| f.push(sdp_type), &|f| {
                             str::encode(&sdp, f)
                         }],
@@ -1456,7 +1455,7 @@ mod event_frame_tests {
                     let (connection, media_line) = (rng.next_u64() as u32, rng.next_u64() as u16);
                     let (media_id, candidate) = (rng.string(), rng.string());
                     let frame = pack(
-                        init_js::event("CONNECTION_CANDIDATE"),
+                        js::event("CONNECTION_CANDIDATE"),
                         &[
                             &|f| connection.encode(f),
                             &|f| media_line.encode(f),
@@ -1477,7 +1476,7 @@ mod event_frame_tests {
                     let length = rng.below(40);
                     let data = rng.bytes(length);
                     let frame = pack(
-                        init_js::event("CONNECTION_DATA"),
+                        js::event("CONNECTION_DATA"),
                         &[&|f| connection.encode(f), &|f| <[u8]>::encode(&data, f)],
                     );
                     assert_decodes_only_whole(&frame, seed);
@@ -1490,7 +1489,7 @@ mod event_frame_tests {
                 "CONNECTION_STATE" => {
                     let (connection, state) = (rng.next_u64() as u32, rng.next_u64() as u8);
                     let frame = pack(
-                        init_js::event("CONNECTION_STATE"),
+                        js::event("CONNECTION_STATE"),
                         &[&|f| connection.encode(f), &|f| f.push(state)],
                     );
                     assert_decodes_only_whole(&frame, seed);
@@ -1502,7 +1501,7 @@ mod event_frame_tests {
                 }
                 "VACANCY" => {
                     let name = rng.string();
-                    let frame = pack(init_js::event("VACANCY"), &[&|f| str::encode(&name, f)]);
+                    let frame = pack(js::event("VACANCY"), &[&|f| str::encode(&name, f)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Vacancy { name: decoded }) = decode_event(&frame) else {
                         panic!("seed {seed}: not a vacancy event");
@@ -1512,7 +1511,7 @@ mod event_frame_tests {
                 "VISUAL_VIEWPORT_RESIZE" => {
                     let (a, b, c) = (float(&mut rng), float(&mut rng), float(&mut rng));
                     let frame = pack(
-                        init_js::event("VISUAL_VIEWPORT_RESIZE"),
+                        js::event("VISUAL_VIEWPORT_RESIZE"),
                         &[&|f| a.encode(f), &|f| b.encode(f), &|f| c.encode(f)],
                     );
                     assert_decodes_only_whole(&frame, seed);
@@ -1532,7 +1531,7 @@ mod event_frame_tests {
                 "VISUAL_VIEWPORT_SCROLL" => {
                     let (a, b) = (float(&mut rng), float(&mut rng));
                     let frame = pack(
-                        init_js::event("VISUAL_VIEWPORT_SCROLL"),
+                        js::event("VISUAL_VIEWPORT_SCROLL"),
                         &[&|f| a.encode(f), &|f| b.encode(f)],
                     );
                     assert_decodes_only_whole(&frame, seed);
@@ -1555,10 +1554,8 @@ mod event_frame_tests {
 
     #[test]
     fn arbitrary_bytes_never_panic_and_unknown_kinds_are_rejected() {
-        let known: Vec<u8> = init_js::identifiers("Event")
-            .into_iter()
-            .map(|(name, _)| init_js::event(name))
-            .collect();
+        let known: Vec<u8> =
+            js::identifiers("Event").into_iter().map(|(name, _)| js::event(name)).collect();
         for seed in 0..2000 {
             let mut rng = Rng::new(seed);
             let length = rng.below(80);
@@ -1588,12 +1585,12 @@ pub mod dom {
     use super::{Input, Output};
 
     crate::enumerate! {
-        /// init.js::TAG
+        /// host.js::TAG
         ///
         /// ```
-        /// # use app::host::init_js;
+        /// # use app::host::js;
         /// # use app::host::dom::Tag;
-        /// let js = init_js::array("TAG");
+        /// let js = js::array("TAG");
         /// assert_eq!(js[0], "");
         /// for (i, name) in js.iter().enumerate().skip(1) {
         ///     let tag = Tag::from(i as u8);
@@ -1874,7 +1871,7 @@ mod wire_tests {
     fn commands_encode_to_their_documented_layouts() {
         let id = header_button_3();
         let framed = |name: &str, tail: &[u8]| {
-            let mut frame = vec![init_js::command(name)];
+            let mut frame = vec![js::command(name)];
             frame.extend_from_slice(tail);
             frame
         };
@@ -2065,7 +2062,7 @@ mod wire_tests {
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
 #[doc(hidden)]
-pub mod init_js {
+pub mod js {
     use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
     use core::{
         option::Option::Some,
@@ -2074,7 +2071,7 @@ pub mod init_js {
 
     pub const SOURCE: &str = concat!(
         include_str!("../distribution/js/arena.js"),
-        include_str!("../distribution/init.js"),
+        include_str!("../distribution/host.js"),
     );
 
     fn after(head: &str) -> &'static str {

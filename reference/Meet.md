@@ -54,7 +54,7 @@ translations: none
 `Fetch`と同じく、Wasmは`Command`を出し、ホストがWebRTC APIを実行し、結果を`Event`でwasmへ返す。
 
 ```
-init.js (Window)
+host.js (Window)
   ├── Command.execute             CONNECTION_*を復号してConnectionの同名のメソッドへ渡す
   ├── Host.queue                  イベントを順に、リングが空くのを待って書く
   └── Connection
@@ -79,7 +79,7 @@ worker.js
 
 `Command::Connection { connection, command }`と`Event::Connection { connection, event }`が対になる。`Description`、`Candidate`、`Data`は両方にあり、中身の型も同じである。`Command`側は相手から届いたものをホストへ渡し、`Event`側は自分のホストが作ったものを受け取る。向きは`Command`か`Event`かで決まり、名前には入れない。
 
-| `ConnectionCommand` | init.js | 中身 | ホストの操作 |
+| `ConnectionCommand` | host.js | 中身 | ホストの操作 |
 |-|-|-|-|
 | `Create` | `CONNECTION_CREATE` | `configuration: String` | `RTCPeerConnection`とデータチャネルを作る |
 | `Negotiate` | `CONNECTION_NEGOTIATE` | なし | `setLocalDescription()`を呼び、結果を`Description`で返す |
@@ -88,14 +88,14 @@ worker.js
 | `Data` | `CONNECTION_DATA` | `Vec<u8>` | `RTCDataChannel.send` |
 | `Discard` | `CONNECTION_DISCARD` | なし | `RTCPeerConnection.close()`。以後その`connection`のイベントを出さない |
 
-| `ConnectionEvent` | init.js | 中身 |
+| `ConnectionEvent` | host.js | 中身 |
 |-|-|-|
 | `Description` | `CONNECTION_DESCRIPTION` | `Description` |
 | `Candidate` | `CONNECTION_CANDIDATE` | `Candidate` |
 | `Data` | `CONNECTION_DATA` | `Vec<u8>` |
 | `State` | `CONNECTION_STATE` | `ConnectionState` |
 
-フレームは`[識別子: u8][connection: u32][中身]`。識別子の値はinit.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`を参照する。
+フレームは`[識別子: u8][connection: u32][中身]`。識別子の値はhost.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`を参照する。
 
 | 型 | レイアウト |
 |-|-|
@@ -104,7 +104,7 @@ worker.js
 | `SdpType` | 1 Offer、2 Answer |
 | `ConnectionState` | 1 Open、2 Closed、3 Failed |
 
-`SdpType`と`ConnectionState`の0は`Other`で、init.jsの`SDP_TYPE` / `CONNECTION_STATE`とdocテストで突き合わせる。
+`SdpType`と`ConnectionState`の0は`Other`で、host.jsの`SDP_TYPE` / `CONNECTION_STATE`とdocテストで突き合わせる。
 
 - `configuration`は`RTCPeerConnection`の引数のJSONで、`GET /v1/meet/ice`の応答の本体をそのまま渡す。空文字列は引数なしと同じ。
 - `Negotiate`は、相手のdescriptionを渡す前ならofferを、offerを渡した後ならanswerを作る。どちらになるかは`RTCPeerConnection`の状態で決まり、コマンドには書かない。
@@ -114,9 +114,9 @@ worker.js
 
 ### 名前の照合
 
-init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::address`が、パターンの`::`に続く名前をSCREAMING_SNAKEにして`_`で繋ぐ。
+host.jsの識別子は、Rustのvariantのパスから決まる。`host::js::address`が、パターンの`::`に続く名前をSCREAMING_SNAKEにして`_`で繋ぐ。
 
-| Rust | init.js |
+| Rust | host.js |
 |-|-|
 | `Command::SetText { .. }` | `Command.IDENTIFIER.SET_TEXT` |
 | `Command::Connection { command: ConnectionCommand::Create { .. }, .. }` | `Command.IDENTIFIER.CONNECTION_CREATE` |
@@ -126,8 +126,8 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 `host`のdocテストが次を検査する。
 
 - `Command.IDENTIFIER` / `Event.IDENTIFIER`の並びが、Rustのパターンから作った名前の並びと一致する
-- arena.js、init.jsのどこかで参照された`Command.IDENTIFIER.*` / `Event.IDENTIFIER.*`の集合が、定義の集合と一致する
-- `CONNECTION_*`の小文字が、init.jsの`Connection.*`の参照の集合と一致し、`class Connection`の`static`メソッドに含まれる
+- arena.js、host.jsのどこかで参照された`Command.IDENTIFIER.*` / `Event.IDENTIFIER.*`の集合が、定義の集合と一致する
+- `CONNECTION_*`の小文字が、host.jsの`Connection.*`の参照の集合と一致し、`class Connection`の`static`メソッドに含まれる
 - `Connection`が`CONNECTION_STATE`に続けて書く文字列の集合が、`CONNECTION_STATE`の表と一致する
 
 ## 状態
@@ -209,13 +209,13 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 | ビルド | `SetTimeout`の実行 |
 |-|-|
 | shared memory(dedicated worker agent) | `Queue::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`queue::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をdedicated worker agent内で処理する |
-| それ以外(window agent) | init.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
+| それ以外(window agent) | host.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
 
 window agentの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。dedicated worker agentの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。
 
 ## Connection
 
-- init.jsの`class Connection`である。`Command.execute`が呼ぶ`static`メソッドは、`ConnectionCommand`のvariantと同名の6つである。
+- host.jsの`class Connection`である。`Command.execute`が呼ぶ`static`メソッドは、`ConnectionCommand`のvariantと同名の6つである。
 - `connection`ごとの操作(`create`、`negotiate`、`description`、`candidate`)はPromiseの鎖で直列に実行する。`candidate`は、先に出された`description`が終わってから実行される。
 - データチャネルは`createDataChannel("", { negotiated: true, id: 0 })`で両側が同じものを作る。`binaryType`は`arraybuffer`。文字列のメッセージを受けたら接続を捨てて`failed`を返す。
 - `addIceCandidate`の失敗は記録するだけで、接続は続ける。それ以外の操作の失敗は接続を捨てて`failed`を返す。`description`に`RTCPeerConnection`の状態と合わない`sdp_type`を渡した場合もこれに当たる。
@@ -258,7 +258,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 | `meet::tests::devices_mesh_after_losses_reloads_and_glare` | 2〜4台の`Meet`、`server::meet::Board`、偽ホストを仮想時刻で動かす。300 seed。feature `server`が要る |
 | `meet::tests`のほかのテスト | 設定が届くまでの`offer`の保留、設定の取得失敗と更新、重複したoffer、`open`でない相手への`send`、期限切れ |
 | `meet`のdocテスト | `Signal`と`decode`の往復、`split`と`Assembly`の往復 |
-| `host`のdocテスト | 上の「名前の照合」と、`SDP_TYPE` / `CONNECTION_STATE`とinit.jsの一致 |
+| `host`のdocテスト | 上の「名前の照合」と、`SDP_TYPE` / `CONNECTION_STATE`とhost.jsの一致 |
 | `host::event_frame_tests` | `ConnectionEvent`4種のフレームの復号と、途中で切れたフレームの拒否 |
 | `host::wire_tests::commands_encode_to_their_documented_layouts` | `ConnectionCommand`6種のフレームのバイト列 |
 | `app::tests::timeouts_*`、`app::tests::held_timeouts_*` | `Timeouts`の保持と発火順 |
@@ -295,7 +295,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 - `GET /v1/meet/ice`。serverは実装せず、前段に置く前提
 - `Data`を出す側への背圧。`send`を呼ぶ側は、ホストの待ち行列の空きを知る手段を持たない
 - `Host.queue`の再試行は`setTimeout(0)`で、非表示タブでは間引かれる
-- init.jsの`find_name` / `find_number`が、フィールドの型に対応する表を引いていることの照合
+- host.jsの`find_name` / `find_number`が、フィールドの型に対応する表を引いていることの照合
 - Safariでの確認
 - 長時間ポーリング、WebSocketへの差し替え([Server.md](./Server.md)のMeet節)
 
