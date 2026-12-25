@@ -9,17 +9,16 @@ use crate::{
     Input,
     bit::Zero,
     credential::Key,
+    event,
     server::{
         http::{Message, Method},
         meet::Kind,
         session::{self, Cookie, CookieName},
-        sync::{CIPHERTEXT_SIZE_MAX, Entry, PUSH_COUNT_MAX, RECORD_SIZE_MIN},
     },
 };
 
 pub const API_VERSION: &str = "v1";
-pub const BODY_SIZE_MAX: NonZeroUsize =
-    NonZeroUsize::new(2 + PUSH_COUNT_MAX * (RECORD_SIZE_MIN + CIPHERTEXT_SIZE_MAX)).unwrap();
+pub const BODY_SIZE_MAX: NonZeroUsize = NonZeroUsize::new(event::BODY_SIZE_MAX).unwrap();
 pub const STORE_NAME_LENGTH_MAX: usize = 32;
 
 #[derive(Debug, PartialEq)]
@@ -120,8 +119,7 @@ impl Event {
             (Method::Post, [API_VERSION, "sync", store, "push"]) if is_store_name(store) => {
                 Request::Session(session::Request::Push {
                     store:   String::from(*store),
-                    entries: Some(Vec::<Entry>::decode(body)?)
-                        .filter(|entries| entries.len() <= PUSH_COUNT_MAX)?,
+                    entries: Input::decode(body)?,
                 })
             }
             _ => return None,
@@ -139,7 +137,12 @@ mod tests {
         Output,
         credential::{PASSKEY_PROTOCOL, PROTOCOL},
         object::Identifier,
-        server::{handler::Config, http::raw_request, session::CookiePath, sync::Flags},
+        server::{
+            handler::Config,
+            http::raw_request,
+            session::CookiePath,
+            sync::{Entry, Flags},
+        },
     };
 
     fn request(cookie: Cookie, request: Request) -> Option<Event> {
@@ -319,16 +322,6 @@ mod tests {
         2u8.encode(&mut unknown_flags);
         b""[..].encode(&mut unknown_flags);
         assert_eq!(decode("POST", "/v1/sync/calendar/push", &unknown_flags), None);
-
-        let mut oversized = Vec::new();
-        (PUSH_COUNT_MAX as u16 + 1).encode(&mut oversized);
-        for _ in 0..=PUSH_COUNT_MAX {
-            identifier(1).encode(&mut oversized);
-            0u64.encode(&mut oversized);
-            0u8.encode(&mut oversized);
-            b""[..].encode(&mut oversized);
-        }
-        assert_eq!(decode("POST", "/v1/sync/calendar/push", &oversized), None);
     }
 
     #[test]

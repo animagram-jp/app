@@ -17,7 +17,10 @@ use core::{
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use crate::{Error, Output, WireError, host::Command};
+use crate::{
+    Error, Output, WireError,
+    host::{Command, FETCH_SIZE_MAX, RESPONSE_SIZE_MAX},
+};
 
 // === ring ===
 
@@ -34,11 +37,12 @@ impl Ring {
     pub const DATA_OFFSET: usize = 128;
     pub const LENGTH_PREFIX: usize = 4;
     pub const PADDING_MARK: u32 = u32::MAX;
-    pub const EVENT: Ring = Ring { start: 0, data_size: 1024 * 256, frame_max: 1024 * 64 };
+    pub const EVENT: Ring =
+        Ring { start: 0, data_size: 1024 * 256, frame_max: RESPONSE_SIZE_MAX };
     pub const COMMAND: Ring = Ring {
         start:     Ring::EVENT.start + Ring::DATA_OFFSET + Ring::EVENT.data_size,
         data_size: 1024 * 1024,
-        frame_max: Ring::EVENT.frame_max,
+        frame_max: FETCH_SIZE_MAX,
     };
 
     /// ```
@@ -395,8 +399,7 @@ mod ring_tests {
         assert_eq!(js_number("static EVENT", "data_size"), Ring::EVENT.data_size);
         assert_eq!(js_number("static EVENT", "frame_max"), Ring::EVENT.frame_max);
         assert_eq!(js_number("static COMMAND", "data_size"), Ring::COMMAND.data_size);
-        assert!(js::object("static COMMAND").contains(&("frame_max", "Ring.EVENT.frame_max")));
-        assert_eq!(Ring::COMMAND.frame_max, Ring::EVENT.frame_max);
+        assert_eq!(js_number("static COMMAND", "frame_max"), Ring::COMMAND.frame_max);
         assert!(js::SOURCE.contains(&format!("static PADDING_MARK = {:#X};", Ring::PADDING_MARK)));
         assert!(
             js::object("static COMMAND")

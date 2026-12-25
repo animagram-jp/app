@@ -3,13 +3,13 @@ use core::{
     fmt::Debug,
     future::Future,
     option::Option,
-    primitive::{f64, i32, u8, u64},
+    primitive::{f64, i32, u8, u32, u64},
 };
 #[cfg(feature = "vault")]
 use core::{
     mem,
     option::Option::{None, Some},
-    primitive::{bool, str, u16, u32, usize},
+    primitive::{bool, str, u16, usize},
     result::Result::{self, Err, Ok},
 };
 
@@ -38,18 +38,21 @@ pub enum Event {
     Gesture(Gesture),
     Window(WindowEvent),
     VisualViewport(VisualViewportEvent),
-    ResponseChunk(ResponseChunk),
+    File {
+        request: u32,
+        event:   FileEvent,
+    },
+    Timeout(u32),
     Response(Response),
     StoreLost(StoreId),
-    Timeout(u32),
     Persistent,
     BestEffort,
+    Vacancy {
+        name: String,
+    },
     Connection {
         connection: u32,
         event:      ConnectionEvent,
-    },
-    Vacancy {
-        name: String,
     },
 }
 
@@ -61,14 +64,15 @@ pub enum ConnectionEvent {
     State(ConnectionState),
 }
 
+#[derive(Debug, PartialEq)]
+pub enum FileEvent {
+    Part { size: u32, bytes: Vec<u8> },
+    Unreadable,
+}
+
 pub type Opened<S> = Result<<S as FileStore>::Handle, FileStoreError>;
 
-pub struct ResponseChunk {
-    pub request: u32,
-    pub status:  u16,
-    pub last:    bool,
-    pub bytes:   Vec<u8>,
-}
+pub const BODY_SIZE_MAX: usize = u16::MAX as usize;
 
 pub struct Response {
     pub request: u32,
@@ -288,6 +292,14 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
+    fn process_visibility(&mut self, _state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_fullscreen(&mut self, _event: FullscreenEvent) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
     fn process_visual_viewport(
         &mut self,
         _event: &VisualViewportEvent,
@@ -295,11 +307,11 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
-    fn process_visibility(&mut self, _state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
+    fn process_file(&mut self, _request: u32, _event: FileEvent) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
-    fn process_fullscreen(&mut self, _event: FullscreenEvent) -> (Vec<Event>, Vec<Command>) {
+    fn process_timeout(&mut self, _request: u32) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
@@ -315,11 +327,11 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
-    fn process_timeout(&mut self, _request: u32) -> (Vec<Event>, Vec<Command>) {
+    fn process_persistent(&mut self) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
-    fn process_persistent(&mut self) -> (Vec<Event>, Vec<Command>) {
+    fn process_best_effort(&mut self) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
@@ -328,10 +340,6 @@ pub trait Handler: Sized {
         _connection: u32,
         _event: ConnectionEvent,
     ) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    fn process_best_effort(&mut self) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
@@ -497,6 +505,141 @@ pub trait Handler: Sized {
                 }
             }
             Err(error) => (vec![], vec![Command::Error { error }]),
+        }
+    }
+}
+
+pub mod file {
+    use alloc::{vec, vec::Vec};
+    use core::{
+        option::Option::{self, None, Some},
+        primitive::{u8, u32, usize},
+    };
+
+    use crate::{
+        event::FileEvent,
+        host::{Command, dom},
+    };
+
+    #[derive(Debug, PartialEq)]
+    pub enum Progress {
+        Pending(Vec<Command>),
+        Complete(Vec<u8>),
+        Unreadable,
+    }
+
+    pub struct Read {
+        request: u32,
+        bytes:   Option<Vec<u8>>,
+    }
+
+    impl Read {
+        pub const NONE: Self = Self { request: 0, bytes: None };
+
+        pub fn start(&mut self, id: dom::Id) -> Command {
+            self.request = self.request.wrapping_add(1);
+            self.bytes = Some(Vec::new());
+            Command::ReadFile { id, request: self.request, offset: 0 }
+        }
+
+        pub fn process(&mut self, id: dom::Id, request: u32, event: FileEvent) -> Progress {
+            let Some(bytes) = self.bytes.as_mut().filter(|_| request == self.request) else {
+                return Progress::Pending(vec![]);
+            };
+            let FileEvent::Part { size, bytes: part } = event else {
+                self.bytes = None;
+                return Progress::Unreadable;
+            };
+            bytes.extend_from_slice(&part);
+            if bytes.len() >= size as usize {
+                return Progress::Complete(self.bytes.take().unwrap_or_default());
+            }
+            if part.is_empty() {
+                self.bytes = None;
+                return Progress::Unreadable;
+            }
+            Progress::Pending(vec![Command::ReadFile { id, request, offset: bytes.len() as u32 }])
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::Rng;
+
+        fn id() -> dom::Id {
+            dom::Id::new(&[(dom::Tag::Main, 0), (dom::Tag::Input, 1)])
+        }
+
+        fn start(read: &mut Read) -> u32 {
+            match read.start(id()) {
+                Command::ReadFile { request, offset: 0, .. } => request,
+                command => panic!("{command:?}"),
+            }
+        }
+
+        fn part(size: usize, bytes: &[u8]) -> FileEvent {
+            FileEvent::Part { size: size as u32, bytes: bytes.to_vec() }
+        }
+
+        #[test]
+        fn parts_are_joined_in_order_until_the_size_is_reached() {
+            for seed in 0..200 {
+                let mut rng = Rng::new(seed);
+                let length = rng.below(200);
+                let file = rng.bytes(length);
+                let mut read = Read::NONE;
+                let request = start(&mut read);
+                let mut offset = 0;
+                let complete = loop {
+                    let end = (offset + 1 + rng.below(40)).min(file.len());
+                    match read.process(id(), request, part(file.len(), &file[offset..end])) {
+                        Progress::Pending(commands) => {
+                            assert_eq!(
+                                commands,
+                                [Command::ReadFile { id: id(), request, offset: end as u32 }],
+                                "seed {seed}"
+                            );
+                            offset = end;
+                        }
+                        Progress::Complete(bytes) => break bytes,
+                        Progress::Unreadable => panic!("seed {seed}: unreadable"),
+                    }
+                };
+                assert_eq!(complete, file, "seed {seed}");
+                assert_eq!(read.process(id(), request, part(0, &[])), Progress::Pending(vec![]));
+            }
+        }
+
+        #[test]
+        fn a_part_of_a_read_started_earlier_is_ignored() {
+            let mut read = Read::NONE;
+            assert_eq!(read.process(id(), 0, part(0, &[])), Progress::Pending(vec![]));
+            let earlier = start(&mut read);
+            let request = start(&mut read);
+            assert_ne!(earlier, request);
+            assert_eq!(read.process(id(), earlier, part(2, b"x")), Progress::Pending(vec![]));
+            assert_eq!(
+                read.process(id(), earlier, FileEvent::Unreadable),
+                Progress::Pending(vec![])
+            );
+            assert_eq!(
+                read.process(id(), request, part(2, b"ab")),
+                Progress::Complete(b"ab".to_vec())
+            );
+        }
+
+        #[test]
+        fn a_read_ends_unreadable_on_a_failure_or_a_part_that_adds_nothing() {
+            let mut read = Read::NONE;
+            let request = start(&mut read);
+            assert_eq!(read.process(id(), request, FileEvent::Unreadable), Progress::Unreadable);
+            assert_eq!(read.process(id(), request, part(1, b"a")), Progress::Pending(vec![]));
+
+            let request = start(&mut read);
+            assert!(matches!(read.process(id(), request, part(3, b"a")), Progress::Pending(_)));
+            assert_eq!(read.process(id(), request, part(3, &[])), Progress::Unreadable);
+            assert_eq!(read.process(id(), request, part(3, b"bc")), Progress::Pending(vec![]));
         }
     }
 }

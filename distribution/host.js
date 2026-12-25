@@ -7,6 +7,8 @@ import {
 const API_BASE = document.querySelector("meta[name='api-base']")?.content ?? "./api/{version}";
 const SERVICE_WORKER_URL = document.querySelector("meta[name='service-worker']")?.content ?? null;
 const APP_DIRECTORY = new URL("./app/", document.baseURI);
+const BODY_SIZE_MAX = Ring.EVENT.frame_max - (u8.size + u32.size + u16.size + u16.size);
+const FILE_PART_SIZE_MAX = Ring.EVENT.frame_max - (u8.size + u32.size + u32.size + u16.size);
 
 /**
  * Command from app. Mirrors `host::Command`.
@@ -14,35 +16,35 @@ const APP_DIRECTORY = new URL("./app/", document.baseURI);
  */
 class Command {
     static IDENTIFIER = Object.freeze({
-        SET_TEXT: 1,
-        SET_VALUE: 2,
-        SET_ATTRIBUTE: 3,
-        REMOVE_ATTRIBUTE: 4,
-        ADD_CLASS: 5,
-        REMOVE_CLASS: 6,
-        SET_STYLE: 7,
-        REMOVE_STYLE: 8,
-        SHOW_MODAL: 9,
-        CLOSE: 10,
-        FOCUS: 11,
-        JS_FN: 12,
-        ERROR: 13,
-        FETCH: 14,
-        RELOAD: 15,
-        READ_FILE: 16,
-        SET_QUERY_PARAMETER: 17,
-        SET_TIMEOUT: 18,
+        ERROR: 1,
+        RELOAD: 2,
+        SET_TEXT: 3,
+        SET_VALUE: 4,
+        SET_ATTRIBUTE: 5,
+        REMOVE_ATTRIBUTE: 6,
+        ADD_CLASS: 7,
+        REMOVE_CLASS: 8,
+        SET_STYLE: 9,
+        REMOVE_STYLE: 10,
+        SHOW_MODAL: 11,
+        CLOSE: 12,
+        FOCUS: 13,
+        JS_FN: 14,
+        READ_FILE: 15,
+        SET_QUERY_PARAMETER: 16,
+        SET_TIMEOUT: 17,
+        FETCH: 18,
         PERSIST: 19,
-        CREATE_CREDENTIAL: 20,
-        GET_CREDENTIAL: 21,
-        CONNECTION_CREATE: 22,
-        CONNECTION_NEGOTIATE: 23,
-        CONNECTION_DESCRIPTION: 24,
-        CONNECTION_CANDIDATE: 25,
-        CONNECTION_DATA: 26,
-        CONNECTION_DISCARD: 27,
-        OCCUPANCY: 28,
-        VACANCY: 29,
+        OCCUPANCY: 20,
+        VACANCY: 21,
+        CREATE_CREDENTIAL: 22,
+        GET_CREDENTIAL: 23,
+        CONNECTION_CREATE: 24,
+        CONNECTION_NEGOTIATE: 25,
+        CONNECTION_DESCRIPTION: 26,
+        CONNECTION_CANDIDATE: 27,
+        CONNECTION_DATA: 28,
+        CONNECTION_DISCARD: 29,
     });
 
     /**
@@ -57,13 +59,6 @@ class Command {
             const identifiers = [];
             for (let index = 0; index < depth; index++) identifiers.push(u16.decode(frame));
             console.error(`[wasm] error ${identifiers.join(".")}:`, str.decode(frame));
-            return;
-        }
-        if (identifier === Command.IDENTIFIER.FETCH) {
-            const request = u32.decode(frame);
-            const method = find_name(METHOD, u8.decode(frame));
-            const path = str.decode(frame);
-            fetch_request(request, method, path, bytes.decode(frame).slice());
             return;
         }
 
@@ -86,8 +81,26 @@ class Command {
             return;
         }
 
+        if (identifier === Command.IDENTIFIER.FETCH) {
+            const request = u32.decode(frame);
+            const method = find_name(METHOD, u8.decode(frame));
+            const path = str.decode(frame);
+            fetch_request(request, method, path, bytes.decode(frame).slice());
+            return;
+        }
+
         if (identifier === Command.IDENTIFIER.PERSIST) {
             persist();
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.OCCUPANCY) {
+            occupancy(str.decode(frame));
+            return;
+        }
+
+        if (identifier === Command.IDENTIFIER.VACANCY) {
+            vacancy(str.decode(frame));
             return;
         }
 
@@ -143,16 +156,6 @@ class Command {
             return;
         }
 
-        if (identifier === Command.IDENTIFIER.OCCUPANCY) {
-            occupancy(str.decode(frame));
-            return;
-        }
-
-        if (identifier === Command.IDENTIFIER.VACANCY) {
-            vacancy(str.decode(frame));
-            return;
-        }
-
         const element = document.getElementById(id.decode(frame));
         if (!element) return;
         switch (identifier) {
@@ -180,7 +183,11 @@ class Command {
             case Command.IDENTIFIER.CLOSE: element.close(); break;
             case Command.IDENTIFIER.FOCUS: element.focus(); break;
             case Command.IDENTIFIER.JS_FN: JS_FN[find_name(JS_FN.NAME, u16.decode(frame))](element); break;
-            case Command.IDENTIFIER.READ_FILE: read_file(u32.decode(frame), element); break;
+            case Command.IDENTIFIER.READ_FILE: {
+                const request = u32.decode(frame);
+                read_file(request, u32.decode(frame), element);
+                break;
+            }
         }
     }
 }
@@ -193,20 +200,22 @@ class Event {
         ELEMENT: 1,
         WINDOW_RESIZE: 2,
         WINDOW_SCROLL: 3,
-        WINDOW_VISIBILITY: 4,
-        RESPONSE_CHUNK: 5,
+        WINDOW_PAGE_HIDE: 4,
+        WINDOW_VISIBILITY: 5,
         WINDOW_FULLSCREEN: 6,
-        WINDOW_PAGE_HIDE: 8,
-        TIMEOUT: 9,
-        PERSISTENT: 10,
-        BEST_EFFORT: 11,
-        CONNECTION_DESCRIPTION: 12,
-        CONNECTION_CANDIDATE: 13,
-        CONNECTION_DATA: 14,
-        CONNECTION_STATE: 15,
-        VACANCY: 16,
-        VISUAL_VIEWPORT_RESIZE: 17,
-        VISUAL_VIEWPORT_SCROLL: 18,
+        VISUAL_VIEWPORT_RESIZE: 7,
+        VISUAL_VIEWPORT_SCROLL: 8,
+        FILE_PART: 9,
+        FILE_UNREADABLE: 10,
+        TIMEOUT: 11,
+        RESPONSE: 12,
+        PERSISTENT: 13,
+        BEST_EFFORT: 14,
+        VACANCY: 15,
+        CONNECTION_DESCRIPTION: 16,
+        CONNECTION_CANDIDATE: 17,
+        CONNECTION_DATA: 18,
+        CONNECTION_STATE: 19,
     });
 
     /**
@@ -250,20 +259,35 @@ class Event {
                 f32.encode(frame, y);
                 break;
             }
+            case Event.IDENTIFIER.WINDOW_PAGE_HIDE: break;
             case Event.IDENTIFIER.WINDOW_VISIBILITY: u8.encode(frame, find_number(VISIBILITY_STATE, fields[0])); break;
-            case Event.IDENTIFIER.RESPONSE_CHUNK: {
-                const [request, status, last, chunk] = fields;
-                u32.encode(frame, request);
-                u16.encode(frame, status);
-                u8.encode(frame, last ? 1 : 0);
-                bytes.encode(frame, chunk);
+            case Event.IDENTIFIER.WINDOW_FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
+            case Event.IDENTIFIER.VISUAL_VIEWPORT_RESIZE: {
+                const [width, height, scale] = fields;
+                f32.encode(frame, width);
+                f32.encode(frame, height);
+                f32.encode(frame, scale);
                 break;
             }
-            case Event.IDENTIFIER.WINDOW_FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
-            case Event.IDENTIFIER.WINDOW_PAGE_HIDE: break;
+            case Event.IDENTIFIER.FILE_PART: {
+                const [request, size, part] = fields;
+                u32.encode(frame, request);
+                u32.encode(frame, size);
+                bytes.encode(frame, part);
+                break;
+            }
+            case Event.IDENTIFIER.FILE_UNREADABLE: u32.encode(frame, fields[0]); break;
             case Event.IDENTIFIER.TIMEOUT: u32.encode(frame, fields[0]); break;
+            case Event.IDENTIFIER.RESPONSE: {
+                const [request, status, body] = fields;
+                u32.encode(frame, request);
+                u16.encode(frame, status);
+                bytes.encode(frame, body);
+                break;
+            }
             case Event.IDENTIFIER.PERSISTENT: break;
             case Event.IDENTIFIER.BEST_EFFORT: break;
+            case Event.IDENTIFIER.VACANCY: str.encode(frame, fields[0]); break;
             case Event.IDENTIFIER.CONNECTION_DESCRIPTION: {
                 const [connection, sdp_type, sdp] = fields;
                 u32.encode(frame, connection);
@@ -289,14 +313,6 @@ class Event {
                 const [connection, state] = fields;
                 u32.encode(frame, connection);
                 u8.encode(frame, find_number(CONNECTION_STATE, state));
-                break;
-            }
-            case Event.IDENTIFIER.VACANCY: str.encode(frame, fields[0]); break;
-            case Event.IDENTIFIER.VISUAL_VIEWPORT_RESIZE: {
-                const [width, height, scale] = fields;
-                f32.encode(frame, width);
-                f32.encode(frame, height);
-                f32.encode(frame, scale);
                 break;
             }
             default: throw new RangeError(`identifier: ${identifier}`);
@@ -1116,27 +1132,31 @@ async function fetch_request(request, method, path, body) {
         });
         status = response.status;
         response_body = new Uint8Array(await response.arrayBuffer());
+        if (response_body.length > BODY_SIZE_MAX) {
+            throw new RangeError(`response body: ${response_body.length} > ${BODY_SIZE_MAX}`);
+        }
     } catch (error) {
         status = 0;
         response_body = TEXT_ENCODER.encode(String(error?.message ?? error));
     }
-    await emit_response(request, status, response_body);
+    await host.queue(Event.IDENTIFIER.RESPONSE, request, status, response_body);
 }
 
-async function read_file(request, element) {
+async function read_file(request, offset, element) {
     const file = element.files?.[0];
     if (!file) return;
-    let status;
-    let body;
+    let part;
     try {
-        body = new Uint8Array(await file.arrayBuffer());
-        status = 200;
+        if (file.size > 0xFFFFFFFF) throw new RangeError(`file size: ${file.size}`);
+        part = new Uint8Array(await file.slice(offset, offset + FILE_PART_SIZE_MAX).arrayBuffer());
     } catch (error) {
-        status = 0;
-        body = TEXT_ENCODER.encode(String(error?.message ?? error));
+        console.warn("[host] read_file:", error);
     }
-    element.value = "";
-    await emit_response(request, status, body);
+    const ended = part === undefined || offset + part.length >= file.size;
+    if (ended && element.files?.[0] === file) element.value = "";
+    await (part === undefined
+        ? host.queue(Event.IDENTIFIER.FILE_UNREADABLE, request)
+        : host.queue(Event.IDENTIFIER.FILE_PART, request, file.size, part));
 }
 
 class Credential {
@@ -1184,19 +1204,8 @@ class Credential {
             status = 0;
             body = TEXT_ENCODER.encode(String(error?.name ?? error));
         }
-        await emit_response(request, status, body);
+        await host.queue(Event.IDENTIFIER.RESPONSE, request, status, body);
     }
-}
-
-async function emit_response(request, status, body) {
-    const chunk_size = host.event_frame.length - (u8.size + u32.size + u16.size + u8.size + u16.size);
-    let offset = 0;
-    do {
-        const chunk = body.subarray(offset, offset + chunk_size);
-        offset += chunk.length;
-        const last = offset >= body.length;
-        await host.queue(Event.IDENTIFIER.RESPONSE_CHUNK, request, status, last, chunk);
-    } while (offset < body.length);
 }
 
 const toast_cycle = new WeakMap();

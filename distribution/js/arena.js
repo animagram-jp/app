@@ -8,12 +8,12 @@ export class Ring {
     static EVENT = new Ring({
         start: 0,
         data_size: 262144,
-        frame_max: 65536,
+        frame_max: 65544,
     });
     static COMMAND = new Ring({
         start: Ring.EVENT.start + Ring.DATA_OFFSET + Ring.EVENT.data_size,
         data_size: 1048576,
-        frame_max: Ring.EVENT.frame_max,
+        frame_max: 131080,
     });
 
     constructor({ start, data_size, frame_max }) {

@@ -175,14 +175,14 @@ host.jsの識別子は、Rustのvariantのパスから決まる。`host::js::add
 
 ## データ
 
-`send(peer, message)`は`message`を`[last: u8][chunk]`に分け、1つずつ`Data`を出す。`last`は最後が1、それ以外が0で、`RESPONSE_CHUNK`の`last`と同じ意味である。1つの`Data`は`DATA_SIZE_MAX`(16KiB)以下。受信側は`Assembly`で連結し、`last`が1のときに`Notice::Message(peer, message)`を出す。データチャネルは`ordered`かつ再送ありなので、順序と欠落は扱わない。
+`send(peer, message)`は`message`を`[last: u8][chunk]`に分け、1つずつ`Data`を出す。`last`は最後が1、それ以外が0である。1つの`Data`は`DATA_SIZE_MAX`(16KiB)以下。受信側は`Assembly`で連結し、`last`が1のときに`Notice::Message(peer, message)`を出す。データチャネルは`ordered`かつ再送ありなので、順序と欠落は扱わない。
 
 | 定数 | 値 | 意味 |
 |-|-|-|
 | `DATA_SIZE_MAX` | 16384 | 1つの`Data`の最大バイト数(`last`を含む) |
 | `MESSAGE_SIZE_MAX` | 262144 | 1メッセージの最大バイト数。超えると`SendError::Oversized` |
 
-- `DATA_SIZE_MAX`はブラウザの上限ではなくリングの都合で決めている。`Data`は1つずつリングのフレームになり、フレームは`frame_max`(64KiB)以下、bytesの長さはu16である。`Ring::EVENT`(256KiB)に十数個が入る。
+- `DATA_SIZE_MAX`はブラウザの上限ではなくリングの都合で決めている。`Data`は1つずつリングのフレームになり、フレームは`frame_max`以下、bytesの長さはu16である。`Ring::EVENT`(256KiB)に十数個が入る。
 - `open`でない相手への`send`は`SendError::NotOpen`。
 - ホストは`connection`ごとに、`Command`の`Data`の待ち行列を持つ。`RTCDataChannel.bufferedAmount`が`Connection.BUFFERED_AMOUNT.HIGH`(1MiB)を超えている間は`send`を呼ばず、`bufferedamountlow`(閾値`Connection.BUFFERED_AMOUNT.LOW`、256KiB)で再開する。待ち行列が`Connection.BACKLOG_COMMAND_SIZE_MAX`(4MiB)を超えると、その接続を捨てて`Failed`を返す。
 - ホストは`connection`ごとに、リングへ書けていない`Event`の`Data`の量を数える。`Connection.BACKLOG_EVENT_SIZE_MAX`(16MiB)を超えると、その接続を捨てて`Failed`を返す。
@@ -222,7 +222,7 @@ window agentの`setTimeout`は、タブが非表示の間ブラウザに間引�
 - `closed`と`failed`では、返す前に`RTCPeerConnection.close()`を呼んで登録を消す。`Meet`が続けて出す`Discard`は何もしない。
 - `RTCPeerConnection.connectionState`の`disconnected`は通知しない。`failed`と、データチャネルの`close`だけを終了として扱う。
 
-`Host.queue(identifier, ...fields)`は、イベントを1本の待ち行列に積み、先頭から`Host.emit`で書く。リングが満杯なら`setTimeout(0)`のあとに同じイベントを書き直す。書けたときに解決し、符号化に失敗したときに拒否するPromiseを返す。`RESPONSE_CHUNK`、`PERSISTENT`、`BEST_EFFORT`、`CONNECTION_*`がこれを通る。
+`Host.queue(identifier, ...fields)`は、イベントを1本の待ち行列に積み、先頭から`Host.emit`で書く。リングが満杯なら`setTimeout(0)`のあとに同じイベントを書き直す。書けたときに解決し、符号化に失敗したときに拒否するPromiseを返す。`RESPONSE`、`FILE_*`、`PERSISTENT`、`BEST_EFFORT`、`CONNECTION_*`がこれを通る。
 
 ## ブラウザで確認した制約
 

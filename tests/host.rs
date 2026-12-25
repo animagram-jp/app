@@ -12,7 +12,7 @@ use alloc::{
 use core::time::Duration;
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read as _, Write},
     net::{TcpListener, TcpStream},
     path::Path,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -22,9 +22,9 @@ use std::{
 
 use app::{
     Input, Output,
-    event::{Event, VisualViewportEvent},
+    event::{BODY_SIZE_MAX, Event, FileEvent, STATUS_OK, VisualViewportEvent},
     host::{
-        Command, EventType,
+        Command, EventType, Method,
         dom::{Id, Tag},
     },
 };
@@ -70,6 +70,10 @@ fn write_message(stream: &mut TcpStream, head: &str, content_type: &str, body: &
         body.len()
     );
     let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
+}
+
+fn bytes(size: usize) -> Vec<u8> {
+    (0..size).map(|index| (index % 251) as u8).collect()
 }
 
 struct Exchange {
@@ -128,6 +132,15 @@ impl Site {
                     "HTTP/1.1 200 OK",
                     "application/json",
                     json!(frames).to_string().as_bytes(),
+                );
+            }
+            ("GET", _) if path.starts_with("/body/") => {
+                let size = path["/body/".len()..].parse().unwrap();
+                write_message(
+                    &mut stream,
+                    "HTTP/1.1 200 OK",
+                    "application/octet-stream",
+                    &bytes(size),
                 );
             }
             ("GET", _) if path.ends_with(".js") && !path.contains("..") => {
@@ -459,4 +472,152 @@ fn the_visual_viewport_tells_its_size_and_scale_once_it_is_resized() {
         viewport[0] == Some(640.0)
             && resizes.last().is_some_and(|resize| resize.map(Some)[..] == viewport[..])
     });
+}
+
+fn choose(size: usize) -> String {
+    format!(
+        "{{
+            const bytes = new Uint8Array({size});
+            for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251;
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([bytes], 'a'));
+            const input = document.getElementById('main_input-3');
+            input.files = transfer.files;
+            input.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        }}"
+    )
+}
+
+struct Read {
+    request: u32,
+    parts:   Vec<(u32, Vec<u8>)>,
+    ignored: Vec<u32>,
+    ended:   bool,
+}
+
+impl Read {
+    const NONE: Self =
+        Self { request: 0, parts: Vec::new(), ignored: Vec::new(), ended: false };
+}
+
+#[test]
+fn a_chosen_file_is_read_part_by_part_and_cleared_at_its_end() {
+    let input = Id::new(&[(Tag::Main, 0), (Tag::Input, 3)]);
+    let output = Id::new(&[(Tag::Main, 0), (Tag::Output, 0)]);
+
+    let read = Arc::new(Mutex::new(Read::NONE));
+    let site = Site::serve({
+        let read = Arc::clone(&read);
+        move |Exchange { event, .. }| match event {
+            None => vec![Command::SetText { id: output.clone(), value: "1".to_string() }],
+            Some(Event::Element(element))
+                if element.event_type == EventType::Change && element.id == input =>
+            {
+                let mut read = read.lock().unwrap();
+                *read = Read { request: read.request + 1, ..Read::NONE };
+                vec![Command::ReadFile {
+                    id:      input.clone(),
+                    request: read.request,
+                    offset:  0,
+                }]
+            }
+            Some(Event::File { request, event }) => {
+                let mut read = read.lock().unwrap();
+                if request != read.request {
+                    read.ignored.push(request);
+                    return Vec::new();
+                }
+                let FileEvent::Part { size, bytes } = event else {
+                    read.ended = true;
+                    return Vec::new();
+                };
+                read.parts.push((size, bytes));
+                let offset = read.parts.iter().map(|(_, part)| part.len() as u32).sum();
+                read.ended = offset >= size;
+                match read.ended {
+                    true => Vec::new(),
+                    false => vec![Command::ReadFile { id: input.clone(), request, offset }],
+                }
+            }
+            Some(_) => Vec::new(),
+        }
+    });
+    let ended = || {
+        wait(|| read.lock().unwrap().ended);
+        read.lock().unwrap()
+    };
+    let chosen = "return document.getElementById('main_input-3').files.length";
+
+    let browser = Browser::open(&format!("{}/", site.origin));
+    browser.wait("return take_texts()", |texts| texts == &json!(["1"]));
+
+    let size = BODY_SIZE_MAX * 2 + 10;
+    browser.execute(&choose(size));
+    let part_size = {
+        let read = ended();
+        assert_eq!(read.parts.len(), 3);
+        assert!(read.parts.iter().all(|part| part.0 as usize == size));
+        assert_eq!(read.parts.iter().flat_map(|(_, part)| part.clone()).collect::<Vec<_>>(), {
+            bytes(size)
+        });
+        read.parts[0].1.len()
+    };
+    assert!(part_size <= BODY_SIZE_MAX);
+    assert_eq!(browser.execute(chosen), json!(0));
+
+    for size in [part_size, 0] {
+        browser.execute(&choose(size));
+        let read = ended();
+        assert_eq!(read.parts, [(size as u32, bytes(size))]);
+        drop(read);
+        assert_eq!(browser.execute(chosen), json!(0));
+    }
+
+    let earlier = read.lock().unwrap().request + 1;
+    browser.execute(&format!("{}{}", choose(10), choose(size)));
+    let read = ended();
+    assert_eq!(read.request, earlier + 1);
+    assert_eq!(read.ignored, [earlier]);
+    assert_eq!(read.parts.iter().flat_map(|(_, part)| part.clone()).collect::<Vec<_>>(), {
+        bytes(size)
+    });
+    drop(read);
+    assert_eq!(browser.execute(chosen), json!(0));
+}
+
+#[test]
+fn a_response_arrives_whole_up_to_the_body_size_limit() {
+    let output = Id::new(&[(Tag::Main, 0), (Tag::Output, 0)]);
+
+    let responses = Arc::new(Mutex::new(Vec::new()));
+    let site = Site::serve({
+        let responses = Arc::clone(&responses);
+        move |Exchange { event, .. }| match event {
+            None => [BODY_SIZE_MAX, BODY_SIZE_MAX + 1]
+                .into_iter()
+                .zip(1..)
+                .map(|(size, request)| Command::Fetch {
+                    request,
+                    method: Method::Get,
+                    path: format!("/body/{size}"),
+                    body: Vec::new(),
+                })
+                .chain([Command::SetText { id: output.clone(), value: "1".to_string() }])
+                .collect(),
+            Some(Event::Response(response)) => {
+                responses.lock().unwrap().push((response.request, response.status, response.body));
+                Vec::new()
+            }
+            Some(_) => Vec::new(),
+        }
+    });
+
+    let browser = Browser::open(&format!("{}/", site.origin));
+    browser.wait("return take_texts()", |texts| texts == &json!(["1"]));
+    wait(|| responses.lock().unwrap().len() == 2);
+    let mut responses = responses.lock().unwrap();
+    responses.sort_by_key(|(request, ..)| *request);
+    assert_eq!((responses[0].1, &responses[0].2), (STATUS_OK, &bytes(BODY_SIZE_MAX)));
+    assert_eq!(responses[1].1, 0);
+    assert!(responses[1].2.len() < BODY_SIZE_MAX);
 }

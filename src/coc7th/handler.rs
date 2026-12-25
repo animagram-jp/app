@@ -18,7 +18,7 @@ use crate::{
         page::{self, Dialog, Header, INVESTIGATOR_OPTIONS, Page},
     },
     event::{
-        self, Event, Handler as _, Keyring, Opened, Response, STATUS_OK,
+        self, Event, FileEvent, Handler as _, Keyring, Opened, file,
         store::{self, Persistence},
     },
     file_store::{FileStore, Mount, StoreId},
@@ -30,7 +30,6 @@ use crate::{
 pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: VERSION };
 const INVESTIGATOR_LIST: List =
     List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
-const IMPORT_REQUEST: u32 = 1;
 
 pub struct Handler<S: FileStore> {
     color_scheme:  ColorScheme,
@@ -44,6 +43,7 @@ pub struct Handler<S: FileStore> {
     >,
     keyring:       Keyring,
     language:      Language,
+    read:          file::Read,
     toast:         Toast,
     investigator:  Record<Investigator>,
     pub now_in_ms: u64,
@@ -199,6 +199,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             dialog: None,
             keyring: Keyring::LOCKED,
             language: Language::Ja,
+            read: file::Read::NONE,
             toast: Toast::ZERO,
             investigator: Record::new(Investigator::ZERO),
             now_in_ms,
@@ -228,8 +229,56 @@ impl<S: Mount> event::Handler for Handler<S> {
         }
         vec![]
     }
-    fn keyring(&mut self) -> &mut Keyring {
-        &mut self.keyring
+    fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>) {
+        let page = Page::from_dom(&event.id);
+        match (event.event_type, page) {
+            (EventType::Change, _)
+                if event.id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
+            {
+                self.save()
+            }
+            (EventType::Click, Some(Page::LanguageOption(l))) => {
+                self.language = l;
+                let mut commands = vec![object::Language::<
+                    { Header::Language.number()[0] },
+                    { Header::Language.number()[1] },
+                >::draw(l)];
+                commands.extend(label_commands(l));
+                commands.extend(sheet_commands(&self.investigator, l));
+                (vec![], commands)
+            }
+            (EventType::Click, Some(Page::InvestigatorOption(n))) => (vec![], self.choose(n)),
+            (EventType::Change, Some(Page::Import)) => {
+                (vec![], vec![self.read.start(Page::Import.to_dom())])
+            }
+            (EventType::Click, Some(Page::Toast(ToastPart::Slot(n)))) => {
+                (vec![], vec![Toast::hide(n)])
+            }
+            (EventType::Change, Some(Page::Unlock)) => (vec![], self.toggle_lock()),
+            (EventType::Change, Some(Page::AppearanceOption(c))) => {
+                self.color_scheme = c;
+                (
+                    vec![],
+                    object::Appearance::<
+                        { Header::Appearance.number()[0] },
+                        { Header::Appearance.number()[1] },
+                    >::draw(c),
+                )
+            }
+            (EventType::Close, Some(Page::Dialog)) => (vec![], self.reset_dialog()),
+            (EventType::Submit, Some(Page::Form)) => (vec![], self.submit(&event.value)),
+            _ => (vec![], vec![]),
+        }
+    }
+
+    fn process_file(&mut self, request: u32, event: FileEvent) -> (Vec<Event>, Vec<Command>) {
+        match self.read.process(Page::Import.to_dom(), request, event) {
+            file::Progress::Pending(commands) => (vec![], commands),
+            file::Progress::Complete(bytes) => (vec![], self.import(&bytes)),
+            file::Progress::Unreadable => {
+                (vec![], self.toast.show(String::from(Notice::Unreadable.display(self.language))))
+            }
+        }
     }
 
     fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -268,60 +317,8 @@ impl<S: Mount> event::Handler for Handler<S> {
         (events, commands)
     }
 
-    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
-        if response.request != IMPORT_REQUEST {
-            return (vec![], vec![]);
-        }
-        if response.status != STATUS_OK {
-            return (
-                vec![],
-                self.toast.show(String::from(Notice::Unreadable.display(self.language))),
-            );
-        }
-        (vec![], self.import(&response.body))
-    }
-
-    fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>) {
-        let page = Page::from_dom(&event.id);
-        match (event.event_type, page) {
-            (EventType::Change, _)
-                if event.id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
-            {
-                self.save()
-            }
-            (EventType::Click, Some(Page::LanguageOption(l))) => {
-                self.language = l;
-                let mut commands = vec![object::Language::<
-                    { Header::Language.number()[0] },
-                    { Header::Language.number()[1] },
-                >::draw(l)];
-                commands.extend(label_commands(l));
-                commands.extend(sheet_commands(&self.investigator, l));
-                (vec![], commands)
-            }
-            (EventType::Click, Some(Page::InvestigatorOption(n))) => (vec![], self.choose(n)),
-            (EventType::Change, Some(Page::Import)) => (
-                vec![],
-                vec![Command::ReadFile { id: Page::Import.to_dom(), request: IMPORT_REQUEST }],
-            ),
-            (EventType::Click, Some(Page::Toast(ToastPart::Slot(n)))) => {
-                (vec![], vec![Toast::hide(n)])
-            }
-            (EventType::Change, Some(Page::Unlock)) => (vec![], self.toggle_lock()),
-            (EventType::Change, Some(Page::AppearanceOption(c))) => {
-                self.color_scheme = c;
-                (
-                    vec![],
-                    object::Appearance::<
-                        { Header::Appearance.number()[0] },
-                        { Header::Appearance.number()[1] },
-                    >::draw(c),
-                )
-            }
-            (EventType::Close, Some(Page::Dialog)) => (vec![], self.reset_dialog()),
-            (EventType::Submit, Some(Page::Form)) => (vec![], self.submit(&event.value)),
-            _ => (vec![], vec![]),
-        }
+    fn keyring(&mut self) -> &mut Keyring {
+        &mut self.keyring
     }
 }
 
@@ -611,7 +608,7 @@ mod handler_tests {
         block_on, credential,
         event::{
             CREATE_CREDENTIAL_REQUEST, GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST,
-            REGISTER_REQUEST, WRAPPER_REQUEST,
+            REGISTER_REQUEST, Response, WRAPPER_REQUEST,
         },
         file_store::{FileStoreError, MemoryStore, Mount, cases::mount},
         host::{Flags, FnName, KeyName, Method, dom, states},
@@ -839,8 +836,17 @@ mod handler_tests {
     }
     const SAMPLE: &str = r#"{ "Profile": { "Name": "鏖" }, "Wealth": {} }"#;
 
-    fn response(status: u16) -> Response {
-        Response { request: IMPORT_REQUEST, status, body: SAMPLE.as_bytes().to_vec() }
+    fn start(handler: &mut Handler<MemoryStore>) -> u32 {
+        match handler.read.start(Page::Import.to_dom()) {
+            Command::ReadFile { request, offset: 0, .. } => request,
+            command => panic!("{command:?}"),
+        }
+    }
+
+    fn read_sample(handler: &mut Handler<MemoryStore>) -> (Vec<Event>, Vec<Command>) {
+        let request = start(handler);
+        let bytes = SAMPLE.as_bytes().to_vec();
+        handler.process_file(request, FileEvent::Part { size: bytes.len() as u32, bytes })
     }
 
     fn ready() -> Handler<MemoryStore> {
@@ -906,14 +912,34 @@ mod handler_tests {
         );
         assert!(matches!(
             process_element(&mut handler, EventType::Change, Page::Import.to_dom(), "").1.as_slice(),
-            [Command::ReadFile { id, request: IMPORT_REQUEST }] if *id == Page::Import.to_dom()
+            [Command::ReadFile { id, offset: 0, .. }] if *id == Page::Import.to_dom()
         ));
+    }
+
+    #[test]
+    fn a_file_read_part_by_part_is_imported_once_its_size_is_reached() {
+        let mut handler = ready();
+        let (head, tail) = SAMPLE.as_bytes().split_at(20);
+        let part =
+            |bytes: &[u8]| FileEvent::Part { size: SAMPLE.len() as u32, bytes: bytes.to_vec() };
+        let request = start(&mut handler);
+        let (events, commands) = handler.process_file(request, part(head));
+        assert!(events.is_empty());
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::ReadFile { id, request: next, offset: 20 }]
+                if *id == Page::Import.to_dom() && *next == request
+        ));
+        assert_eq!(handler.investigator.name, "");
+
+        handler.process_file(request, part(tail));
+        assert_eq!(handler.investigator.name, "鏖");
     }
 
     #[test]
     fn an_imported_sheet_stays_unsaved_until_the_sync_checkbox_saves_it() {
         let mut handler = ready();
-        let (events, commands) = handler.process_response(&response(STATUS_OK));
+        let (events, commands) = read_sample(&mut handler);
         assert!(events.is_empty());
         let [
             Command::SetText { id, value },
@@ -984,7 +1010,7 @@ mod handler_tests {
     #[test]
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
         let mut handler = ready();
-        handler.process_response(&response(STATUS_OK));
+        read_sample(&mut handler);
         process_element(
             &mut handler,
             EventType::Change,
@@ -1017,14 +1043,16 @@ mod handler_tests {
     }
 
     #[test]
-    fn an_unreadable_file_is_reported_and_other_requests_are_ignored() {
+    fn an_unreadable_file_is_reported_and_a_read_started_earlier_is_ignored() {
         let mut handler = ready();
-        let commands = handler.process_response(&response(0)).1;
+        let earlier = start(&mut handler);
+        let request = start(&mut handler);
+        assert!(handler.process_file(earlier, FileEvent::Unreadable).1.is_empty());
+        let commands = handler.process_file(request, FileEvent::Unreadable).1;
         assert!(commands.iter().any(|command| matches!(command,
             Command::SetText { value, .. } if value == "データを読み込めませんでした")));
         assert_eq!(handler.investigators.as_ref().unwrap().pending().len(), 0);
-        let other = Response { request: 9, status: STATUS_OK, body: Vec::new() };
-        assert!(handler.process_response(&other).1.is_empty());
+        assert!(handler.process_file(request, FileEvent::Unreadable).1.is_empty());
     }
 
     #[test]

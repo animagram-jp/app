@@ -4,21 +4,37 @@ use core::{
     cmp::{Eq, PartialEq},
     fmt::Debug,
     marker::Copy,
+    mem::size_of,
     option::Option::{self, None, Some},
-    primitive::{bool, char, f32, f64, i32, str, u8, u16, u32},
+    primitive::{bool, char, f32, f64, i32, str, u8, u16, u32, usize},
 };
 
 use arbitrary_int::{traits::Integer, u1, u2};
 
 use crate::{
     Error, Input, Output, bit,
-    event::{ConnectionEvent, Event, ResponseChunk, VisualViewportEvent, WindowEvent},
+    event::{
+        BODY_SIZE_MAX, ConnectionEvent, Event, FileEvent, Response, VisualViewportEvent,
+        WindowEvent,
+    },
 };
+
+pub const FETCH_SIZE_MAX: usize = size_of::<u8>()
+    + size_of::<u32>()
+    + size_of::<u8>()
+    + size_of::<u16>()
+    + u16::MAX as usize
+    + size_of::<u16>()
+    + BODY_SIZE_MAX;
+pub const RESPONSE_SIZE_MAX: usize =
+    size_of::<u8>() + size_of::<u32>() + size_of::<u16>() + size_of::<u16>() + BODY_SIZE_MAX;
 
 // === send commands ===
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
+    Error { error: Error },
+    Reload,
     SetText { id: dom::Id, value: String },
     SetValue { id: dom::Id, value: String },
     SetAttribute { id: dom::Id, attribute: Attribute, value: String },
@@ -31,18 +47,16 @@ pub enum Command {
     Close { id: dom::Id },
     Focus { id: dom::Id },
     JsFn { id: dom::Id, name: FnName },
-    Fetch { request: u32, method: Method, path: String, body: Vec<u8> },
-    Reload,
-    Error { error: Error },
-    ReadFile { id: dom::Id, request: u32 },
+    ReadFile { id: dom::Id, request: u32, offset: u32 },
     SetQueryParameter { value: String },
     SetTimeout { request: u32, delay_in_ms: u32 },
+    Fetch { request: u32, method: Method, path: String, body: Vec<u8> },
     Persist,
+    Occupancy { name: String },
+    Vacancy { name: String },
     CreateCredential { request: u32, user: Vec<u8>, name: String, salt: Vec<u8> },
     GetCredential { request: u32, allow: Vec<Vec<u8>>, salt: Vec<u8> },
     Connection { connection: u32, command: ConnectionCommand },
-    Occupancy { name: String },
-    Vacancy { name: String },
 }
 
 #[derive(Debug, PartialEq)]
@@ -141,6 +155,8 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 /// fn name(command: &Command) -> String {
 ///     address!(
 ///         command,
+///         Command::Error { .. },
+///         Command::Reload,
 ///         Command::SetText { .. },
 ///         Command::SetValue { .. },
 ///         Command::SetAttribute { .. },
@@ -153,13 +169,13 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///         Command::Close { .. },
 ///         Command::Focus { .. },
 ///         Command::JsFn { .. },
-///         Command::Error { .. },
-///         Command::Fetch { .. },
-///         Command::Reload,
 ///         Command::ReadFile { .. },
 ///         Command::SetQueryParameter { .. },
 ///         Command::SetTimeout { .. },
+///         Command::Fetch { .. },
 ///         Command::Persist,
+///         Command::Occupancy { .. },
+///         Command::Vacancy { .. },
 ///         Command::CreateCredential { .. },
 ///         Command::GetCredential { .. },
 ///         Command::Connection { command: ConnectionCommand::Create { .. }, .. },
@@ -168,13 +184,13 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///         Command::Connection { command: ConnectionCommand::Candidate(_), .. },
 ///         Command::Connection { command: ConnectionCommand::Data(_), .. },
 ///         Command::Connection { command: ConnectionCommand::Discard, .. },
-///         Command::Occupancy { .. },
-///         Command::Vacancy { .. },
 ///     )
 /// }
 /// let id = dom::Id::new(&[(dom::Tag::Body, 0)]);
 /// let connection = |command| Command::Connection { connection: 0, command };
 /// let commands = [
+///     Command::Error { error: Error::Frame(FrameError::Decode) },
+///     Command::Reload,
 ///     Command::SetText { id: id.clone(), value: String::new() },
 ///     Command::SetValue { id: id.clone(), value: String::new() },
 ///     Command::SetAttribute { id: id.clone(), attribute: Attribute::Hidden, value: String::new() },
@@ -191,13 +207,13 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::Close { id: id.clone() },
 ///     Command::Focus { id: id.clone() },
 ///     Command::JsFn { id: id.clone(), name: FnName::ShowToast },
-///     Command::Error { error: Error::Frame(FrameError::Decode) },
-///     Command::Fetch { request: 0, method: Method::Get, path: String::new(), body: Vec::new() },
-///     Command::Reload,
-///     Command::ReadFile { id: id.clone(), request: 0 },
+///     Command::ReadFile { id: id.clone(), request: 0, offset: 0 },
 ///     Command::SetQueryParameter { value: String::new() },
 ///     Command::SetTimeout { request: 0, delay_in_ms: 0 },
+///     Command::Fetch { request: 0, method: Method::Get, path: String::new(), body: Vec::new() },
 ///     Command::Persist,
+///     Command::Occupancy { name: String::new() },
+///     Command::Vacancy { name: String::new() },
 ///     Command::CreateCredential { request: 0, user: Vec::new(), name: String::new(), salt: Vec::new() },
 ///     Command::GetCredential { request: 0, allow: Vec::new(), salt: Vec::new() },
 ///     connection(ConnectionCommand::Create { configuration: String::new() }),
@@ -213,8 +229,6 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     })),
 ///     connection(ConnectionCommand::Data(Vec::new())),
 ///     connection(ConnectionCommand::Discard),
-///     Command::Occupancy { name: String::new() },
-///     Command::Vacancy { name: String::new() },
 /// ];
 /// let names: Vec<_> = js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
@@ -236,101 +250,110 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 impl Output for Command {
     fn encode(&self, frame: &mut Vec<u8>) {
         match *self {
-            Command::SetText { ref id, ref value } => {
+            Command::Error { ref error } => {
                 frame.push(1);
+                error.encode(frame);
+            }
+            Command::Reload => frame.push(2),
+            Command::SetText { ref id, ref value } => {
+                frame.push(3);
                 id.encode(frame);
                 str::encode(value, frame);
             }
             Command::SetValue { ref id, ref value } => {
-                frame.push(2);
+                frame.push(4);
                 id.encode(frame);
                 str::encode(value, frame);
             }
             Command::SetAttribute { ref id, attribute, ref value } => {
-                frame.push(3);
+                frame.push(5);
                 id.encode(frame);
                 attribute.encode(frame);
                 str::encode(value, frame);
             }
             Command::RemoveAttribute { ref id, attribute } => {
-                frame.push(4);
+                frame.push(6);
                 id.encode(frame);
                 attribute.encode(frame);
             }
             Command::AddClass { ref id, value } => {
-                frame.push(5);
+                frame.push(7);
                 id.encode(frame);
                 value.encode(frame);
             }
             Command::RemoveClass { ref id, value } => {
-                frame.push(6);
+                frame.push(8);
                 id.encode(frame);
                 value.encode(frame);
             }
             Command::SetStyle { ref id, property, ref value } => {
-                frame.push(7);
+                frame.push(9);
                 id.encode(frame);
                 property.encode(frame);
                 value.encode(frame);
             }
             Command::RemoveStyle { ref id, property } => {
-                frame.push(8);
+                frame.push(10);
                 id.encode(frame);
                 property.encode(frame);
             }
             Command::ShowModal { ref id } => {
-                frame.push(9);
-                id.encode(frame);
-            }
-            Command::Close { ref id } => {
-                frame.push(10);
-                id.encode(frame);
-            }
-            Command::Focus { ref id } => {
                 frame.push(11);
                 id.encode(frame);
             }
-            Command::JsFn { ref id, name } => {
+            Command::Close { ref id } => {
                 frame.push(12);
+                id.encode(frame);
+            }
+            Command::Focus { ref id } => {
+                frame.push(13);
+                id.encode(frame);
+            }
+            Command::JsFn { ref id, name } => {
+                frame.push(14);
                 id.encode(frame);
                 name.encode(frame);
             }
+            Command::ReadFile { ref id, request, offset } => {
+                frame.push(15);
+                id.encode(frame);
+                request.encode(frame);
+                offset.encode(frame);
+            }
+            Command::SetQueryParameter { ref value } => {
+                frame.push(16);
+                str::encode(value, frame);
+            }
+            Command::SetTimeout { request, delay_in_ms } => {
+                frame.push(17);
+                request.encode(frame);
+                delay_in_ms.encode(frame);
+            }
             Command::Fetch { request, method, ref path, ref body } => {
-                frame.push(14);
+                frame.push(18);
                 request.encode(frame);
                 method.encode(frame);
                 str::encode(path, frame);
                 <[u8]>::encode(body, frame);
             }
-            Command::Reload => frame.push(15),
-            Command::Error { ref error } => {
-                frame.push(13);
-                error.encode(frame);
-            }
-            Command::ReadFile { ref id, request } => {
-                frame.push(16);
-                id.encode(frame);
-                request.encode(frame);
-            }
-            Command::SetQueryParameter { ref value } => {
-                frame.push(17);
-                str::encode(value, frame);
-            }
-            Command::SetTimeout { request, delay_in_ms } => {
-                frame.push(18);
-                request.encode(frame);
-                delay_in_ms.encode(frame);
-            }
             Command::Persist => frame.push(19),
-            Command::CreateCredential { request, ref user, ref name, ref salt } => {
+            Command::Occupancy { ref name } => {
                 frame.push(20);
+                str::encode(name, frame);
+            }
+            Command::Vacancy { ref name } => {
+                frame.push(21);
+                str::encode(name, frame);
+            }
+            Command::CreateCredential { request, ref user, ref name, ref salt } => {
+                frame.push(22);
                 request.encode(frame);
                 <[u8]>::encode(user, frame);
                 str::encode(name, frame);
                 <[u8]>::encode(salt, frame);
             }
             Command::GetCredential { request, ref allow, ref salt } => {
-                frame.push(21);
+                frame.push(23);
                 request.encode(frame);
                 u16::try_from(allow.len()).expect("allow length exceeds u16").encode(frame);
                 for identity in allow {
@@ -340,12 +363,12 @@ impl Output for Command {
             }
             Command::Connection { connection, ref command } => {
                 frame.push(match *command {
-                    ConnectionCommand::Create { .. } => 22,
-                    ConnectionCommand::Negotiate => 23,
-                    ConnectionCommand::Description(_) => 24,
-                    ConnectionCommand::Candidate(_) => 25,
-                    ConnectionCommand::Data(_) => 26,
-                    ConnectionCommand::Discard => 27,
+                    ConnectionCommand::Create { .. } => 24,
+                    ConnectionCommand::Negotiate => 25,
+                    ConnectionCommand::Description(_) => 26,
+                    ConnectionCommand::Candidate(_) => 27,
+                    ConnectionCommand::Data(_) => 28,
+                    ConnectionCommand::Discard => 29,
                 });
                 connection.encode(frame);
                 match *command {
@@ -357,14 +380,6 @@ impl Output for Command {
                     ConnectionCommand::Data(ref data) => <[u8]>::encode(data, frame),
                     ConnectionCommand::Negotiate | ConnectionCommand::Discard => {}
                 }
-            }
-            Command::Occupancy { ref name } => {
-                frame.push(28);
-                str::encode(name, frame);
-            }
-            Command::Vacancy { ref name } => {
-                frame.push(29);
-                str::encode(name, frame);
             }
         }
     }
@@ -1147,12 +1162,12 @@ crate::enumerate! {
 /// ```
 /// # use app::host::js;
 /// # use std::collections::BTreeSet;
-/// # use app::{Input, event::{ConnectionEvent, Event, VisualViewportEvent, WindowEvent}};
+/// # use app::{Input, event::{ConnectionEvent, Event, FileEvent, VisualViewportEvent, WindowEvent}};
 /// macro_rules! address {
 ///     ($event:expr, $($pattern:pat),+ $(,)?) => {
 ///         match $event {
 ///             $($pattern => Some(js::address(stringify!($pattern))),)+
-///             Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
+///             Event::Gesture(_) | Event::StoreLost(_) => None,
 ///         }
 ///     };
 /// }
@@ -1162,20 +1177,22 @@ crate::enumerate! {
 ///         Event::Element(_),
 ///         Event::Window(WindowEvent::Resize { .. }),
 ///         Event::Window(WindowEvent::Scroll { .. }),
-///         Event::Window(WindowEvent::Visibility { .. }),
-///         Event::ResponseChunk(_),
-///         Event::Window(WindowEvent::Fullscreen(_)),
 ///         Event::Window(WindowEvent::PageHide),
+///         Event::Window(WindowEvent::Visibility { .. }),
+///         Event::Window(WindowEvent::Fullscreen(_)),
+///         Event::VisualViewport(VisualViewportEvent::Resize { .. }),
+///         Event::VisualViewport(VisualViewportEvent::Scroll { .. }),
+///         Event::File { event: FileEvent::Part { .. }, .. },
+///         Event::File { event: FileEvent::Unreadable, .. },
 ///         Event::Timeout(_),
+///         Event::Response(_),
 ///         Event::Persistent,
 ///         Event::BestEffort,
+///         Event::Vacancy { .. },
 ///         Event::Connection { event: ConnectionEvent::Description(_), .. },
 ///         Event::Connection { event: ConnectionEvent::Candidate(_), .. },
 ///         Event::Connection { event: ConnectionEvent::Data(_), .. },
 ///         Event::Connection { event: ConnectionEvent::State(_), .. },
-///         Event::Vacancy { .. },
-///         Event::VisualViewport(VisualViewportEvent::Resize { .. }),
-///         Event::VisualViewport(VisualViewportEvent::Scroll { .. }),
 ///     )
 /// }
 /// let names: Vec<_> = js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
@@ -1215,42 +1232,51 @@ impl Input<'_> for Event {
                 x_in_px: f32::decode(&mut input)? as f64,
                 y_in_px: f32::decode(&mut input)? as f64,
             }),
-            4 => Event::Window(WindowEvent::Visibility {
+            4 => Event::Window(WindowEvent::PageHide),
+            5 => Event::Window(WindowEvent::Visibility {
                 state: VisibilityState::from(u8::decode(&mut input)?),
-            }),
-            5 => Event::ResponseChunk(ResponseChunk {
-                request: Input::decode(&mut input)?,
-                status:  Input::decode(&mut input)?,
-                last:    u8::decode(&mut input)? != 0,
-                bytes:   Input::decode(&mut input)?,
             }),
             6 => Event::Window(WindowEvent::Fullscreen(FullscreenEvent::from(u8::decode(
                 &mut input,
             )?))),
-            8 => Event::Window(WindowEvent::PageHide),
-            9 => Event::Timeout(Input::decode(&mut input)?),
-            10 => Event::Persistent,
-            11 => Event::BestEffort,
-            12..=15 => {
-                let connection = Input::decode(&mut input)?;
-                let event = match identifier {
-                    12 => ConnectionEvent::Description(Input::decode(&mut input)?),
-                    13 => ConnectionEvent::Candidate(Input::decode(&mut input)?),
-                    14 => ConnectionEvent::Data(Input::decode(&mut input)?),
-                    _ => ConnectionEvent::State(ConnectionState::from(u8::decode(&mut input)?)),
-                };
-                Event::Connection { connection, event }
-            }
-            16 => Event::Vacancy { name: Input::decode(&mut input)? },
-            17 => Event::VisualViewport(VisualViewportEvent::Resize {
+            7 => Event::VisualViewport(VisualViewportEvent::Resize {
                 width_in_px:  f32::decode(&mut input)? as f64,
                 height_in_px: f32::decode(&mut input)? as f64,
                 scale:        f32::decode(&mut input)? as f64,
             }),
-            18 => Event::VisualViewport(VisualViewportEvent::Scroll {
+            8 => Event::VisualViewport(VisualViewportEvent::Scroll {
                 x_in_px: f32::decode(&mut input)? as f64,
                 y_in_px: f32::decode(&mut input)? as f64,
             }),
+            9 => Event::File {
+                request: Input::decode(&mut input)?,
+                event:   FileEvent::Part {
+                    size:  Input::decode(&mut input)?,
+                    bytes: Input::decode(&mut input)?,
+                },
+            },
+            10 => {
+                Event::File { request: Input::decode(&mut input)?, event: FileEvent::Unreadable }
+            }
+            11 => Event::Timeout(Input::decode(&mut input)?),
+            12 => Event::Response(Response {
+                request: Input::decode(&mut input)?,
+                status:  Input::decode(&mut input)?,
+                body:    Input::decode(&mut input)?,
+            }),
+            13 => Event::Persistent,
+            14 => Event::BestEffort,
+            15 => Event::Vacancy { name: Input::decode(&mut input)? },
+            16..=19 => {
+                let connection = Input::decode(&mut input)?;
+                let event = match identifier {
+                    16 => ConnectionEvent::Description(Input::decode(&mut input)?),
+                    17 => ConnectionEvent::Candidate(Input::decode(&mut input)?),
+                    18 => ConnectionEvent::Data(Input::decode(&mut input)?),
+                    _ => ConnectionEvent::State(ConnectionState::from(u8::decode(&mut input)?)),
+                };
+                Event::Connection { connection, event }
+            }
             _ => return None,
         };
         *source = input;
@@ -1393,25 +1419,49 @@ mod event_frame_tests {
                     };
                     assert_eq!(decoded, FullscreenEvent::from(event), "seed {seed}");
                 }
-                "RESPONSE_CHUNK" => {
-                    let (request, status, last) =
-                        (rng.next_u64() as u32, rng.next_u64() as u16, rng.next_u64() as u8);
+                "RESPONSE" => {
+                    let (request, status) = (rng.next_u64() as u32, rng.next_u64() as u16);
                     let length = rng.below(40);
                     let bytes = rng.bytes(length);
                     let frame = pack(
-                        js::event("RESPONSE_CHUNK"),
-                        &[&|f| request.encode(f), &|f| status.encode(f), &|f| f.push(last), &|f| {
+                        js::event("RESPONSE"),
+                        &[&|f| request.encode(f), &|f| status.encode(f), &|f| {
                             <[u8]>::encode(&bytes, f)
                         }],
                     );
                     assert_decodes_only_whole(&frame, seed);
-                    let Some(Event::ResponseChunk(chunk)) = decode_event(&frame) else {
-                        panic!("seed {seed}: not a response chunk");
+                    let Some(Event::Response(response)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a response");
                     };
                     assert_eq!(
-                        (chunk.request, chunk.status, chunk.last, chunk.bytes),
-                        (request, status, last != 0, bytes)
+                        (response.request, response.status, response.body),
+                        (request, status, bytes)
                     );
+                }
+                "FILE_PART" => {
+                    let (request, size) = (rng.next_u64() as u32, rng.next_u64() as u32);
+                    let length = rng.below(40);
+                    let bytes = rng.bytes(length);
+                    let frame = pack(
+                        js::event("FILE_PART"),
+                        &[&|f| request.encode(f), &|f| size.encode(f), &|f| {
+                            <[u8]>::encode(&bytes, f)
+                        }],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::File { request: decoded, event }) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a file part");
+                    };
+                    assert_eq!((decoded, event), (request, FileEvent::Part { size, bytes }));
+                }
+                "FILE_UNREADABLE" => {
+                    let request = rng.next_u64() as u32;
+                    let frame = pack(js::event("FILE_UNREADABLE"), &[&|f| request.encode(f)]);
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::File { request: decoded, event }) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a file event");
+                    };
+                    assert_eq!((decoded, event), (request, FileEvent::Unreadable));
                 }
                 "TIMEOUT" => {
                     let request = rng.next_u64() as u32;
@@ -1550,6 +1600,20 @@ mod event_frame_tests {
                 name => panic!("{name} not decoded"),
             }
         }
+    }
+
+    #[test]
+    fn the_largest_response_is_the_response_size_limit() {
+        let body = alloc::vec![7; BODY_SIZE_MAX];
+        let frame = pack(
+            js::event("RESPONSE"),
+            &[&|f| 1u32.encode(f), &|f| 200u16.encode(f), &|f| <[u8]>::encode(&body, f)],
+        );
+        assert_eq!(frame.len(), RESPONSE_SIZE_MAX);
+        let Some(Event::Response(response)) = decode_event(&frame) else {
+            panic!("not a response");
+        };
+        assert_eq!(response.body, body);
     }
 
     #[test]
@@ -1868,6 +1932,17 @@ mod wire_tests {
     }
 
     #[test]
+    fn the_largest_fetch_is_the_fetch_size_limit() {
+        let fetch = Command::Fetch {
+            request: 1,
+            method:  Method::Post,
+            path:    "a".repeat(u16::MAX as usize),
+            body:    vec![7; BODY_SIZE_MAX],
+        };
+        assert_eq!(fetch.to_bytes().len(), FETCH_SIZE_MAX);
+    }
+
+    #[test]
     fn commands_encode_to_their_documented_layouts() {
         let id = header_button_3();
         let framed = |name: &str, tail: &[u8]| {
@@ -1975,8 +2050,8 @@ mod wire_tests {
         assert_eq!(&panic[..6], framed("ERROR", &[2, 3, 0, 1, 0]));
         assert_eq!(encode(Command::Reload), framed("RELOAD", &[]));
         assert_eq!(
-            encode(Command::ReadFile { id: id.clone(), request: 258 }),
-            with_id("READ_FILE", &[2, 1, 0, 0])
+            encode(Command::ReadFile { id: id.clone(), request: 258, offset: 65535 }),
+            with_id("READ_FILE", &[2, 1, 0, 0, 255, 255, 0, 0])
         );
         assert_eq!(
             encode(Command::SetQueryParameter { value: String::from("a=1") }),

@@ -723,7 +723,6 @@ mod error_tests {
             (Error::Sync(SyncError::Store(message())), vec![11, 2], "m"),
             (Error::Sync(SyncError::Record(9)), vec![11, 3], "sync record 9"),
             (Error::Sync(SyncError::Ciphertext(1)), vec![11, 4], "Ciphertext(1)"),
-            (Error::Sync(SyncError::PushCount(1)), vec![11, 6], "PushCount(1)"),
         ]);
         #[cfg(feature = "credential")]
         cases.extend([

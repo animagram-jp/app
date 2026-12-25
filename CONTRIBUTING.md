@@ -178,7 +178,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | 8 | Session | server | 1 Random, 2 Frame, 3 Store, 4 Record |
 | 9 | Account | server | 1 Email, 2 Protocol, 3 WrappedRoot, 4 NotAllowed, 5 AlreadyRegistered, 6 Unauthorized, 7 Record, 8 Store, 9 Identity, 10 Full |
 | 10 | Meet | meet | 2 Payload, 3 SelfAddressed, 4 Full |
-| 11 | Sync | sync | 2 Store, 3 Record, 4 Ciphertext, 6 PushCount |
+| 11 | Sync | sync | 2 Store, 3 Record, 4 Ciphertext |
 
 # Source files
 
@@ -197,10 +197,10 @@ Directoryの空欄は、上の行と同じ。
 | | arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ(`Arena::{notify, wait}`はshared memoryのビルドだけ)、`emit`、`flush`、`report_error`。queueには依存しない。 |
 | distribution/js/ | arena.js | arena.rsと同じレイアウトとリングバッファのJavaScript側の実装(`Ring, Arena::{write_ring, read_ring}`)と、フレームを読み書きする`Frame`、スカラーの`decode / encode`。DOMに依存しない。`read_ring`は、arena.rsでは`f`を呼んでからreadカウンタを進めるが、こちらでは`destination`へコピーしてreadカウンタを進めたあとに、呼び出し側(`Host::drain`)がコマンドを実行する。この順序は次の3つを理由とする。(1)window agentでは、コマンドの実行(`focus`, `showModal`, `close`)が同期でDOMイベントを発火し、`emit`から`process_event`、`drain`へ再入する。readカウンタを進める前に実行すると、再入した`drain`が同じフレームをもう一度読む。(2)再入した`process_event`が`memory.grow`を起こすと、shared memoryでない場合は`buffer`がdetachされ、リング上を指すviewが無効になる。(3)`TextDecoder.decode`は、shared memory上のviewを受け取らない。再入した`drain`は外側の`command_frame`を上書きするため、`execute`はDOMを操作する前にフレームの`decode`を終える。 |
 | distribution/ | host.js | `main`, `Host::{serve, drain, emit, queue}`, `Command::{IDENTIFIER, execute}`, `Event::{IDENTIFIER, encode}`, `Connection::{create, negotiate, description, candidate, data, discard}`([Meet.md](./reference/Meet.md)), `Credential::{create, get}`(WebAuthn), host.rsと対応する語彙の表. DOMの`Event`は`globalThis.Event`と書く. |
-| src/ | host.rs | ホストとの境界。Command, Eventのフレーム形式(host.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`。識別子の名前はvariantのパスから`js::address`で決まる)、DOM語彙(dom::Id、Attribute、StylePropertyなど)、接続の語彙(ConnectionCommand、Description、Candidate、SdpType、ConnectionState)。 |
+| src/ | host.rs | ホストとの境界。Command, Eventのフレーム形式(host.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`。識別子の名前はvariantのパスから`js::address`で決まる)、DOM語彙(dom::Id、Attribute、StylePropertyなど)、接続の語彙(ConnectionCommand、Description、Candidate、SdpType、ConnectionState)。`RESPONSE_SIZE_MAX`と`FETCH_SIZE_MAX`は、本文が`BODY_SIZE_MAX`の`Response`と`Fetch`のフレームの大きさで、`Ring::EVENT`と`Ring::COMMAND`の`frame_max`になる。`ReadFile`は`offset`(ファイル先頭からのバイト数)から1フレームに収まる分を読み、`File`の`Part`(ファイル全体の`size`と読んだ`bytes`)を返す。読めなければ`Unreadable`を返す。`Command`と`Event`の識別子は、入れ子のenumを含む宣言順に1から振る。宣言順は、featureに依らないもの、ストア、認証、接続の順で、その中では前提になるものを先に置く。 |
 | tests/ | host.rs, host/ | host.jsをブラウザの実ページで動かすテスト。`Site`がdistributionのJavaScriptと`tests/host/index.html`を配信し、appの代わりの`tests/host/app.js`がeventフレームを同期XHRでテスト側へ渡す。テスト側のクロージャが`Event`を受けて`Command`を返し、`Browser`がWebDriver(`GECKODRIVER_REMOTE`)でページを操作する。 |
 |-|-|-|
-| src/ | event.rs | appが受け取るeventの型(Element / Gesture / Window / VisualViewport / ResponseChunk / Response / StoreLost / Timeout / Connection / Vacancy), `Handler` trait, `type Store: FileStore`, `Handler::find`(開くstoreの版を選ぶ既定の実装), `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`、ページ間のstoreの占有`store::{tenancy, occupancy, vacancy}`. |
+| src/ | event.rs | appが受け取るeventの型(Element / Gesture / Window / VisualViewport / Response / File / StoreLost / Timeout / Connection / Vacancy), `Handler` trait, `type Store: FileStore`, `Handler::find`(開くstoreの版を選ぶ既定の実装), `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`、ページ間のstoreの占有`store::{tenancy, occupancy, vacancy}`, `BODY_SIZE_MAX`(`Fetch`と`Response`の本文の上限。bytesの長さがu16であることから決まる), `file::Read`(`ReadFile`を出し、`FileEvent::Part`を`size`に達するまで連結する。`start`のたびに`request`を進め、進行中の`request`でない`File`は読み飛ばす。結果は`file::Progress`). |
 | | credential.rs | 認証プロトコル。email の正規化、`salt` / `extract`(PRF出力) / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
 | | vault.rs | `Root`(`generation`と`root_key`)の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、先頭に`generation`を置き、`generation`と`identifier` を AAD に束ねる)。 |
 |-|-|-|

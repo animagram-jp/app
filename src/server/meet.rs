@@ -6,6 +6,7 @@ use alloc::{
 };
 use core::{
     fmt::{self, Display, Formatter},
+    mem::size_of,
     option::Option::{None, Some},
     primitive::{u8, u16, u64, usize},
 };
@@ -15,9 +16,13 @@ use core::{
     result::Result::{self, Err, Ok},
 };
 
-use crate::{Output, WireError};
+use crate::{Output, WireError, event::BODY_SIZE_MAX};
 
 pub const PAYLOAD_MAX: usize = 16 * 1024;
+pub const SIGNAL_SIZE_MIN: usize = size_of::<u64>() + size_of::<u8>() + size_of::<u16>();
+pub const POLL_SIZE_MAX: usize = BODY_SIZE_MAX - size_of::<u16>();
+
+const _: () = assert!(SIGNAL_SIZE_MIN + PAYLOAD_MAX <= POLL_SIZE_MAX);
 
 crate::enumerate! {
     pub Kind(u8) {
@@ -70,6 +75,10 @@ impl Signal {
     fn is_expired(&self, now: u64, lifetime_seconds: NonZeroU64) -> bool {
         now.saturating_sub(self.created) >= lifetime_seconds.get()
     }
+
+    fn size(&self) -> usize {
+        SIGNAL_SIZE_MIN + self.payload.len()
+    }
 }
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
@@ -119,13 +128,22 @@ impl Board {
 
     pub fn poll(&mut self, now: u64, peer: u64, lifetime_seconds: NonZeroU64) -> Vec<Signal> {
         self.last_seen.insert(peer, now);
-        match self.by_target.remove(&peer) {
-            Some(queue) => queue
-                .into_iter()
-                .filter(|signal| !signal.is_expired(now, lifetime_seconds))
-                .collect(),
-            None => Vec::new(),
+        let Some(queue) = self.by_target.get_mut(&peer) else {
+            return Vec::new();
+        };
+        queue.retain(|signal| !signal.is_expired(now, lifetime_seconds));
+        let mut size = 0;
+        let mut signals = Vec::new();
+        while let Some(signal) = queue.pop_front_if(|signal| {
+            size += signal.size();
+            size <= POLL_SIZE_MAX
+        }) {
+            signals.push(signal);
         }
+        if queue.is_empty() {
+            self.by_target.remove(&peer);
+        }
+        signals
     }
 
     pub fn is_online(&self, now: u64, peer: u64, presence_seconds: NonZeroU64) -> bool {
@@ -202,6 +220,21 @@ mod board_tests {
             [(1, Kind::Offer), (1, Kind::Candidate), (3, Kind::Offer)]
         );
         assert!(board.poll(12, 2, LIFETIME_SECONDS).is_empty());
+        assert!(board.is_empty());
+    }
+
+    #[test]
+    fn poll_returns_the_leading_signals_up_to_the_size_limit() {
+        let mut board = Board::new();
+        for from in 1..=5 {
+            let payload = alloc::vec![from as u8; PAYLOAD_MAX];
+            board.post(10, from, 9, Kind::Offer, payload, LIFETIME_SECONDS, QUEUE_MAX).unwrap();
+        }
+        let first = board.poll(11, 9, LIFETIME_SECONDS);
+        assert_eq!(first.iter().map(|signal| signal.from).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(encode(&first).len() <= BODY_SIZE_MAX);
+        let rest = board.poll(12, 9, LIFETIME_SECONDS);
+        assert_eq!(rest.iter().map(|signal| signal.from).collect::<Vec<_>>(), [4, 5]);
         assert!(board.is_empty());
     }
 

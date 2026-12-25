@@ -22,7 +22,7 @@ use crate::{
         target::{CardPart, Dialog, Field, Header, StepButton, Target},
     },
     event::{
-        self, Event, Handler as _, Keyring, Opened, Response, STATUS_OK,
+        self, Event, FileEvent, Handler as _, Keyring, Opened, file,
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
@@ -59,7 +59,6 @@ const ZOOM_MAX: f64 = 3.0;
 const COLUMN_MIN_IN_REM: f64 = 5.0;
 const AXIS_IN_REM: f64 = 4.0;
 const HEAD_IN_REM: f64 = 5.0;
-const IMPORT_REQUEST: u32 = 1;
 const UNREADABLE: &str = "データを読み込めませんでした";
 
 struct RowInRem(f64);
@@ -155,6 +154,7 @@ pub struct Handler<S: FileStore> {
     startup:              Vec<Error>,
     id:                   StoreId,
     damaged:              Option<CalendarError>,
+    read:                 file::Read,
     toast:                Toast,
     viewport_width_in_px: f64,
     rem_in_px:            f64,
@@ -222,6 +222,7 @@ impl<S: FileStore> Handler<S> {
             startup: Vec::new(),
             id: STORE,
             damaged: None,
+            read: file::Read::NONE,
             toast: Toast::ZERO,
             viewport_width_in_px,
             rem_in_px,
@@ -1790,24 +1791,6 @@ impl<S: Mount> event::Handler for Handler<S> {
         (events, commands)
     }
 
-    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
-        if response.request != IMPORT_REQUEST {
-            return (vec![], vec![]);
-        }
-        if response.status != STATUS_OK {
-            return (vec![], self.toast.show(UNREADABLE));
-        }
-        let mut commands = match self.import_commands(&response.body) {
-            Ok(commands) => commands,
-            Err(error) => return (vec![], self.toast.show(notice(&error))),
-        };
-        self.locations = self.count_locations();
-        self.fit_rectgrid();
-        commands.extend(self.view_commands());
-        commands.extend(self.option_commands());
-        (vec![], commands)
-    }
-
     fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>) {
         let target = Target::from_dom(&event.id);
         match event.event_type {
@@ -1823,13 +1806,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             }
             EventType::Change => match target {
                 Some(Target::Axis(axis)) => (vec![], self.change_axis(axis)),
-                Some(Target::Import) => (
-                    vec![],
-                    vec![Command::ReadFile {
-                        id:      Target::Import.to_dom(),
-                        request: IMPORT_REQUEST,
-                    }],
-                ),
+                Some(Target::Import) => (vec![], vec![self.read.start(Target::Import.to_dom())]),
                 Some(Target::Unlock) => (vec![], self.toggle_lock()),
                 Some(Target::AppearanceOption(c)) => {
                     self.color_scheme = c;
@@ -1896,8 +1873,21 @@ impl<S: Mount> event::Handler for Handler<S> {
         (vec![], commands)
     }
 
-    fn keyring(&mut self) -> &mut Keyring {
-        &mut self.keyring
+    fn process_file(&mut self, request: u32, event: FileEvent) -> (Vec<Event>, Vec<Command>) {
+        let bytes = match self.read.process(Target::Import.to_dom(), request, event) {
+            file::Progress::Pending(commands) => return (vec![], commands),
+            file::Progress::Complete(bytes) => bytes,
+            file::Progress::Unreadable => return (vec![], self.toast.show(UNREADABLE)),
+        };
+        let mut commands = match self.import_commands(&bytes) {
+            Ok(commands) => commands,
+            Err(error) => return (vec![], self.toast.show(notice(&error))),
+        };
+        self.locations = self.count_locations();
+        self.fit_rectgrid();
+        commands.extend(self.view_commands());
+        commands.extend(self.option_commands());
+        (vec![], commands)
     }
 
     fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -1916,6 +1906,10 @@ impl<S: Mount> event::Handler for Handler<S> {
             commands.extend(self.load_commands());
         }
         (events, commands)
+    }
+
+    fn keyring(&mut self) -> &mut Keyring {
+        &mut self.keyring
     }
 }
 
@@ -2485,10 +2479,23 @@ mod tests {
         assert_eq!(texts(&commands).len(), 2);
     }
 
-    fn sample_response(request: u32, status: u16) -> Response {
-        let body =
+    fn start<S: Mount>(handler: &mut Handler<S>) -> u32 {
+        match handler.read.start(Target::Import.to_dom()) {
+            Command::ReadFile { request, offset: 0, .. } => request,
+            command => panic!("{command:?}"),
+        }
+    }
+
+    fn read<S: Mount>(handler: &mut Handler<S>, bytes: &[u8]) -> (Vec<Event>, Vec<Command>) {
+        let request = start(handler);
+        let part = FileEvent::Part { size: bytes.len() as u32, bytes: bytes.to_vec() };
+        handler.process_file(request, part)
+    }
+
+    fn read_sample<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
+        let sample =
             fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap();
-        Response { request, status, body }
+        read(handler, &sample)
     }
 
     #[test]
@@ -2510,14 +2517,14 @@ mod tests {
         let commands = handler.process_element(&event).1;
         assert!(matches!(
             commands.as_slice(),
-            [Command::ReadFile { id, request: IMPORT_REQUEST }] if *id == Target::Import.to_dom()
+            [Command::ReadFile { id, offset: 0, .. }] if *id == Target::Import.to_dom()
         ));
     }
 
     #[test]
     fn an_imported_calendar_replaces_the_store_unsaved_until_synced() {
         let (mut handler, disk) = with_store();
-        let (_, commands) = handler.process_response(&sample_response(1, 200));
+        let (_, commands) = read_sample(&mut handler);
         assert_eq!(
             states(
                 &commands,
@@ -2530,7 +2537,7 @@ mod tests {
         );
         assert!(handler.dirty());
         assert!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).next().is_none());
-        handler.process_response(&sample_response(1, 200));
+        read_sample(&mut handler);
         assert_eq!(appointments(&handler).len(), 1116);
         let (events, commands) = save_pressed(&mut handler);
         assert!(events.is_empty());
@@ -2555,7 +2562,7 @@ mod tests {
     fn an_imported_calendar_names_the_locations() {
         let (mut handler, _) = with_store();
         assert!(!handler.loaded());
-        let (_, commands) = handler.process_response(&sample_response(1, 200));
+        let (_, commands) = read_sample(&mut handler);
         assert_eq!(appointments(&handler).len(), 1116);
         assert_eq!(text_of(&commands, &Target::LocationName(1).to_dom()).unwrap(), "Studio 1");
         assert_eq!(text_of(&commands, &Target::LocationName(6).to_dom()).unwrap(), "Studio 2");
@@ -2579,12 +2586,12 @@ mod tests {
     #[test]
     fn an_unreadable_file_keeps_nothing() {
         let (mut handler, _) = with_store();
-        let (_, commands) = handler.process_response(&sample_response(1, 404));
+        let request = start(&mut handler);
+        let (_, commands) = handler.process_file(request, FileEvent::Unreadable);
         assert!(matches!(commands.as_slice(),
             [Command::SetText { value, .. }, Command::JsFn { name: FnName::ShowToast, .. }]
                 if value == UNREADABLE));
-        let broken = Response { request: 1, status: 200, body: b"{".to_vec() };
-        let (_, commands) = handler.process_response(&broken);
+        let (_, commands) = read(&mut handler, b"{");
         assert!(matches!(
             commands.as_slice(),
             [Command::SetText { .. }, Command::JsFn { name: FnName::ShowToast, .. }]
@@ -2593,11 +2600,14 @@ mod tests {
     }
 
     #[test]
-    fn fetched_for_another_request_is_ignored() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
-        let (_, commands) = handler.process_response(&sample_response(9, 200));
-        assert!(commands.is_empty());
-        assert!(!handler.loaded());
+    fn a_part_of_a_read_started_earlier_is_ignored() {
+        let (mut handler, _) = with_store();
+        let earlier = start(&mut handler);
+        let request = start(&mut handler);
+        let part = || FileEvent::Part { size: 1, bytes: b"{".to_vec() };
+        assert!(handler.process_file(earlier, part()).1.is_empty());
+        assert!(!handler.process_file(request, part()).1.is_empty());
+        assert!(handler.process_file(request, part()).1.is_empty());
     }
 
     fn appointment(
@@ -2813,7 +2823,7 @@ mod tests {
     #[test]
     fn sample_week_places_every_visible_appointment() {
         let (mut handler, _) = with_store();
-        let (_, commands) = handler.process_response(&sample_response(1, 200));
+        let (_, commands) = read_sample(&mut handler);
         let expected = appointments(&handler)
             .iter()
             .flat_map(|a| a.cells.iter())
@@ -4507,7 +4517,7 @@ mod tests {
     }
 
     fn import_saved<S: Mount>(handler: &mut Handler<S>) {
-        handler.process_response(&sample_response(1, 200));
+        read_sample(handler);
         save_pressed(handler);
     }
 
@@ -4874,7 +4884,7 @@ mod tests {
     #[test]
     fn options_follow_the_loaded_statuses_and_locations() {
         let (mut handler, _) = with_store();
-        let commands = handler.process_response(&sample_response(1, 200)).1;
+        let commands = read_sample(&mut handler).1;
         assert_eq!(text_of(&commands, &Target::StatusOption(2).to_dom()).unwrap(), "Checked in");
         assert_eq!(text_of(&commands, &Target::SpatialOption(4).to_dom()).unwrap(), "Studio 4");
         assert_eq!(text_of(&commands, &Target::TypeOption(2).to_dom()).unwrap(), "Follow-up");

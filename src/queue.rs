@@ -1,9 +1,4 @@
-use alloc::{
-    collections::{BTreeMap, VecDeque},
-    string::String,
-    vec,
-    vec::Vec,
-};
+use alloc::{collections::VecDeque, string::String, vec, vec::Vec};
 use core::{
     iter::Extend,
     mem,
@@ -30,7 +25,7 @@ use crate::{
     ColorScheme, Error, FrameError, Input,
     arena::{ARENA, Ring, flush},
     event::{
-        Event, Handler as _, Opened, Response, WindowEvent,
+        Event, Handler as _, Opened, WindowEvent,
         gesture::{Pointer, Thresholds, detect_device},
         store,
     },
@@ -97,7 +92,6 @@ pub struct Queue {
     events:     VecDeque<Event>,
     handler:    Handler<Store>,
     commands:   Vec<Command>,
-    responses:  BTreeMap<u32, Vec<u8>>,
     reopen:     Option<StoreId>,
     awaited:    Option<StoreId>,
     vacant:     Option<StoreId>,
@@ -114,7 +108,6 @@ impl Queue {
             events: VecDeque::new(),
             handler,
             commands: Vec::new(),
-            responses: BTreeMap::new(),
             reopen: None,
             awaited: None,
             vacant: None,
@@ -125,7 +118,7 @@ impl Queue {
     }
 
     fn dispatch(&mut self, event: Event) -> (Vec<Event>, Vec<Command>) {
-        let Self { handler, pointer, thresholds, responses, .. } = self;
+        let Self { handler, pointer, thresholds, .. } = self;
 
         match event {
             Event::Element(element_event) => {
@@ -151,6 +144,10 @@ impl Queue {
             Event::Window(WindowEvent::Scroll { x_in_px, y_in_px }) => {
                 handler.process_scroll(x_in_px, y_in_px)
             }
+            Event::Window(WindowEvent::PageHide) => {
+                RUNNING.store(false, Ordering::Relaxed);
+                (vec![], self.handler.close())
+            }
             Event::Window(WindowEvent::Visibility { state }) => {
                 self.visibility = state;
                 self.claim();
@@ -158,16 +155,8 @@ impl Queue {
             }
             Event::Window(WindowEvent::Fullscreen(event)) => handler.process_fullscreen(event),
             Event::VisualViewport(event) => handler.process_visual_viewport(&event),
-            Event::ResponseChunk(chunk) => {
-                let body = responses.entry(chunk.request).or_default();
-                body.extend_from_slice(&chunk.bytes);
-                if !chunk.last {
-                    return (vec![], vec![]);
-                }
-                let body = responses.remove(&chunk.request).unwrap_or_default();
-                let response = Response { request: chunk.request, status: chunk.status, body };
-                (vec![Event::Response(response)], vec![])
-            }
+            Event::File { request, event } => handler.process_file(request, event),
+            Event::Timeout(request) => handler.process_timeout(request),
             #[cfg(feature = "vault")]
             Event::Response(response)
                 if matches!(
@@ -187,12 +176,8 @@ impl Queue {
                 self.reopen = Some(id);
                 handler.process_lost()
             }
-            Event::Timeout(request) => handler.process_timeout(request),
             Event::Persistent => handler.process_persistent(),
             Event::BestEffort => handler.process_best_effort(),
-            Event::Connection { connection, event } => {
-                handler.process_connection(connection, event)
-            }
             Event::Vacancy { name } => {
                 if self.awaited.is_some_and(|id| store::tenancy(id) == name) {
                     self.vacant = self.awaited.take();
@@ -200,9 +185,8 @@ impl Queue {
                 self.claim();
                 (vec![], vec![])
             }
-            Event::Window(WindowEvent::PageHide) => {
-                RUNNING.store(false, Ordering::Relaxed);
-                (vec![], self.handler.close())
+            Event::Connection { connection, event } => {
+                handler.process_connection(connection, event)
             }
         }
     }
@@ -417,13 +401,16 @@ mod tests {
     use std::fs;
 
     use super::*;
-    #[cfg(feature = "calendar")]
-    use crate::file_store::{FileStore, MemoryHandles};
     use crate::{
         Output, Rng, VERSION, block_on,
-        event::{ResponseChunk, gesture::Gesture},
+        event::gesture::Gesture,
         file_store::Mount,
         host::{dom, js},
+    };
+    #[cfg(feature = "calendar")]
+    use crate::{
+        calendar::target::Target,
+        file_store::{FileStore, MemoryHandles},
     };
 
     const POINTER_DOWN: u8 = 16;
@@ -474,10 +461,6 @@ mod tests {
 
     fn origin_id(queue: &Queue) -> Option<dom::Id> {
         queue.pointer.origin().map(|origin| origin.id.clone())
-    }
-
-    fn chunk(request: u32, status: u16, last: bool, bytes: &[u8]) -> Event {
-        Event::ResponseChunk(ResponseChunk { request, status, last, bytes: bytes.to_vec() })
     }
 
     #[test]
@@ -595,89 +578,46 @@ mod tests {
     }
 
     #[cfg(feature = "calendar")]
-    fn fetch_frame(request: u32, status: u16, last: bool, bytes: &[u8]) -> Vec<u8> {
+    fn file_part_frame(request: u32, size: usize, bytes: &[u8]) -> Vec<u8> {
         let mut frame = Vec::new();
-        frame.push(js::event("RESPONSE_CHUNK"));
+        frame.push(js::event("FILE_PART"));
         request.encode(&mut frame);
-        frame.extend_from_slice(&status.to_le_bytes());
-        frame.push(last as u8);
-        (bytes.len() as u16).encode(&mut frame);
-        frame.extend_from_slice(bytes);
+        (size as u32).encode(&mut frame);
+        bytes.encode(&mut frame);
         frame
     }
 
     #[cfg(feature = "calendar")]
     #[test]
-    fn fetch_chunks_are_joined_until_the_last_one() {
-        let body =
+    fn a_file_is_read_part_by_part_until_its_size_is_reached() {
+        let file =
             fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap();
         let mut queue = new_queue();
         queue.handler.attach(Store::new(MemoryHandles::new()).unwrap());
+        queue.take_commands();
 
-        let chunks: Vec<&[u8]> = body.chunks(4000).collect();
-        let last = chunks.len() - 1;
-        for (index, chunk) in chunks.iter().enumerate() {
+        const CHANGE: u8 = 2;
+        let import = Target::Import.to_dom();
+        queue.process(&button_frame(CHANGE, &import, 0.0, 0, 0.0, PointerButton::Main));
+        let request = match queue.take_commands().as_slice() {
+            [Command::ReadFile { id, request, offset: 0 }] if *id == import => *request,
+            commands => panic!("{commands:?}"),
+        };
+
+        let parts: Vec<&[u8]> = file.chunks(60000).collect();
+        assert!(parts.len() > 1);
+        let mut offset = 0;
+        for part in &parts[..parts.len() - 1] {
+            queue.process(&file_part_frame(request, file.len(), part));
+            offset += part.len();
             assert!(!queue.handler.loaded());
-            queue.process(&fetch_frame(1, 200, index == last, chunk));
+            assert_eq!(
+                queue.take_commands(),
+                [Command::ReadFile { id: import.clone(), request, offset: offset as u32 }]
+            );
         }
+        queue.process(&file_part_frame(request, file.len(), parts[parts.len() - 1]));
         assert_eq!(queue.handler.appointment_ids().len(), 1116);
-        assert!(queue.responses.is_empty());
-    }
-
-    struct Transfer {
-        request: u32,
-        status:  u16,
-        chunks:  Vec<Vec<u8>>,
-        body:    Vec<u8>,
-    }
-
-    #[test]
-    fn random_chunked_responses_arrive_whole_and_exactly_once() {
-        for seed in 0..1000 {
-            let mut rng = Rng::new(seed);
-            let mut queue = new_queue();
-            let mut transfers: Vec<Transfer> = Vec::new();
-            for request in 1..=1 + rng.below(3) as u32 {
-                let length = rng.below(50);
-                let body = rng.bytes(length);
-                let mut chunks = Vec::new();
-                let mut rest = &body[..];
-                while !rest.is_empty() {
-                    let take = 1 + rng.below(rest.len().min(10));
-                    chunks.push(rest[..take].to_vec());
-                    rest = &rest[take..];
-                }
-                chunks.push(Vec::new());
-                let status = if seed % 2 == 0 { 200 } else { 200 + request as u16 };
-                transfers.push(Transfer { request, status, chunks, body });
-            }
-            let mut delivered: Vec<(u32, u16, Vec<u8>)> = Vec::new();
-            while transfers.iter().any(|transfer| !transfer.chunks.is_empty()) {
-                let pick = rng.below(transfers.len());
-                let Transfer { request, status, chunks, .. } = &mut transfers[pick];
-                if chunks.is_empty() {
-                    continue;
-                }
-                let bytes = chunks.remove(0);
-                let last = chunks.is_empty();
-                let (events, commands) = queue.dispatch(chunk(*request, *status, last, &bytes));
-                assert!(commands.is_empty(), "seed {seed}");
-                for event in events {
-                    let Event::Response(response) = event else {
-                        panic!("seed {seed}: not a response")
-                    };
-                    assert!(last, "seed {seed}: delivered before the last chunk");
-                    delivered.push((response.request, response.status, response.body));
-                }
-            }
-            delivered.sort_by_key(|(request, ..)| *request);
-            let expected: Vec<_> = transfers
-                .into_iter()
-                .map(|transfer| (transfer.request, transfer.status, transfer.body))
-                .collect();
-            assert_eq!(delivered, expected, "seed {seed}");
-            assert!(queue.responses.is_empty(), "seed {seed}");
-        }
     }
 
     #[test]
@@ -706,10 +646,9 @@ mod tests {
                         let length = rng.below(20);
                         let bytes = rng.bytes(length);
                         let mut frame = Vec::new();
-                        frame.push(js::event("RESPONSE_CHUNK"));
+                        frame.push(js::event("RESPONSE"));
                         (1 + rng.below(3) as u32).encode(&mut frame);
                         frame.extend_from_slice(&(200 + rng.below(300) as u16).to_le_bytes());
-                        frame.push(rng.below(2) as u8);
                         <[u8]>::encode(&bytes, &mut frame);
                         frame
                     }
