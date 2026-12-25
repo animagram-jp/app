@@ -270,17 +270,12 @@ pub trait Handler: Sized {
     ) -> impl Future<Output = Self>;
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>);
     fn close(&self) -> Vec<Command>;
-    fn process_element(
-        &mut self,
-        event: &ElementEvent,
-        pointer: &Pointer,
-    ) -> (Vec<Event>, Vec<Command>);
+    fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>);
 
     fn process_gesture(
         &mut self,
         _gesture: &Gesture,
         _pointer: &Pointer,
-        _origin: Option<&ElementEvent>,
     ) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
@@ -673,7 +668,7 @@ pub mod gesture {
         primitive::{bool, f64, u32},
     };
 
-    use crate::host::EventType;
+    use crate::host::{ElementEvent, EventType};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Device {
@@ -932,6 +927,7 @@ pub mod gesture {
         cancelled:        bool,
         two_pointers:     TwoPointerState,
         panning:          bool,
+        origin:           Option<ElementEvent>,
     }
 
     impl Pointer {
@@ -951,26 +947,26 @@ pub mod gesture {
             cancelled:        false,
             two_pointers:     TwoPointerState::NONE,
             panning:          false,
+            origin:           None,
         };
 
         #[must_use]
-        pub fn track(
-            &mut self,
-            event_type: &EventType,
-            pointer_id: u32,
-            x: f64,
-            y: f64,
-            time: f64,
-            thresholds: &Thresholds,
-        ) -> Option<Gesture> {
-            match event_type {
-                EventType::PointerDown => self.track_down(pointer_id, x, y, time),
-                EventType::PointerMove => self.track_move(pointer_id, x, y, time, thresholds),
+        pub fn track(&mut self, event: &ElementEvent, thresholds: &Thresholds) -> Option<Gesture> {
+            let (id, x, y, time) =
+                (event.pointer_id, event.client_x, event.client_y, event.time_stamp);
+            match event.event_type {
+                EventType::PointerDown => self.track_down(event),
+                EventType::PointerMove => self.track_move(id, x, y, time, thresholds),
                 EventType::PointerUp | EventType::PointerCancel => {
-                    self.track_up(event_type, pointer_id, x, y, time, thresholds)
+                    self.track_up(&event.event_type, id, x, y, time, thresholds)
                 }
                 _ => None,
             }
+        }
+
+        #[must_use]
+        pub const fn origin(&self) -> Option<&ElementEvent> {
+            self.origin.as_ref()
         }
 
         #[must_use]
@@ -993,7 +989,9 @@ pub mod gesture {
                 .is_some_and(|(x, y)| x != self.start_x || y != self.start_y)
         }
 
-        fn track_down(&mut self, id: u32, x: f64, y: f64, time: f64) -> Option<Gesture> {
+        fn track_down(&mut self, event: &ElementEvent) -> Option<Gesture> {
+            let (id, x, y, time) =
+                (event.pointer_id, event.client_x, event.client_y, event.time_stamp);
             if self.two_pointers.primary_id() == Some(id)
                 || self.two_pointers.secondary_id() == Some(id)
             {
@@ -1001,7 +999,7 @@ pub mod gesture {
                 return None;
             }
             if self.two_pointers.primary_id().is_none() {
-                self.start(x, y, time);
+                self.start(event);
             }
             let second = self.two_pointers.secondary_id().is_none();
             self.two_pointers = self.two_pointers.add(id, x, y, time);
@@ -1112,7 +1110,8 @@ pub mod gesture {
             }
         }
 
-        fn start(&mut self, x: f64, y: f64, time: f64) {
+        fn start(&mut self, event: &ElementEvent) {
+            let (x, y, time) = (event.client_x, event.client_y, event.time_stamp);
             *self = Self {
                 is_down:          true,
                 start_x:          x,
@@ -1129,10 +1128,14 @@ pub mod gesture {
                 cancelled:        false,
                 two_pointers:     self.two_pointers,
                 panning:          self.panning,
+                origin:           Some(event.clone()),
             };
         }
 
         fn relocate(&mut self, x: f64, y: f64) {
+            if x != self.start_x || y != self.start_y {
+                self.origin = None;
+            }
             self.start_x = x;
             self.start_y = y;
             self.current_x = x;
@@ -1289,16 +1292,42 @@ pub mod gesture {
 
     #[cfg(test)]
     mod gesture_tests {
-        use alloc::vec::Vec;
+        use alloc::{string::String, vec::Vec};
 
         use super::*;
+        use crate::{
+            bit::Zero,
+            host::{Flags, KeyName, dom::Id},
+        };
+
+        pub(super) fn element_event(
+            event_type: EventType,
+            pointer_id: u32,
+            x: f64,
+            y: f64,
+            time: f64,
+        ) -> ElementEvent {
+            ElementEvent {
+                event_type,
+                id: Id(Vec::new()),
+                key: KeyName::Other,
+                flags: Flags::ZERO,
+                value: String::new(),
+                client_x: x,
+                client_y: y,
+                local_x: x,
+                local_y: y,
+                time_stamp: time,
+                pointer_id,
+            }
+        }
 
         fn gestures_of(events: &[(EventType, f64, f64, f64)], th: &Thresholds) -> Vec<Gesture> {
             let mut pointer = Pointer::NONE;
             events
                 .iter()
                 .filter_map(|(event_type, x, y, time)| {
-                    pointer.track(event_type, 1, *x, *y, *time, th)
+                    pointer.track(&element_event(*event_type, 1, *x, *y, *time), th)
                 })
                 .collect()
         }
@@ -1719,7 +1748,7 @@ pub mod gesture {
     mod pointer_tests {
         use alloc::vec::Vec;
 
-        use super::*;
+        use super::{gesture_tests::element_event, *};
         use crate::Rng;
 
         type PressEvent = (EventType, u32, f64, f64, f64);
@@ -1729,9 +1758,83 @@ pub mod gesture {
             events
                 .iter()
                 .map(|(event_type, id, x, y, time)| {
-                    pointer.track(event_type, *id, *x, *y, *time, th)
+                    pointer.track(&element_event(*event_type, *id, *x, *y, *time), th)
                 })
                 .collect()
+        }
+
+        fn origin_after(events: &[PressEvent]) -> Option<u32> {
+            let mut pointer = Pointer::NONE;
+            for (event_type, id, x, y, time) in events {
+                let _ = pointer
+                    .track(&element_event(*event_type, *id, *x, *y, *time), &Thresholds::MOUSE);
+            }
+            pointer.origin().map(|origin| origin.pointer_id)
+        }
+
+        #[test]
+        fn the_origin_is_the_pointerdown_that_started_the_sequence() {
+            assert_eq!(origin_after(&[]), None);
+            let down = (EventType::PointerDown, 1, 100.0, 100.0, 0.0);
+            assert_eq!(origin_after(&[down]), Some(1));
+            assert_eq!(
+                origin_after(&[down, (EventType::PointerDown, 2, 200.0, 100.0, 5.0)]),
+                Some(1)
+            );
+            assert_eq!(
+                origin_after(&[down, (EventType::PointerUp, 1, 100.0, 100.0, 50.0)]),
+                Some(1)
+            );
+            assert_eq!(
+                origin_after(&[
+                    down,
+                    (EventType::PointerMove, 1, 300.0, 100.0, 1000.0),
+                    (EventType::PointerUp, 1, 300.0, 100.0, 1100.0),
+                ]),
+                Some(1)
+            );
+            assert_eq!(
+                origin_after(&[
+                    down,
+                    (EventType::PointerUp, 1, 100.0, 100.0, 50.0),
+                    (EventType::PointerDown, 3, 400.0, 100.0, 2000.0),
+                ]),
+                Some(3)
+            );
+        }
+
+        #[test]
+        fn the_origin_goes_once_the_start_is_relocated() {
+            let down = [
+                (EventType::PointerDown, 1, 100.0, 100.0, 0.0),
+                (EventType::PointerDown, 2, 200.0, 100.0, 0.0),
+            ];
+            let after = |rest: &[PressEvent]| origin_after(&[&down[..], rest].concat());
+
+            assert_eq!(after(&[(EventType::PointerUp, 2, 200.0, 100.0, 50.0)]), Some(1));
+            assert_eq!(after(&[(EventType::PointerUp, 1, 100.0, 100.0, 50.0)]), None);
+            assert_eq!(
+                after(&[
+                    (EventType::PointerMove, 1, 150.0, 100.0, 50.0),
+                    (EventType::PointerUp, 2, 200.0, 100.0, 60.0),
+                ]),
+                None
+            );
+            assert_eq!(
+                after(&[
+                    (EventType::PointerMove, 1, 100.0, 150.0, 50.0),
+                    (EventType::PointerMove, 2, 200.0, 150.0, 60.0),
+                ]),
+                None
+            );
+            assert_eq!(
+                after(&[
+                    (EventType::PointerUp, 1, 100.0, 100.0, 50.0),
+                    (EventType::PointerUp, 2, 200.0, 100.0, 60.0),
+                    (EventType::PointerDown, 3, 400.0, 100.0, 2000.0),
+                ]),
+                Some(3)
+            );
         }
 
         fn random_press_events(

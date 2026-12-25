@@ -35,7 +35,7 @@ use crate::{
         store,
     },
     file_store::{FileStoreError, StoreId},
-    host::{Command, ElementEvent, EventType, PointerButton, VisibilityState},
+    host::{Command, EventType, PointerButton, VisibilityState},
 };
 
 #[cfg(all(feature = "file_store", not(test)))]
@@ -97,7 +97,6 @@ pub struct Queue {
     events:     VecDeque<Event>,
     handler:    Handler<Store>,
     commands:   Vec<Command>,
-    origin:     Option<ElementEvent>,
     responses:  BTreeMap<u32, Vec<u8>>,
     reopen:     Option<StoreId>,
     awaited:    Option<StoreId>,
@@ -115,7 +114,6 @@ impl Queue {
             events: VecDeque::new(),
             handler,
             commands: Vec::new(),
-            origin: None,
             responses: BTreeMap::new(),
             reopen: None,
             awaited: None,
@@ -127,36 +125,26 @@ impl Queue {
     }
 
     fn dispatch(&mut self, event: Event) -> (Vec<Event>, Vec<Command>) {
-        let Self { handler, pointer, thresholds, origin, responses, .. } = self;
+        let Self { handler, pointer, thresholds, responses, .. } = self;
 
         match event {
             Event::Element(element_event) => {
                 if matches!(element_event.event_type, EventType::PointerDown | EventType::PointerUp)
                     && element_event.button() != PointerButton::Main
                 {
-                    return handler.process_element(&element_event, pointer);
+                    return handler.process_element(&element_event);
                 }
-                if element_event.event_type == EventType::PointerDown && !pointer.is_down() {
-                    *origin = Some(element_event.clone());
-                }
-                match pointer.track(
-                    &element_event.event_type,
-                    element_event.pointer_id,
-                    element_event.client_x,
-                    element_event.client_y,
-                    element_event.time_stamp,
-                    thresholds,
-                ) {
+                match pointer.track(&element_event, thresholds) {
                     Some(gesture) => (vec![Event::Gesture(gesture)], vec![]),
                     None => match element_event.event_type {
                         EventType::PointerMove
                         | EventType::PointerUp
                         | EventType::PointerCancel => (vec![], vec![]),
-                        _ => handler.process_element(&element_event, pointer),
+                        _ => handler.process_element(&element_event),
                     },
                 }
             }
-            Event::Gesture(gesture) => handler.process_gesture(&gesture, pointer, origin.as_ref()),
+            Event::Gesture(gesture) => handler.process_gesture(&gesture, pointer),
             Event::Window(WindowEvent::Resize { width_in_px, height_in_px }) => {
                 handler.process_resize(width_in_px, height_in_px)
             }
@@ -485,7 +473,7 @@ mod tests {
     }
 
     fn origin_id(queue: &Queue) -> Option<dom::Id> {
-        queue.origin.as_ref().map(|origin| origin.id.clone())
+        queue.pointer.origin().map(|origin| origin.id.clone())
     }
 
     fn chunk(request: u32, status: u16, last: bool, bytes: &[u8]) -> Event {

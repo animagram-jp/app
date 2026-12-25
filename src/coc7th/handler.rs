@@ -19,7 +19,6 @@ use crate::{
     },
     event::{
         self, Event, Handler as _, Keyring, Opened, Response, STATUS_OK,
-        gesture::Pointer,
         store::{self, Persistence},
     },
     file_store::{FileStore, Mount, StoreId},
@@ -282,11 +281,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         (vec![], self.import(&response.body))
     }
 
-    fn process_element(
-        &mut self,
-        event: &ElementEvent,
-        _pointer: &Pointer,
-    ) -> (Vec<Event>, Vec<Command>) {
+    fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>) {
         let page = Page::from_dom(&event.id);
         match (event.event_type, page) {
             (EventType::Change, _)
@@ -1097,7 +1092,7 @@ mod handler_tests {
         value: &str,
     ) -> (Vec<Event>, Vec<Command>) {
         let event = ElementEvent { value: String::from(value), ..element_event(event_type, id) };
-        handler.process_element(&event, &Pointer::NONE)
+        handler.process_element(&event)
     }
 
     fn element_event(event_type: EventType, id: dom::Id) -> ElementEvent {

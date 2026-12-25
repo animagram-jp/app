@@ -425,7 +425,7 @@ fn parse_hex(digits: &[u8]) -> Option<u8> {
 
 // === receive (element event) ===
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ElementEvent {
     pub event_type: EventType,
     pub id:         dom::Id,
