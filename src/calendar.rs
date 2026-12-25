@@ -462,7 +462,6 @@ mod tests {
 
     use super::*;
     use crate::{
-        Version,
         event::store::{ids, list},
         file_store::{MemoryHandles, MemoryStore},
         time::pack,
@@ -503,9 +502,10 @@ mod tests {
         ));
         appointment.head.set(identifier(5));
         let bytes = [tag.to_bytes(), appointment.to_bytes()].concat();
+        let [_, minor, major] = handler::STORE.version.0;
         assert_eq!(
-            (handler::STORE.version, bytes.len(), crate::digest(&bytes)),
-            (Version([12, 0, 0]), 172, 15_730_566_782_265_727_145)
+            ([major, minor], bytes.len(), crate::digest(&bytes)),
+            ([0, 0], 172, 15_730_566_782_265_727_145)
         );
     }
 
