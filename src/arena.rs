@@ -18,8 +18,8 @@ use core::{
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::{
-    Error, Output, WireError,
-    host::{Command, FETCH_SIZE_MAX, RESPONSE_SIZE_MAX},
+    WireError,
+    host::{FETCH_SIZE_MAX, RESPONSE_SIZE_MAX},
 };
 
 // === ring ===
@@ -256,31 +256,6 @@ pub fn initialize() {
     ARENA.initialize();
 }
 
-pub(crate) fn flush(commands: &[Command]) {
-    let mut frame = Vec::new();
-    let emitted = commands.iter().all(|command| {
-        frame.clear();
-        command.encode(&mut frame);
-        emit(&frame)
-    });
-    if !emitted {
-        report_error(Error::Arena(ArenaError::CommandOverflow));
-    }
-}
-
-pub fn emit(frame: &[u8]) -> bool {
-    assert!(
-        frame.len() <= Ring::COMMAND.frame_max,
-        "command frame too large: {} > {}",
-        frame.len(),
-        Ring::COMMAND.frame_max,
-    );
-    let written = ARENA.write_ring(Ring::COMMAND, frame);
-    #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-    ARENA.notify(Ring::COMMAND);
-    written
-}
-
 // === error ===
 
 #[derive(Debug, PartialEq)]
@@ -328,14 +303,6 @@ impl WireError for PanicError {
     }
 }
 
-// === error report ===
-
-pub fn report_error(error: Error) {
-    let mut frame = Vec::new();
-    Command::Error { error }.encode(&mut frame);
-    let _ = emit(&frame);
-}
-
 #[cfg(test)]
 mod ring_tests {
     use alloc::{collections::VecDeque, vec, vec::Vec};
@@ -347,7 +314,7 @@ mod ring_tests {
 
     use super::*;
     use crate::{
-        Input, Rng,
+        Input, Output, Rng,
         event::Event,
         host::{EventType, dom, js},
     };
@@ -539,12 +506,6 @@ mod ring_tests {
             }
             assert!(TEST_ARENA.read_ring(TEST_RING, <[u8]>::to_vec).is_none());
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "command frame too large")]
-    fn emit_panics_over_the_frame_limit() {
-        emit(&vec![0; Ring::COMMAND.frame_max + 1]);
     }
 }
 

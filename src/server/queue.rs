@@ -161,20 +161,20 @@ mod tests {
         }
 
         fn activate(&mut self, email: &str, authentication_key: &Key) -> Response {
-            let mut writer = Vec::new();
-            PROTOCOL.encode(&mut writer);
-            email.encode(&mut writer);
-            authentication_key.encode(&mut writer);
-            ROOT[..].encode(&mut writer);
-            self.send("PUT", "/v1/account", &[], &writer)
+            let mut output = Vec::new();
+            PROTOCOL.encode(&mut output);
+            email.encode(&mut output);
+            authentication_key.encode(&mut output);
+            ROOT[..].encode(&mut output);
+            self.send("PUT", "/v1/account", &[], &output)
         }
 
         fn issue(&mut self, email: &str, authentication_key: &Key) -> (Response, String) {
-            let mut writer = Vec::new();
-            PROTOCOL.encode(&mut writer);
-            email.encode(&mut writer);
-            authentication_key.encode(&mut writer);
-            let response = self.send("PUT", "/v1/session", &[], &writer);
+            let mut output = Vec::new();
+            PROTOCOL.encode(&mut output);
+            email.encode(&mut output);
+            authentication_key.encode(&mut output);
+            let response = self.send("PUT", "/v1/session", &[], &output);
             let cookie = header(&response, "Set-Cookie")
                 .map(|value| value.split(';').next().unwrap().to_string())
                 .unwrap_or_default();
@@ -183,9 +183,9 @@ mod tests {
     }
 
     fn error_path(response: &Response) -> Vec<u16> {
-        let mut reader = &response.body[..];
-        let depth = u8::decode(&mut reader).unwrap();
-        (0..depth).map(|_| u16::decode(&mut reader).unwrap()).collect()
+        let mut input = &response.body[..];
+        let depth = u8::decode(&mut input).unwrap();
+        (0..depth).map(|_| u16::decode(&mut input).unwrap()).collect()
     }
 
     #[test]
@@ -194,8 +194,8 @@ mod tests {
         harness.now = 160;
         let response = harness.send("GET", "/v1/health", &[], &[]);
         assert_eq!(response.status, 200);
-        let mut reader = &response.body[..];
-        assert_eq!((u8::decode(&mut reader), u64::decode(&mut reader)), (Some(1), Some(60)));
+        let mut input = &response.body[..];
+        assert_eq!((u8::decode(&mut input), u64::decode(&mut input)), (Some(1), Some(60)));
 
         let missing = harness.send("GET", "/v1/nothing", &[], &[]);
         assert_eq!(missing.status, 400);
@@ -218,12 +218,12 @@ mod tests {
         let (response, cookie) = harness.issue("alice@example.jp", &key);
         assert_eq!(response.status, 200);
         assert!(cookie.starts_with("session="));
-        let mut reader = &response.body[..];
-        assert_eq!((u32::decode(&mut reader), u16::decode(&mut reader)), (Some(1), Some(1)));
-        let peer = u64::decode(&mut reader).unwrap();
+        let mut input = &response.body[..];
+        assert_eq!((u32::decode(&mut input), u16::decode(&mut input)), (Some(1), Some(1)));
+        let peer = u64::decode(&mut input).unwrap();
         assert_ne!(peer, 0);
-        assert_eq!(<&[u8]>::decode(&mut reader), Some(&ROOT[..]));
-        assert!(reader.is_empty());
+        assert_eq!(<&[u8]>::decode(&mut input), Some(&ROOT[..]));
+        assert!(input.is_empty());
 
         let (wrong, _) = harness.issue("alice@example.jp", &[0u8; 32]);
         assert_eq!(wrong.status, 401);
@@ -286,11 +286,11 @@ mod tests {
         assert_eq!(harness.issue("bob@example.jp", &old).0.status, 401);
         let (response, _) = harness.issue("bob@example.jp", &new);
         assert_eq!(response.status, 200);
-        let mut reader = &response.body[..];
-        u32::decode(&mut reader).unwrap();
-        u16::decode(&mut reader).unwrap();
-        u64::decode(&mut reader).unwrap();
-        assert_eq!(<&[u8]>::decode(&mut reader), Some(&[9u8; 72][..]));
+        let mut input = &response.body[..];
+        u32::decode(&mut input).unwrap();
+        u16::decode(&mut input).unwrap();
+        u64::decode(&mut input).unwrap();
+        assert_eq!(<&[u8]>::decode(&mut input), Some(&[9u8; 72][..]));
     }
 
     #[test]
@@ -302,10 +302,10 @@ mod tests {
         let (alice, alice_cookie) = harness.issue("alice@example.jp", &key);
         let (bob, bob_cookie) = harness.issue("bob@example.jp", &key);
         let peer = |response: &Response| {
-            let mut reader = &response.body[..];
-            u32::decode(&mut reader).unwrap();
-            u16::decode(&mut reader).unwrap();
-            u64::decode(&mut reader).unwrap()
+            let mut input = &response.body[..];
+            u32::decode(&mut input).unwrap();
+            u16::decode(&mut input).unwrap();
+            u64::decode(&mut input).unwrap()
         };
         let (alice_peer, bob_peer) = (peer(&alice), peer(&bob));
 
@@ -331,11 +331,11 @@ mod tests {
         assert_eq!(u16::decode(&mut &empty.body[..]), Some(0));
         let polled = harness.send("POST", "/v1/meet/poll", &[("Cookie", &bob_cookie)], &[]);
         assert_eq!(polled.status, 200);
-        let mut reader = &polled.body[..];
-        assert_eq!(u16::decode(&mut reader), Some(1));
-        assert_eq!(u64::decode(&mut reader), Some(alice_peer));
-        assert_eq!(u8::decode(&mut reader), Some(meet::Kind::Offer as u8));
-        assert_eq!(<&[u8]>::decode(&mut reader), Some(&b"v=0"[..]));
+        let mut input = &polled.body[..];
+        assert_eq!(u16::decode(&mut input), Some(1));
+        assert_eq!(u64::decode(&mut input), Some(alice_peer));
+        assert_eq!(u8::decode(&mut input), Some(meet::Kind::Offer as u8));
+        assert_eq!(<&[u8]>::decode(&mut input), Some(&b"v=0"[..]));
     }
 
     #[test]
@@ -347,42 +347,42 @@ mod tests {
         let (_, alice) = harness.issue("alice@example.jp", &key);
         let (_, bob) = harness.issue("bob@example.jp", &key);
 
-        let mut writer = Vec::new();
-        2u16.encode(&mut writer);
-        [1u8; 16].encode(&mut writer);
-        0u64.encode(&mut writer);
-        0u8.encode(&mut writer);
-        b"c1"[..].encode(&mut writer);
-        [2u8; 16].encode(&mut writer);
-        0u64.encode(&mut writer);
-        0u8.encode(&mut writer);
-        b"c2"[..].encode(&mut writer);
-        let pushed = harness.send("POST", "/v1/sync/calendar/push", &[("Cookie", &alice)], &writer);
+        let mut output = Vec::new();
+        2u16.encode(&mut output);
+        [1u8; 16].encode(&mut output);
+        0u64.encode(&mut output);
+        0u8.encode(&mut output);
+        b"c1"[..].encode(&mut output);
+        [2u8; 16].encode(&mut output);
+        0u64.encode(&mut output);
+        0u8.encode(&mut output);
+        b"c2"[..].encode(&mut output);
+        let pushed = harness.send("POST", "/v1/sync/calendar/push", &[("Cookie", &alice)], &output);
         assert_eq!(pushed.status, 200);
-        let mut reader = &pushed.body[..];
-        assert_eq!((u64::decode(&mut reader), u16::decode(&mut reader)), (Some(2), Some(2)));
+        let mut input = &pushed.body[..];
+        assert_eq!((u64::decode(&mut input), u16::decode(&mut input)), (Some(2), Some(2)));
         assert_eq!(
-            (u8::decode(&mut reader), u64::decode(&mut reader)),
+            (u8::decode(&mut input), u64::decode(&mut input)),
             (Some(Status::Accepted as u8), Some(1))
         );
 
-        let mut writer = Vec::new();
-        1u16.encode(&mut writer);
-        [1u8; 16].encode(&mut writer);
-        0u64.encode(&mut writer);
-        Flags::tombstone().encode(&mut writer);
-        b""[..].encode(&mut writer);
+        let mut output = Vec::new();
+        1u16.encode(&mut output);
+        [1u8; 16].encode(&mut output);
+        0u64.encode(&mut output);
+        Flags::tombstone().encode(&mut output);
+        b""[..].encode(&mut output);
         let conflict =
-            harness.send("POST", "/v1/sync/calendar/push", &[("Cookie", &alice)], &writer);
-        let mut reader = &conflict.body[..];
-        u64::decode(&mut reader).unwrap();
-        u16::decode(&mut reader).unwrap();
+            harness.send("POST", "/v1/sync/calendar/push", &[("Cookie", &alice)], &output);
+        let mut input = &conflict.body[..];
+        u64::decode(&mut input).unwrap();
+        u16::decode(&mut input).unwrap();
         assert_eq!(
             (
-                u8::decode(&mut reader),
-                u64::decode(&mut reader),
-                u8::decode(&mut reader),
-                <&[u8]>::decode(&mut reader)
+                u8::decode(&mut input),
+                u64::decode(&mut input),
+                u8::decode(&mut input),
+                <&[u8]>::decode(&mut input)
             ),
             (Some(Status::Conflict as u8), Some(1), Some(0), Some(&b"c1"[..]))
         );
@@ -394,18 +394,18 @@ mod tests {
             &1u64.to_le_bytes(),
         );
         assert_eq!(pulled.status, 200);
-        let mut reader = &pulled.body[..];
+        let mut input = &pulled.body[..];
         assert_eq!(
-            (u64::decode(&mut reader), u8::decode(&mut reader), u16::decode(&mut reader)),
+            (u64::decode(&mut input), u8::decode(&mut input), u16::decode(&mut input)),
             (Some(2), Some(0), Some(1))
         );
-        assert_eq!(<[u8; 16]>::decode(&mut reader), Some([2u8; 16]));
+        assert_eq!(<[u8; 16]>::decode(&mut input), Some([2u8; 16]));
 
         for (cookie, path) in [(&alice, "/v1/sync/memo/pull"), (&bob, "/v1/sync/calendar/pull")] {
             let pulled = harness.send("POST", path, &[("Cookie", cookie)], &0u64.to_le_bytes());
-            let mut reader = &pulled.body[..];
+            let mut input = &pulled.body[..];
             assert_eq!(
-                (u64::decode(&mut reader), u8::decode(&mut reader), u16::decode(&mut reader)),
+                (u64::decode(&mut input), u8::decode(&mut input), u16::decode(&mut input)),
                 (Some(0), Some(0), Some(0))
             );
         }

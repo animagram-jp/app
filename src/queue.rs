@@ -4,7 +4,7 @@ use core::{
     mem,
     option::Option::{None, Some},
     primitive::{bool, f64, i32, u8, u64},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::Ordering,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -19,71 +19,21 @@ use crate::event::{
     CREATE_CREDENTIAL_REQUEST, GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST,
     REGISTER_REQUEST, WRAPPER_REQUEST,
 };
-#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-use crate::file_store::Mount;
 use crate::{
     ColorScheme, Error, FrameError, Input,
-    arena::{ARENA, Ring, flush},
     event::{
         Event, Handler as _, Opened, WindowEvent,
         gesture::{Pointer, Thresholds, detect_device},
         store,
     },
     file_store::{FileStoreError, StoreId},
-    host::{Command, EventType, PointerButton, VisibilityState},
+    host::{Command, EventType, PointerButton, QUEUE, RUNNING, VisibilityState},
 };
 
 #[cfg(all(feature = "file_store", not(test)))]
 pub(crate) type Store = crate::file_store::OpfsStore;
 #[cfg(not(all(feature = "file_store", not(test))))]
 pub(crate) type Store = crate::file_store::MemoryStore;
-
-pub fn now_in_ms() -> u64 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        js_sys::Date::now() as u64
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-    }
-}
-
-pub static mut QUEUE: Option<Queue> = None;
-pub static RUNNING: AtomicBool = AtomicBool::new(true);
-
-#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-pub(crate) struct Timeouts(Vec<(u64, u32)>);
-
-#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-impl Timeouts {
-    pub(crate) const fn new() -> Self {
-        Self(Vec::new())
-    }
-
-    pub(crate) fn hold(&mut self, commands: &mut Vec<Command>, now_in_ms: u64) {
-        commands.retain(|command| match *command {
-            Command::SetTimeout { request, delay_in_ms } => {
-                self.0.push((now_in_ms + u64::from(delay_in_ms), request));
-                false
-            }
-            _ => true,
-        });
-    }
-
-    pub(crate) fn next_due(&self) -> Option<u64> {
-        self.0.iter().map(|(due_in_ms, _)| *due_in_ms).min()
-    }
-
-    pub(crate) fn take_due(&mut self, now_in_ms: u64) -> Vec<u32> {
-        let mut due: Vec<(u64, u32)> =
-            self.0.extract_if(.., |(due_in_ms, _)| *due_in_ms <= now_in_ms).collect();
-        due.sort_by_key(|(due_in_ms, _)| *due_in_ms);
-        due.into_iter().map(|(_, request)| request).collect()
-    }
-}
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Queue {
@@ -96,8 +46,6 @@ pub struct Queue {
     awaited:    Option<StoreId>,
     vacant:     Option<StoreId>,
     visibility: VisibilityState,
-    #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-    timeouts:   Timeouts,
 }
 
 impl Queue {
@@ -112,8 +60,6 @@ impl Queue {
             awaited: None,
             vacant: None,
             visibility: VisibilityState::Visible,
-            #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-            timeouts: Timeouts::new(),
         }
     }
 
@@ -199,7 +145,8 @@ impl Queue {
         }
     }
 
-    pub(crate) fn run(&mut self, event: Event) {
+    pub(crate) fn run(&mut self, now_in_ms: u64, event: Event) {
+        self.handler.now_in_ms = now_in_ms;
         self.events.push_back(event);
 
         while let Some(event) = self.events.pop_front() {
@@ -211,21 +158,20 @@ impl Queue {
 
     /// Decode a event frame and dispatch it together with every event
     /// it derives, in FIFO order, appending the resulting commands.
-    pub fn process(&mut self, frame: &[u8]) {
-        self.handler.now_in_ms = now_in_ms();
+    pub fn process(&mut self, now_in_ms: u64, frame: &[u8]) {
         let Some(event) = Event::decode(&mut { frame }) else {
             self.commands.push(Command::Error { error: Error::Frame(FrameError::Decode) });
             return;
         };
 
-        self.run(event);
+        self.run(now_in_ms, event);
     }
 
     #[cfg_attr(
         not(any(test, all(target_arch = "wasm32", target_feature = "atomics"))),
-        expect(dead_code, reason = "only `serve_event` drives the reopen flow")
+        expect(dead_code, reason = "only `serve` drives the reopen flow")
     )]
-    pub(crate) fn opened(&mut self, id: StoreId, opened: Opened<Store>) {
+    pub(crate) fn opened(&mut self, now_in_ms: u64, id: StoreId, opened: Opened<Store>) {
         match &opened {
             Ok(_) => self.commands.push(store::occupancy(id)),
             Err(FileStoreError::NoModificationAllowed(_)) => {
@@ -234,42 +180,23 @@ impl Queue {
             }
             Err(_) => {}
         }
+        self.handler.now_in_ms = now_in_ms;
         let (events, commands) = self.handler.process_opened(opened);
         self.commands.extend(commands);
         for event in events {
-            self.run(event);
+            self.run(now_in_ms, event);
         }
     }
 
     #[cfg_attr(
         not(any(test, all(target_arch = "wasm32", target_feature = "atomics"))),
-        expect(dead_code, reason = "only `serve_event` drives the reopen flow")
+        expect(dead_code, reason = "only `serve` drives the reopen flow")
     )]
     pub(crate) fn reopen_wanted(&mut self) -> Option<StoreId> {
         self.reopen.take()
     }
 
-    #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-    pub(crate) fn hold_timeouts(&mut self, now_in_ms: u64) {
-        self.timeouts.hold(&mut self.commands, now_in_ms);
-    }
-
-    #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-    pub(crate) fn fire_timeouts(&mut self, now_in_ms: u64) {
-        for request in self.timeouts.take_due(now_in_ms) {
-            self.handler.now_in_ms = now_in_ms;
-            self.run(Event::Timeout(request));
-        }
-    }
-
-    #[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
-    pub(crate) fn next_timeout(&self) -> Option<u64> {
-        self.timeouts.next_due()
-    }
-
     pub fn take_commands(&mut self) -> Vec<Command> {
-        #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-        self.hold_timeouts(now_in_ms());
         mem::take(&mut self.commands)
     }
 }
@@ -306,92 +233,15 @@ impl Queue {
         let (events, commands) = queue.handler.initial_draw();
         queue.commands.extend(commands);
         for event in events {
-            queue.run(event);
+            queue.run(now_in_ms, event);
         }
-        flush(&queue.take_commands());
 
         RUNNING.store(true, Ordering::Relaxed);
         let slot: *mut Option<Queue> = &raw mut QUEUE;
         // SAFETY: `start` runs once on the single app thread before `process_event` /
-        // `serve_event` start reading `QUEUE`, so no other reference exists.
+        // `serve` start reading `QUEUE`, so no other reference exists.
         unsafe { *slot = Some(queue) };
     }
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
-pub fn process_event() {
-    let slot: *mut Option<Queue> = &raw mut QUEUE;
-    // SAFETY: `QUEUE` is only touched from the single app thread, and the JS event loop
-    // calls the exported functions one at a time, so no other reference exists while
-    // this one is alive.
-    let Some(queue) = (unsafe { (*slot).as_mut() }) else {
-        return;
-    };
-    let processed = ARENA.read_ring(Ring::EVENT, |frame| queue.process(frame));
-    if processed.is_some() {
-        flush(&queue.take_commands());
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-pub const REOPEN_INTERVAL_IN_MS: u64 = 250;
-#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-pub const REOPEN_ATTEMPTS: u32 = 40;
-
-#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-#[wasm_bindgen]
-pub async fn serve_event() {
-    let mut retry: Option<(StoreId, u32, u64)> = None;
-    while RUNNING.load(Ordering::Relaxed) {
-        process_event();
-        let timeout_due;
-        {
-            let slot: *mut Option<Queue> = &raw mut QUEUE;
-            // SAFETY: same as `process_event`; the reference is dropped before the `await`
-            // and taken again after it.
-            let (wanted, due) = unsafe { (*slot).as_mut() }.map_or((None, None), |queue| {
-                queue.fire_timeouts(now_in_ms());
-                flush(&queue.take_commands());
-                (queue.reopen_wanted(), queue.next_timeout())
-            });
-            timeout_due = due;
-            if let Some(id) = wanted {
-                retry = Some((id, 0, 0));
-            }
-            if let Some((id, attempts, due_in_ms)) = retry
-                && now_in_ms() >= due_in_ms
-            {
-                match Store::open(id, true).await {
-                    Err(FileStoreError::NoModificationAllowed(_)) if attempts < REOPEN_ATTEMPTS => {
-                        retry = Some((id, attempts + 1, now_in_ms() + REOPEN_INTERVAL_IN_MS));
-                    }
-                    opened => {
-                        retry = None;
-                        // SAFETY: same as above; nothing else borrows `QUEUE` across the `await`.
-                        if let Some(queue) = unsafe { (*slot).as_mut() } {
-                            queue.opened(id, opened);
-                            flush(&queue.take_commands());
-                        }
-                    }
-                }
-                continue;
-            }
-        }
-        let write = ARENA.get_write_count(Ring::EVENT);
-        if RUNNING.load(Ordering::Relaxed) && ARENA.get_read_count(Ring::EVENT) == write {
-            let due = [retry.map(|(_, _, due_in_ms)| due_in_ms), timeout_due];
-            let timeout_in_ns =
-                due.into_iter().flatten().min().map_or(-1, |due_in_ms| {
-                    (due_in_ms.saturating_sub(now_in_ms()) * 1_000_000) as i64
-                });
-            // SAFETY: `serve_event` only runs in the dedicated worker agent.
-            unsafe { ARENA.wait(Ring::EVENT, write, timeout_in_ns) };
-        }
-    }
-    let slot: *mut Option<Queue> = &raw mut QUEUE;
-    // SAFETY: same as `process_event`. `QUEUE` holds JS handles of this instance, so it is
-    // dropped here, not in the next worker's `Queue::start`.
-    drop(unsafe { (*slot).take() });
 }
 
 #[cfg(test)]
@@ -471,20 +321,20 @@ mod tests {
         let mut queue = new_queue();
         assert_eq!(origin_id(&queue), None);
 
-        queue.process(&button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main));
+        queue.process(
+            0,
+            &button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main),
+        );
         assert_eq!(origin_id(&queue), Some(section(1)));
 
-        queue.process(&button_frame(POINTER_UP, &section(1), 10.0, 1, 50.0, PointerButton::Main));
+        queue
+            .process(0, &button_frame(POINTER_UP, &section(1), 10.0, 1, 50.0, PointerButton::Main));
         assert_eq!(origin_id(&queue), Some(section(1)));
 
-        queue.process(&button_frame(
-            POINTER_DOWN,
-            &section(2),
-            30.0,
-            2,
-            1000.0,
-            PointerButton::Main,
-        ));
+        queue.process(
+            0,
+            &button_frame(POINTER_DOWN, &section(2), 30.0, 2, 1000.0, PointerButton::Main),
+        );
         assert_eq!(origin_id(&queue), Some(section(2)));
     }
 
@@ -492,15 +342,24 @@ mod tests {
     fn a_second_pointer_does_not_replace_the_origin() {
         let mut queue = new_queue();
 
-        queue.process(&button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main));
-        queue.process(&button_frame(POINTER_DOWN, &section(2), 200.0, 2, 5.0, PointerButton::Main));
+        queue.process(
+            0,
+            &button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main),
+        );
+        queue.process(
+            0,
+            &button_frame(POINTER_DOWN, &section(2), 200.0, 2, 5.0, PointerButton::Main),
+        );
         assert_eq!(origin_id(&queue), Some(section(1)));
     }
 
     #[test]
     fn a_recognized_gesture_is_returned_as_an_event() {
         let mut queue = new_queue();
-        queue.process(&button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main));
+        queue.process(
+            0,
+            &button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, PointerButton::Main),
+        );
 
         let Some(Event::Element(release)) = Event::decode(
             &mut &button_frame(POINTER_UP, &section(1), 10.0, 1, 50.0, PointerButton::Main)[..],
@@ -519,7 +378,7 @@ mod tests {
             let press = button_frame(POINTER_DOWN, &section(1), 10.0, 1, 0.0, button);
             let release = button_frame(POINTER_UP, &section(1), 10.0, 1, 50.0, button);
 
-            queue.process(&press);
+            queue.process(0, &press);
             assert_eq!(origin_id(&queue), None, "{button:?} started a sequence");
 
             let Some(Event::Element(release)) = Event::decode(&mut &release[..]) else {
@@ -531,18 +390,9 @@ mod tests {
     }
 
     #[test]
-    fn held_timeouts_leave_the_commands_and_fire_when_due() {
+    fn the_time_given_with_an_event_reaches_the_handler() {
         let mut queue = new_queue();
-        queue.take_commands();
-        queue.commands.push(Command::SetTimeout { request: 7, delay_in_ms: 50 });
-        queue.commands.push(Command::Persist);
-        queue.hold_timeouts(1_000);
-        assert!(matches!(queue.commands[..], [Command::Persist]));
-        assert_eq!(queue.next_timeout(), Some(1_050));
-        queue.fire_timeouts(1_049);
-        assert_eq!(queue.next_timeout(), Some(1_050));
-        queue.fire_timeouts(1_050);
-        assert_eq!(queue.next_timeout(), None);
+        queue.run(1_050, Event::Timeout(0));
         assert_eq!(queue.handler.now_in_ms, 1_050);
     }
 
@@ -556,21 +406,21 @@ mod tests {
         let japanese = Page::LanguageOption(Language::Ja).to_dom();
         let mut queue = new_queue();
 
-        queue.process(&button_frame(CLICK, &english, 0.0, 0, 0.0, PointerButton::Main));
+        queue.process(0, &button_frame(CLICK, &english, 0.0, 0, 0.0, PointerButton::Main));
         let [Command::SetAttribute { id: tagged, .. }, ..] = &queue.commands[..] else {
             panic!("not tagged");
         };
         assert_eq!(*tagged, Page::Html.to_dom());
         let redrawn = queue.commands.len();
 
-        queue.process(&[]);
+        queue.process(0, &[]);
         assert!(matches!(
             &queue.commands[..],
             [.., Command::Error { error: Error::Frame(FrameError::Decode) }]
         ));
         assert_eq!(queue.commands.len(), redrawn + 1);
 
-        queue.process(&button_frame(CLICK, &japanese, 0.0, 0, 0.0, PointerButton::Main));
+        queue.process(0, &button_frame(CLICK, &japanese, 0.0, 0, 0.0, PointerButton::Main));
         assert!(queue.events.is_empty());
 
         assert_eq!(queue.take_commands().len(), redrawn * 2 + 1);
@@ -598,7 +448,7 @@ mod tests {
 
         const CHANGE: u8 = 2;
         let import = Target::Import.to_dom();
-        queue.process(&button_frame(CHANGE, &import, 0.0, 0, 0.0, PointerButton::Main));
+        queue.process(0, &button_frame(CHANGE, &import, 0.0, 0, 0.0, PointerButton::Main));
         let request = match queue.take_commands().as_slice() {
             [Command::ReadFile { id, request, offset: 0 }] if *id == import => *request,
             commands => panic!("{commands:?}"),
@@ -608,7 +458,7 @@ mod tests {
         assert!(parts.len() > 1);
         let mut offset = 0;
         for part in &parts[..parts.len() - 1] {
-            queue.process(&file_part_frame(request, file.len(), part));
+            queue.process(0, &file_part_frame(request, file.len(), part));
             offset += part.len();
             assert!(!queue.handler.loaded());
             assert_eq!(
@@ -616,7 +466,7 @@ mod tests {
                 [Command::ReadFile { id: import.clone(), request, offset: offset as u32 }]
             );
         }
-        queue.process(&file_part_frame(request, file.len(), parts[parts.len() - 1]));
+        queue.process(0, &file_part_frame(request, file.len(), parts[parts.len() - 1]));
         assert_eq!(queue.handler.appointment_ids().len(), 1116);
     }
 
@@ -661,7 +511,7 @@ mod tests {
                     }
                 };
                 queue.take_commands();
-                queue.process(&frame);
+                queue.process(0, &frame);
                 assert!(queue.events.is_empty(), "seed {seed} step {step}");
             }
         }
@@ -672,10 +522,10 @@ mod tests {
         let mut queue = new_queue();
         assert!(queue.reopen_wanted().is_none());
         let id = StoreId { name: "x", version: VERSION };
-        queue.run(Event::StoreLost(id));
+        queue.run(0, Event::StoreLost(id));
         assert_eq!(queue.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", VERSION)));
         assert!(queue.reopen_wanted().is_none());
-        queue.opened(id, block_on(Store::open(id, true)));
+        queue.opened(0, id, block_on(Store::open(id, true)));
         assert!(queue.events.is_empty());
     }
 
@@ -686,25 +536,28 @@ mod tests {
         queue.take_commands();
         let id = StoreId { name: "x", version: VERSION };
 
-        queue.opened(id, Err(FileStoreError::NoModificationAllowed(String::new())));
+        queue.opened(0, id, Err(FileStoreError::NoModificationAllowed(String::new())));
         assert!(queue.take_commands().contains(&store::vacancy(id)));
         assert!(queue.reopen_wanted().is_none());
 
-        queue.run(Event::Vacancy { name: store::tenancy(StoreId { name: "y", version: VERSION }) });
+        queue.run(
+            0,
+            Event::Vacancy { name: store::tenancy(StoreId { name: "y", version: VERSION }) },
+        );
         assert!(queue.reopen_wanted().is_none());
 
-        queue.run(visibility(VisibilityState::Hidden));
-        queue.run(Event::Vacancy { name: store::tenancy(id) });
+        queue.run(0, visibility(VisibilityState::Hidden));
+        queue.run(0, Event::Vacancy { name: store::tenancy(id) });
         assert!(queue.reopen_wanted().is_none());
-        queue.run(visibility(VisibilityState::Visible));
+        queue.run(0, visibility(VisibilityState::Visible));
         assert_eq!(queue.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", VERSION)));
-        queue.run(visibility(VisibilityState::Hidden));
-        queue.run(visibility(VisibilityState::Visible));
-        queue.run(Event::Vacancy { name: store::tenancy(id) });
+        queue.run(0, visibility(VisibilityState::Hidden));
+        queue.run(0, visibility(VisibilityState::Visible));
+        queue.run(0, Event::Vacancy { name: store::tenancy(id) });
         assert!(queue.reopen_wanted().is_none());
 
         queue.take_commands();
-        queue.opened(id, block_on(Store::open(id, true)));
+        queue.opened(0, id, block_on(Store::open(id, true)));
         assert!(queue.take_commands().contains(&store::occupancy(id)));
     }
 
@@ -714,173 +567,9 @@ mod tests {
         queue.take_commands();
         let id = StoreId { name: "x", version: VERSION };
 
-        queue.opened(id, Err(FileStoreError::InvalidState(String::new())));
+        queue.opened(0, id, Err(FileStoreError::InvalidState(String::new())));
         assert!(!queue.take_commands().contains(&store::vacancy(id)));
-        queue.run(Event::Vacancy { name: store::tenancy(id) });
+        queue.run(0, Event::Vacancy { name: store::tenancy(id) });
         assert!(queue.reopen_wanted().is_none());
-    }
-
-    #[test]
-    fn timeouts_hold_set_timeout_and_fire_in_due_order() {
-        let mut timeouts = Timeouts::new();
-        assert_eq!(timeouts.next_due(), None);
-        let mut commands = vec![
-            Command::SetTimeout { request: 1, delay_in_ms: 300 },
-            Command::Persist,
-            Command::SetTimeout { request: 2, delay_in_ms: 100 },
-            Command::Reload,
-            Command::SetTimeout { request: 3, delay_in_ms: 100 },
-        ];
-        timeouts.hold(&mut commands, 1_000);
-        assert!(matches!(commands[..], [Command::Persist, Command::Reload]));
-        assert_eq!(timeouts.next_due(), Some(1_100));
-        assert!(timeouts.take_due(1_099).is_empty());
-        assert_eq!(timeouts.take_due(1_100), [2, 3]);
-        assert_eq!(timeouts.next_due(), Some(1_300));
-        let mut commands = vec![Command::SetTimeout { request: 4, delay_in_ms: 0 }];
-        timeouts.hold(&mut commands, 1_200);
-        assert!(commands.is_empty());
-        assert_eq!(timeouts.take_due(5_000), [4, 1]);
-        assert_eq!(timeouts.next_due(), None);
-    }
-}
-
-#[cfg(all(test, target_arch = "wasm32", target_feature = "atomics"))]
-mod worker_tests {
-    use alloc::string::String;
-
-    use js_sys::{Array, Function, Object, Promise, Reflect, global};
-    use wasm_bindgen::{JsCast, JsValue, closure::Closure, memory, module};
-    use wasm_bindgen_futures::JsFuture;
-    use wasm_bindgen_test::wasm_bindgen_test;
-    use web_sys::{
-        Blob, BlobPropertyBag, ErrorEvent, MessageEvent, Url, Worker, WorkerGlobalScope,
-        WorkerOptions, WorkerType,
-    };
-
-    use super::*;
-    use crate::{arena::initialize, host::js};
-
-    const RESTARTS: u32 = 4;
-    const TIMEOUT_IN_MS: i32 = 20_000;
-
-    const PROBE: &str = "
-const instantiate = WebAssembly.instantiate;
-let exports = null;
-WebAssembly.instantiate = async (...args) => {
-    const result = await instantiate(...args);
-    exports = (result.instance ?? result).exports;
-    return result;
-};
-const post = self.postMessage.bind(self);
-self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_alloc.value });
-";
-
-    #[wasm_bindgen]
-    extern "C" {
-        #[wasm_bindgen(thread_local_v2, js_namespace = ["import", "meta"], js_name = url)]
-        static SCRIPT_URL: String;
-    }
-
-    fn set(target: &JsValue, key: &str, value: &JsValue) {
-        Reflect::set(target, &JsValue::from_str(key), value).unwrap();
-    }
-
-    fn spawn() -> Worker {
-        let parts = Array::of2(
-            &JsValue::from_str(PROBE),
-            &JsValue::from_str(include_str!("../distribution/worker.js")),
-        );
-        let property = BlobPropertyBag::new();
-        property.set_type("text/javascript");
-        let blob = Blob::new_with_str_sequence_and_options(&parts, &property).unwrap();
-        let options = WorkerOptions::new();
-        options.set_type(WorkerType::Module);
-        let worker =
-            Worker::new_with_options(&Url::create_object_url_with_blob(&blob).unwrap(), &options)
-                .unwrap();
-
-        let payload = Object::new();
-        set(&payload, "module", &module());
-        set(&payload, "memory", &memory());
-        let environment = Array::new();
-        environment.push(&JsValue::FALSE);
-        environment.push(&JsValue::from_f64(1024.0));
-        environment.push(&JsValue::from_f64(768.0));
-        environment.push(&JsValue::from_f64(16.0));
-        environment.push(&JsValue::bigint_from_str("0"));
-        environment.push(&JsValue::from_f64(0.0));
-        environment.push(&JsValue::from_str("light"));
-        environment.push(&JsValue::from_str(""));
-        environment.push(&JsValue::from_f64(2.0));
-        set(&payload, "environment", &environment);
-        set(&payload, "app_url", &JsValue::from_str(&SCRIPT_URL.with(String::clone)));
-        let message = Object::new();
-        set(&message, "type", &JsValue::from_str("start"));
-        set(&message, "payload", &payload);
-        worker.post_message(&message).unwrap();
-        worker
-    }
-
-    async fn receive(worker: &Worker, kind: &'static str, restart: u32) -> f64 {
-        let promise = Promise::new(&mut |resolve: Function, reject: Function| {
-            let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-                let data = event.data();
-                let found = Reflect::get(&data, &JsValue::from_str("type")).unwrap();
-                if found.as_string().as_deref() == Some(kind) {
-                    resolve.call1(&JsValue::NULL, &data).unwrap();
-                }
-            });
-            let on_error = {
-                let reject = reject.clone();
-                Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
-                    event.prevent_default();
-                    reject.call1(&JsValue::NULL, &JsValue::from_str(&event.message())).unwrap();
-                })
-            };
-            worker
-                .add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref())
-                .unwrap();
-            worker
-                .add_event_listener_with_callback("error", on_error.as_ref().unchecked_ref())
-                .unwrap();
-            on_message.forget();
-            on_error.forget();
-            global()
-                .unchecked_into::<WorkerGlobalScope>()
-                .set_timeout_with_callback_and_timeout_and_arguments_0(&reject, TIMEOUT_IN_MS)
-                .unwrap();
-        });
-        let message = JsFuture::from(promise)
-            .await
-            .unwrap_or_else(|error| panic!("restart {restart}: no {kind}: {error:?}"));
-        Reflect::get(&message, &JsValue::from_str("stack_alloc")).unwrap().as_f64().unwrap()
-    }
-
-    fn emit_event(frame: &[u8]) {
-        assert!(ARENA.write_ring(Ring::EVENT, frame));
-        ARENA.notify(Ring::EVENT);
-    }
-
-    #[wasm_bindgen_test]
-    async fn every_worker_ends_on_page_hide_freeing_its_stack_and_queue() {
-        let slot: *mut Option<Queue> = &raw mut QUEUE;
-        initialize();
-        // SAFETY: same as `process_event`; no worker is running yet.
-        if unsafe { (*slot).is_some() } {
-            emit_event(&[js::event("WINDOW_PAGE_HIDE")]);
-            process_event();
-        }
-        // SAFETY: same as above.
-        drop(unsafe { (*slot).take() });
-
-        for restart in 0..RESTARTS {
-            let worker = spawn();
-            assert_ne!(receive(&worker, "ready", restart).await, 0.0, "restart {restart}");
-            emit_event(&[js::event("WINDOW_PAGE_HIDE")]);
-            assert_eq!(receive(&worker, "done", restart).await, 0.0, "restart {restart}");
-            // SAFETY: same as `process_event`; the worker has ended.
-            assert!(unsafe { (*slot).is_none() }, "restart {restart}");
-        }
     }
 }

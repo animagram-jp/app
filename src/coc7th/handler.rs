@@ -551,9 +551,9 @@ mod tests {
         Output,
         arena::{ARENA, Ring, initialize},
         coc7th::page::Page,
-        host::{EventType, js},
+        host::{EventType, js, process_event},
         object::ToastPart,
-        queue::{Queue, process_event},
+        queue::Queue,
     };
 
     const CLICK: u8 = 3;
@@ -563,6 +563,7 @@ mod tests {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
         Queue::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
+        process_event();
         while ARENA.read_ring(Ring::COMMAND, |_| ()).is_some() {}
 
         let mut frame = Vec::new();

@@ -81,8 +81,8 @@ fn panic(info: &PanicInfo) -> ! {
     use core::arch::wasm32::unreachable;
 
     use crate::{
-        arena::{PanicError, emit, report_error},
-        host::Command,
+        arena::PanicError,
+        host::{Command, emit, report_error},
     };
 
     let location = match info.location() {

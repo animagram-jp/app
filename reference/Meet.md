@@ -208,7 +208,7 @@ host.jsの識別子は、Rustのvariantのパスから決まる。`host::js::add
 
 | ビルド | `SetTimeout`の実行 |
 |-|-|
-| shared memory(dedicated worker agent) | `Queue::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`queue::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をdedicated worker agent内で処理する |
+| shared memory(dedicated worker agent) | `host::serve`が`SetTimeout`をコマンド列から抜いて`Timer`に入れ、`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をdedicated worker agent内で処理する |
 | それ以外(window agent) | host.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
 
 window agentの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。dedicated worker agentの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。
@@ -261,7 +261,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 | `host`のdocテスト | 上の「名前の照合」と、`SDP_TYPE` / `CONNECTION_STATE`とhost.jsの一致 |
 | `host::event_frame_tests` | `ConnectionEvent`4種のフレームの復号と、途中で切れたフレームの拒否 |
 | `host::wire_tests::commands_encode_to_their_documented_layouts` | `ConnectionCommand`6種のフレームのバイト列 |
-| `app::tests::timeouts_*`、`app::tests::held_timeouts_*` | `Timeouts`の保持と発火順 |
+| `host::timer_tests` | `Timer`の保持と発火順 |
 
 シミュレーションは、最初の120秒に次を乱数で起こし、その後240秒は何も起こさずに、全ての組が`open`で、偽ホスト上でも相互に開いており、`Meet`の持つ接続と偽ホストの接続が一致することを確かめる。続けて0、1、`DATA_SIZE_MAX - 1`、`DATA_SIZE_MAX`、`MESSAGE_SIZE_MAX`バイトのメッセージを全方向に送り、届いた内容と順序を照合する。
 
@@ -287,7 +287,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 
 偽ホストは、両側が自分のdescriptionを作り、互いのdescriptionを持ち、互いのcandidateを1件以上受け取った時点で開く。
 
-リング、dedicated worker agent内の`Timeouts`の発火(`serve_event`)、`Connection`を通す自動テストは無い。
+リング、dedicated worker agent内の`Timer`の発火(`host::serve`)、`Connection`を通す自動テストは無い。
 
 ## 未達成
 
