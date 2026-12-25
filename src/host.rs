@@ -1,24 +1,52 @@
 use alloc::{string::String, vec::Vec};
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+use core::sync::atomic::Ordering;
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
     fmt::Debug,
     marker::Copy,
+    mem::size_of,
     option::Option::{self, None, Some},
-    primitive::{bool, char, f32, f64, i32, str, u8, u16, u32},
+    primitive::{bool, char, f32, f64, i32, str, u8, u16, u32, u64, usize},
+    sync::atomic::AtomicBool,
 };
 
 use arbitrary_int::{traits::Integer, u1, u2};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::wasm_bindgen;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+use crate::file_store::{FileStoreError, Mount, StoreId};
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+use crate::queue::Store;
 use crate::{
-    Error, Input, Output, bit,
-    event::{ConnectionEvent, Event, ResponseChunk, VisualViewportEvent, WindowEvent},
+    Error, Input, Output,
+    arena::{ARENA, ArenaError, Ring},
+    bit,
+    event::{
+        BODY_SIZE_MAX, ConnectionEvent, Event, FileEvent, Response, VisualViewportEvent,
+        WindowEvent,
+    },
+    queue::Queue,
 };
+
+pub const FETCH_SIZE_MAX: usize = size_of::<u8>()
+    + size_of::<u32>()
+    + size_of::<u8>()
+    + size_of::<u16>()
+    + u16::MAX as usize
+    + size_of::<u16>()
+    + BODY_SIZE_MAX;
+pub const RESPONSE_SIZE_MAX: usize =
+    size_of::<u8>() + size_of::<u32>() + size_of::<u16>() + size_of::<u16>() + BODY_SIZE_MAX;
 
 // === send commands ===
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
+    Error { error: Error },
+    Reload,
     SetText { id: dom::Id, value: String },
     SetValue { id: dom::Id, value: String },
     SetAttribute { id: dom::Id, attribute: Attribute, value: String },
@@ -31,18 +59,16 @@ pub enum Command {
     Close { id: dom::Id },
     Focus { id: dom::Id },
     JsFn { id: dom::Id, name: FnName },
-    Fetch { request: u32, method: Method, path: String, body: Vec<u8> },
-    Reload,
-    Error { error: Error },
-    ReadFile { id: dom::Id, request: u32 },
+    ReadFile { id: dom::Id, request: u32, offset: u32 },
     SetQueryParameter { value: String },
     SetTimeout { request: u32, delay_in_ms: u32 },
+    Fetch { request: u32, method: Method, path: String, body: Vec<u8> },
     Persist,
+    Occupancy { name: String },
+    Vacancy { name: String },
     CreateCredential { request: u32, user: Vec<u8>, name: String, salt: Vec<u8> },
     GetCredential { request: u32, allow: Vec<Vec<u8>>, salt: Vec<u8> },
     Connection { connection: u32, command: ConnectionCommand },
-    Occupancy { name: String },
-    Vacancy { name: String },
 }
 
 #[derive(Debug, PartialEq)]
@@ -121,14 +147,13 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
         .collect()
 }
 
-/// init.js::Command.IDENTIFIER
+/// host.js::Command.IDENTIFIER
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use std::collections::BTreeSet;
 /// # use app::{
-/// #     Error, Output,
-/// #     event::EventError,
+/// #     Error, FrameError, Output,
 /// #     host::{
 /// #         Attribute, Candidate, ClassName, Command, ConnectionCommand, Description, FnName, Method,
 /// #         SdpType, StyleProperty, StyleValue, dom,
@@ -136,12 +161,14 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 /// # };
 /// macro_rules! address {
 ///     ($command:expr, $($pattern:pat),+ $(,)?) => {
-///         match $command { $($pattern => init_js::address(stringify!($pattern)),)+ }
+///         match $command { $($pattern => js::address(stringify!($pattern)),)+ }
 ///     };
 /// }
 /// fn name(command: &Command) -> String {
 ///     address!(
 ///         command,
+///         Command::Error { .. },
+///         Command::Reload,
 ///         Command::SetText { .. },
 ///         Command::SetValue { .. },
 ///         Command::SetAttribute { .. },
@@ -154,13 +181,13 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///         Command::Close { .. },
 ///         Command::Focus { .. },
 ///         Command::JsFn { .. },
-///         Command::Error { .. },
-///         Command::Fetch { .. },
-///         Command::Reload,
 ///         Command::ReadFile { .. },
 ///         Command::SetQueryParameter { .. },
 ///         Command::SetTimeout { .. },
+///         Command::Fetch { .. },
 ///         Command::Persist,
+///         Command::Occupancy { .. },
+///         Command::Vacancy { .. },
 ///         Command::CreateCredential { .. },
 ///         Command::GetCredential { .. },
 ///         Command::Connection { command: ConnectionCommand::Create { .. }, .. },
@@ -169,13 +196,13 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///         Command::Connection { command: ConnectionCommand::Candidate(_), .. },
 ///         Command::Connection { command: ConnectionCommand::Data(_), .. },
 ///         Command::Connection { command: ConnectionCommand::Discard, .. },
-///         Command::Occupancy { .. },
-///         Command::Vacancy { .. },
 ///     )
 /// }
 /// let id = dom::Id::new(&[(dom::Tag::Body, 0)]);
 /// let connection = |command| Command::Connection { connection: 0, command };
 /// let commands = [
+///     Command::Error { error: Error::Frame(FrameError::Decode) },
+///     Command::Reload,
 ///     Command::SetText { id: id.clone(), value: String::new() },
 ///     Command::SetValue { id: id.clone(), value: String::new() },
 ///     Command::SetAttribute { id: id.clone(), attribute: Attribute::Hidden, value: String::new() },
@@ -192,13 +219,13 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::Close { id: id.clone() },
 ///     Command::Focus { id: id.clone() },
 ///     Command::JsFn { id: id.clone(), name: FnName::ShowToast },
-///     Command::Error { error: Error::Event(EventError::Decode) },
-///     Command::Fetch { request: 0, method: Method::Get, path: String::new(), body: Vec::new() },
-///     Command::Reload,
-///     Command::ReadFile { id: id.clone(), request: 0 },
+///     Command::ReadFile { id: id.clone(), request: 0, offset: 0 },
 ///     Command::SetQueryParameter { value: String::new() },
 ///     Command::SetTimeout { request: 0, delay_in_ms: 0 },
+///     Command::Fetch { request: 0, method: Method::Get, path: String::new(), body: Vec::new() },
 ///     Command::Persist,
+///     Command::Occupancy { name: String::new() },
+///     Command::Vacancy { name: String::new() },
 ///     Command::CreateCredential { request: 0, user: Vec::new(), name: String::new(), salt: Vec::new() },
 ///     Command::GetCredential { request: 0, allow: Vec::new(), salt: Vec::new() },
 ///     connection(ConnectionCommand::Create { configuration: String::new() }),
@@ -214,16 +241,14 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     })),
 ///     connection(ConnectionCommand::Data(Vec::new())),
 ///     connection(ConnectionCommand::Discard),
-///     Command::Occupancy { name: String::new() },
-///     Command::Vacancy { name: String::new() },
 /// ];
-/// let names: Vec<_> = init_js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
+/// let names: Vec<_> = js::identifiers("Command").into_iter().map(|(name, _)| name).collect();
 /// assert_eq!(commands.iter().map(name).collect::<Vec<_>>(), names);
-/// assert_eq!(init_js::references("Command.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
+/// assert_eq!(js::references("Command.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
 /// for command in &commands {
 ///     let mut frame = Vec::new();
 ///     command.encode(&mut frame);
-///     assert_eq!(frame[0], init_js::command(&name(command)), "{}", name(command));
+///     assert_eq!(frame[0], js::command(&name(command)), "{}", name(command));
 /// }
 /// let functions: BTreeSet<String> = names
 ///     .iter()
@@ -231,107 +256,116 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     .map(str::to_lowercase)
 ///     .collect();
 /// let functions: BTreeSet<&str> = functions.iter().map(String::as_str).collect();
-/// assert!(functions.is_subset(&init_js::methods("Connection")));
-/// assert_eq!(init_js::references("Connection"), functions);
+/// assert!(functions.is_subset(&js::methods("Connection")));
+/// assert_eq!(js::references("Connection"), functions);
 /// ```
 impl Output for Command {
     fn encode(&self, frame: &mut Vec<u8>) {
         match *self {
-            Command::SetText { ref id, ref value } => {
+            Command::Error { ref error } => {
                 frame.push(1);
+                error.encode(frame);
+            }
+            Command::Reload => frame.push(2),
+            Command::SetText { ref id, ref value } => {
+                frame.push(3);
                 id.encode(frame);
                 str::encode(value, frame);
             }
             Command::SetValue { ref id, ref value } => {
-                frame.push(2);
+                frame.push(4);
                 id.encode(frame);
                 str::encode(value, frame);
             }
             Command::SetAttribute { ref id, attribute, ref value } => {
-                frame.push(3);
+                frame.push(5);
                 id.encode(frame);
                 attribute.encode(frame);
                 str::encode(value, frame);
             }
             Command::RemoveAttribute { ref id, attribute } => {
-                frame.push(4);
+                frame.push(6);
                 id.encode(frame);
                 attribute.encode(frame);
             }
             Command::AddClass { ref id, value } => {
-                frame.push(5);
+                frame.push(7);
                 id.encode(frame);
                 value.encode(frame);
             }
             Command::RemoveClass { ref id, value } => {
-                frame.push(6);
+                frame.push(8);
                 id.encode(frame);
                 value.encode(frame);
             }
             Command::SetStyle { ref id, property, ref value } => {
-                frame.push(7);
+                frame.push(9);
                 id.encode(frame);
                 property.encode(frame);
                 value.encode(frame);
             }
             Command::RemoveStyle { ref id, property } => {
-                frame.push(8);
+                frame.push(10);
                 id.encode(frame);
                 property.encode(frame);
             }
             Command::ShowModal { ref id } => {
-                frame.push(9);
-                id.encode(frame);
-            }
-            Command::Close { ref id } => {
-                frame.push(10);
-                id.encode(frame);
-            }
-            Command::Focus { ref id } => {
                 frame.push(11);
                 id.encode(frame);
             }
-            Command::JsFn { ref id, name } => {
+            Command::Close { ref id } => {
                 frame.push(12);
+                id.encode(frame);
+            }
+            Command::Focus { ref id } => {
+                frame.push(13);
+                id.encode(frame);
+            }
+            Command::JsFn { ref id, name } => {
+                frame.push(14);
                 id.encode(frame);
                 name.encode(frame);
             }
+            Command::ReadFile { ref id, request, offset } => {
+                frame.push(15);
+                id.encode(frame);
+                request.encode(frame);
+                offset.encode(frame);
+            }
+            Command::SetQueryParameter { ref value } => {
+                frame.push(16);
+                str::encode(value, frame);
+            }
+            Command::SetTimeout { request, delay_in_ms } => {
+                frame.push(17);
+                request.encode(frame);
+                delay_in_ms.encode(frame);
+            }
             Command::Fetch { request, method, ref path, ref body } => {
-                frame.push(14);
+                frame.push(18);
                 request.encode(frame);
                 method.encode(frame);
                 str::encode(path, frame);
                 <[u8]>::encode(body, frame);
             }
-            Command::Reload => frame.push(15),
-            Command::Error { ref error } => {
-                frame.push(13);
-                error.encode(frame);
-            }
-            Command::ReadFile { ref id, request } => {
-                frame.push(16);
-                id.encode(frame);
-                request.encode(frame);
-            }
-            Command::SetQueryParameter { ref value } => {
-                frame.push(17);
-                str::encode(value, frame);
-            }
-            Command::SetTimeout { request, delay_in_ms } => {
-                frame.push(18);
-                request.encode(frame);
-                delay_in_ms.encode(frame);
-            }
             Command::Persist => frame.push(19),
-            Command::CreateCredential { request, ref user, ref name, ref salt } => {
+            Command::Occupancy { ref name } => {
                 frame.push(20);
+                str::encode(name, frame);
+            }
+            Command::Vacancy { ref name } => {
+                frame.push(21);
+                str::encode(name, frame);
+            }
+            Command::CreateCredential { request, ref user, ref name, ref salt } => {
+                frame.push(22);
                 request.encode(frame);
                 <[u8]>::encode(user, frame);
                 str::encode(name, frame);
                 <[u8]>::encode(salt, frame);
             }
             Command::GetCredential { request, ref allow, ref salt } => {
-                frame.push(21);
+                frame.push(23);
                 request.encode(frame);
                 u16::try_from(allow.len()).expect("allow length exceeds u16").encode(frame);
                 for identity in allow {
@@ -341,12 +375,12 @@ impl Output for Command {
             }
             Command::Connection { connection, ref command } => {
                 frame.push(match *command {
-                    ConnectionCommand::Create { .. } => 22,
-                    ConnectionCommand::Negotiate => 23,
-                    ConnectionCommand::Description(_) => 24,
-                    ConnectionCommand::Candidate(_) => 25,
-                    ConnectionCommand::Data(_) => 26,
-                    ConnectionCommand::Discard => 27,
+                    ConnectionCommand::Create { .. } => 24,
+                    ConnectionCommand::Negotiate => 25,
+                    ConnectionCommand::Description(_) => 26,
+                    ConnectionCommand::Candidate(_) => 27,
+                    ConnectionCommand::Data(_) => 28,
+                    ConnectionCommand::Discard => 29,
                 });
                 connection.encode(frame);
                 match *command {
@@ -358,14 +392,6 @@ impl Output for Command {
                     ConnectionCommand::Data(ref data) => <[u8]>::encode(data, frame),
                     ConnectionCommand::Negotiate | ConnectionCommand::Discard => {}
                 }
-            }
-            Command::Occupancy { ref name } => {
-                frame.push(28);
-                str::encode(name, frame);
-            }
-            Command::Vacancy { ref name } => {
-                frame.push(29);
-                str::encode(name, frame);
             }
         }
     }
@@ -426,7 +452,7 @@ fn parse_hex(digits: &[u8]) -> Option<u8> {
 
 // === receive (element event) ===
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ElementEvent {
     pub event_type: EventType,
     pub id:         dom::Id,
@@ -450,12 +476,12 @@ bit::field! {
 }
 
 bit::composite! {
-    /// init.js::key_flags
+    /// host.js::key_flags
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::{bit::Composite, host::{Alt, Ctrl, Flags, Meta, PointerButton, Repeat, Shift}};
-    /// let body = init_js::function("key_flags");
+    /// let body = js::function("key_flags");
     /// let shifts: Vec<u32> = body
     ///     .split("<< ")
     ///     .skip(1)
@@ -514,13 +540,13 @@ impl ElementEvent {
 }
 
 crate::enumerate! {
-    /// init.js::POINTER_BUTTON
+    /// host.js::POINTER_BUTTON
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::PointerButton;
     /// # use arbitrary_int::u2;
-    /// let js = init_js::array("POINTER_BUTTON");
+    /// let js = js::array("POINTER_BUTTON");
     /// let mut sorted = js.clone();
     /// sorted.sort();
     /// for (i, name) in sorted.iter().enumerate() {
@@ -539,10 +565,10 @@ crate::enumerate! {
     }
 }
 
-/// init.js::ATTRIBUTE
+/// host.js::ATTRIBUTE
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::Attribute;
 /// let variants = [
 ///     (Attribute::AriaCurrent as usize, "aria-current"),
@@ -560,7 +586,7 @@ crate::enumerate! {
 ///     (Attribute::Src as usize, "src"),
 ///     (Attribute::Type as usize, "type"),
 /// ];
-/// let js = init_js::array("ATTRIBUTE");
+/// let js = js::array("ATTRIBUTE");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -585,16 +611,16 @@ pub enum Attribute {
     Type,
 }
 
-/// init.js::CLASS_NAME
+/// host.js::CLASS_NAME
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::ClassName;
 /// let variants = [
 ///     (ClassName::Hide as usize, "hide"),
 ///     (ClassName::Show as usize, "show"),
 /// ];
-/// let js = init_js::array("CLASS_NAME");
+/// let js = js::array("CLASS_NAME");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -607,10 +633,10 @@ pub enum ClassName {
     Show,
 }
 
-/// init.js::KEYWORD
+/// host.js::KEYWORD
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::Keyword;
 /// let variants = [
 ///     (Keyword::Default as usize, "default"),
@@ -620,7 +646,7 @@ pub enum ClassName {
 ///     (Keyword::NsResize as usize, "ns-resize"),
 ///     (Keyword::NwseResize as usize, "nwse-resize"),
 /// ];
-/// let js = init_js::array("KEYWORD");
+/// let js = js::array("KEYWORD");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -637,10 +663,10 @@ pub enum Keyword {
     NwseResize,
 }
 
-/// init.js::STYLE_PROPERTY
+/// host.js::STYLE_PROPERTY
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::StyleProperty;
 /// let variants = [
 ///     (StyleProperty::Background as usize, "background"),
@@ -653,7 +679,7 @@ pub enum Keyword {
 ///     (StyleProperty::Width as usize, "width"),
 ///     (StyleProperty::ZIndex as usize, "z-index"),
 /// ];
-/// let js = init_js::array("STYLE_PROPERTY");
+/// let js = js::array("STYLE_PROPERTY");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -673,10 +699,10 @@ pub enum StyleProperty {
     ZIndex,
 }
 
-/// init.js::UNIT
+/// host.js::UNIT
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::Unit;
 /// let variants = [
 ///     (Unit::Em as usize, "em"),
@@ -688,7 +714,7 @@ pub enum StyleProperty {
 ///     (Unit::Vmin as usize, "vmin"),
 ///     (Unit::Vw as usize, "vw"),
 /// ];
-/// let js = init_js::array("UNIT");
+/// let js = js::array("UNIT");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -707,10 +733,10 @@ pub enum Unit {
     Vw,
 }
 
-/// init.js::style_value
+/// host.js::style_value
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use std::collections::BTreeSet;
 /// # use app::{Output, host::{Keyword, StyleValue, Unit}};
 /// let values = [
@@ -729,7 +755,7 @@ pub enum Unit {
 ///         frame[0]
 ///     })
 ///     .collect();
-/// let cases: BTreeSet<u8> = init_js::namespace("style_value")
+/// let cases: BTreeSet<u8> = js::namespace("style_value")
 ///     .split("case ")
 ///     .skip(1)
 ///     .map(|rest| rest[..rest.find(':').unwrap()].parse().unwrap())
@@ -782,10 +808,10 @@ impl Output for StyleValue {
     }
 }
 
-/// init.js::JS_FN.NAME
+/// host.js::JS_FN.NAME
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::FnName;
 /// let variants = [
 ///     (FnName::CopyText as usize, "copy_text"),
@@ -795,7 +821,7 @@ impl Output for StyleValue {
 ///     (FnName::RequestFullscreen as usize, "request_fullscreen"),
 ///     (FnName::ShowToast as usize, "show_toast"),
 /// ];
-/// let js = init_js::member("JS_FN", "NAME");
+/// let js = js::member("JS_FN", "NAME");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -812,10 +838,10 @@ pub enum FnName {
     ShowToast,
 }
 
-/// init.js::METHOD
+/// host.js::METHOD
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use app::host::Method;
 /// let variants = [
 ///     (Method::Delete as usize, "DELETE"),
@@ -823,7 +849,7 @@ pub enum FnName {
 ///     (Method::Post as usize, "POST"),
 ///     (Method::Put as usize, "PUT"),
 /// ];
-/// let js = init_js::array("METHOD");
+/// let js = js::array("METHOD");
 /// assert_eq!(js[0], "");
 /// assert_eq!(js.len(), variants.len() + 1);
 /// for (value, name) in variants {
@@ -839,12 +865,12 @@ pub enum Method {
 }
 
 crate::enumerate! {
-    /// init.js::EVENT_TYPE
+    /// host.js::EVENT_TYPE
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::EventType;
-    /// let js = init_js::array("EVENT_TYPE");
+    /// let js = js::array("EVENT_TYPE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", EventType::from(i as u8)).to_lowercase(), name, "index {i}");
@@ -878,10 +904,10 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::KEY_NAME
+    /// host.js::KEY_NAME
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::KeyName;
     /// const SYMBOLS: [(&str, &str); 42] = [
     ///     ("Ampersand", "&"),
@@ -940,7 +966,7 @@ crate::enumerate! {
     ///         None => name,
     ///     }
     /// }
-    /// let js = init_js::array("KEY_NAME");
+    /// let js = js::array("KEY_NAME");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&key_string(KeyName::from(i as u8)), name, "index {i}");
@@ -1056,12 +1082,12 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::FULLSCREEN_EVENT
+    /// host.js::FULLSCREEN_EVENT
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::FullscreenEvent;
-    /// let js = init_js::array("FULLSCREEN_EVENT");
+    /// let js = js::array("FULLSCREEN_EVENT");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     let event = FullscreenEvent::from(i as u8);
@@ -1078,12 +1104,12 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::VISIBILITY_STATE
+    /// host.js::VISIBILITY_STATE
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::VisibilityState;
-    /// let js = init_js::array("VISIBILITY_STATE");
+    /// let js = js::array("VISIBILITY_STATE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", VisibilityState::from(i as u8)).to_lowercase(), name, "index {i}");
@@ -1099,18 +1125,18 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::CONNECTION_STATE
+    /// host.js::CONNECTION_STATE
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::ConnectionState;
-    /// let js = init_js::array("CONNECTION_STATE");
+    /// let js = js::array("CONNECTION_STATE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", ConnectionState::from(i as u8)).to_lowercase(), name, "index {i}");
     /// }
     /// assert_eq!(ConnectionState::from(js.len() as u8), ConnectionState::Other);
-    /// let emitted = init_js::literals("Event.IDENTIFIER.CONNECTION_STATE, ");
+    /// let emitted = js::literals("Event.IDENTIFIER.CONNECTION_STATE, ");
     /// assert_eq!(emitted, js[1..].iter().map(String::as_str).collect());
     /// ```
     pub ConnectionState(u8) {
@@ -1122,12 +1148,12 @@ crate::enumerate! {
 }
 
 crate::enumerate! {
-    /// init.js::SDP_TYPE
+    /// host.js::SDP_TYPE
     ///
     /// ```
-    /// # use app::host::init_js;
+    /// # use app::host::js;
     /// # use app::host::SdpType;
-    /// let js = init_js::array("SDP_TYPE");
+    /// let js = js::array("SDP_TYPE");
     /// assert_eq!(js[0], "");
     /// for (i, name) in js.iter().enumerate().skip(1) {
     ///     assert_eq!(&format!("{:?}", SdpType::from(i as u8)).to_lowercase(), name, "index {i}");
@@ -1143,17 +1169,17 @@ crate::enumerate! {
 
 // === receive (event frame) ===
 
-/// init.js::Event.IDENTIFIER
+/// host.js::Event.IDENTIFIER
 ///
 /// ```
-/// # use app::host::init_js;
+/// # use app::host::js;
 /// # use std::collections::BTreeSet;
-/// # use app::{Input, event::{ConnectionEvent, Event, VisualViewportEvent, WindowEvent}};
+/// # use app::{Input, event::{ConnectionEvent, Event, FileEvent, VisualViewportEvent, WindowEvent}};
 /// macro_rules! address {
 ///     ($event:expr, $($pattern:pat),+ $(,)?) => {
 ///         match $event {
-///             $($pattern => Some(init_js::address(stringify!($pattern))),)+
-///             Event::Gesture(_) | Event::Response(_) | Event::StoreLost(_) => None,
+///             $($pattern => Some(js::address(stringify!($pattern))),)+
+///             Event::Gesture(_) | Event::StoreLost(_) => None,
 ///         }
 ///     };
 /// }
@@ -1163,26 +1189,28 @@ crate::enumerate! {
 ///         Event::Element(_),
 ///         Event::Window(WindowEvent::Resize { .. }),
 ///         Event::Window(WindowEvent::Scroll { .. }),
-///         Event::Window(WindowEvent::Visibility { .. }),
-///         Event::ResponseChunk(_),
-///         Event::Window(WindowEvent::Fullscreen(_)),
 ///         Event::Window(WindowEvent::PageHide),
+///         Event::Window(WindowEvent::Visibility { .. }),
+///         Event::Window(WindowEvent::Fullscreen(_)),
+///         Event::VisualViewport(VisualViewportEvent::Resize { .. }),
+///         Event::VisualViewport(VisualViewportEvent::Scroll { .. }),
+///         Event::File { event: FileEvent::Part { .. }, .. },
+///         Event::File { event: FileEvent::Unreadable, .. },
 ///         Event::Timeout(_),
+///         Event::Response(_),
 ///         Event::Persistent,
 ///         Event::BestEffort,
+///         Event::Vacancy { .. },
 ///         Event::Connection { event: ConnectionEvent::Description(_), .. },
 ///         Event::Connection { event: ConnectionEvent::Candidate(_), .. },
 ///         Event::Connection { event: ConnectionEvent::Data(_), .. },
 ///         Event::Connection { event: ConnectionEvent::State(_), .. },
-///         Event::Vacancy { .. },
-///         Event::VisualViewport(VisualViewportEvent::Resize { .. }),
-///         Event::VisualViewport(VisualViewportEvent::Scroll { .. }),
 ///     )
 /// }
-/// let names: Vec<_> = init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
-/// assert_eq!(init_js::references("Event.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
+/// let names: Vec<_> = js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
+/// assert_eq!(js::references("Event.IDENTIFIER"), BTreeSet::from_iter(names.clone()));
 /// for expected in names {
-///     let mut frame = vec![init_js::event(expected)];
+///     let mut frame = vec![js::event(expected)];
 ///     frame.resize(64, 0);
 ///     let event = Event::decode(&mut &frame[..]).unwrap_or_else(|| panic!("{expected}"));
 ///     assert_eq!(name(&event).as_deref(), Some(expected));
@@ -1216,42 +1244,51 @@ impl Input<'_> for Event {
                 x_in_px: f32::decode(&mut input)? as f64,
                 y_in_px: f32::decode(&mut input)? as f64,
             }),
-            4 => Event::Window(WindowEvent::Visibility {
+            4 => Event::Window(WindowEvent::PageHide),
+            5 => Event::Window(WindowEvent::Visibility {
                 state: VisibilityState::from(u8::decode(&mut input)?),
-            }),
-            5 => Event::ResponseChunk(ResponseChunk {
-                request: Input::decode(&mut input)?,
-                status:  Input::decode(&mut input)?,
-                last:    u8::decode(&mut input)? != 0,
-                bytes:   Input::decode(&mut input)?,
             }),
             6 => Event::Window(WindowEvent::Fullscreen(FullscreenEvent::from(u8::decode(
                 &mut input,
             )?))),
-            8 => Event::Window(WindowEvent::PageHide),
-            9 => Event::Timeout(Input::decode(&mut input)?),
-            10 => Event::Persistent,
-            11 => Event::BestEffort,
-            12..=15 => {
-                let connection = Input::decode(&mut input)?;
-                let event = match identifier {
-                    12 => ConnectionEvent::Description(Input::decode(&mut input)?),
-                    13 => ConnectionEvent::Candidate(Input::decode(&mut input)?),
-                    14 => ConnectionEvent::Data(Input::decode(&mut input)?),
-                    _ => ConnectionEvent::State(ConnectionState::from(u8::decode(&mut input)?)),
-                };
-                Event::Connection { connection, event }
-            }
-            16 => Event::Vacancy { name: Input::decode(&mut input)? },
-            17 => Event::VisualViewport(VisualViewportEvent::Resize {
+            7 => Event::VisualViewport(VisualViewportEvent::Resize {
                 width_in_px:  f32::decode(&mut input)? as f64,
                 height_in_px: f32::decode(&mut input)? as f64,
                 scale:        f32::decode(&mut input)? as f64,
             }),
-            18 => Event::VisualViewport(VisualViewportEvent::Scroll {
+            8 => Event::VisualViewport(VisualViewportEvent::Scroll {
                 x_in_px: f32::decode(&mut input)? as f64,
                 y_in_px: f32::decode(&mut input)? as f64,
             }),
+            9 => Event::File {
+                request: Input::decode(&mut input)?,
+                event:   FileEvent::Part {
+                    size:  Input::decode(&mut input)?,
+                    bytes: Input::decode(&mut input)?,
+                },
+            },
+            10 => {
+                Event::File { request: Input::decode(&mut input)?, event: FileEvent::Unreadable }
+            }
+            11 => Event::Timeout(Input::decode(&mut input)?),
+            12 => Event::Response(Response {
+                request: Input::decode(&mut input)?,
+                status:  Input::decode(&mut input)?,
+                body:    Input::decode(&mut input)?,
+            }),
+            13 => Event::Persistent,
+            14 => Event::BestEffort,
+            15 => Event::Vacancy { name: Input::decode(&mut input)? },
+            16..=19 => {
+                let connection = Input::decode(&mut input)?;
+                let event = match identifier {
+                    16 => ConnectionEvent::Description(Input::decode(&mut input)?),
+                    17 => ConnectionEvent::Candidate(Input::decode(&mut input)?),
+                    18 => ConnectionEvent::Data(Input::decode(&mut input)?),
+                    _ => ConnectionEvent::State(ConnectionState::from(u8::decode(&mut input)?)),
+                };
+                Event::Connection { connection, event }
+            }
             _ => return None,
         };
         *source = input;
@@ -1264,7 +1301,7 @@ mod event_frame_tests {
     use alloc::vec::Vec;
     use core::matches;
 
-    use super::{init_js, *};
+    use super::{js, *};
     use crate::{
         Rng,
         event::{Event, VisualViewportEvent, WindowEvent},
@@ -1305,8 +1342,7 @@ mod event_frame_tests {
 
     #[test]
     fn random_frames_decode_to_their_fields_and_every_proper_prefix_is_rejected() {
-        let names: Vec<_> =
-            init_js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
+        let names: Vec<_> = js::identifiers("Event").into_iter().map(|(name, _)| name).collect();
         for seed in 0..500 {
             let mut rng = Rng::new(seed);
             match names[rng.below(names.len())] {
@@ -1319,7 +1355,7 @@ mod event_frame_tests {
                     let (time, pointer) =
                         (rng.next_u64() as i32 as f64 / 4.0, rng.next_u64() as u32);
                     let frame = pack(
-                        init_js::event("ELEMENT"),
+                        js::event("ELEMENT"),
                         &[
                             &|f| f.push(kind),
                             &|f| id.encode(f),
@@ -1356,7 +1392,7 @@ mod event_frame_tests {
                 }
                 name @ ("WINDOW_RESIZE" | "WINDOW_SCROLL") => {
                     let (a, b) = (float(&mut rng), float(&mut rng));
-                    let frame = pack(init_js::event(name), &[&|f| a.encode(f), &|f| b.encode(f)]);
+                    let frame = pack(js::event(name), &[&|f| a.encode(f), &|f| b.encode(f)]);
                     assert_decodes_only_whole(&frame, seed);
                     let (a, b) = (f64::from(a), f64::from(b));
                     match decode_event(&frame) {
@@ -1375,7 +1411,7 @@ mod event_frame_tests {
                 }
                 "WINDOW_VISIBILITY" => {
                     let state = rng.next_u64() as u8;
-                    let frame = pack(init_js::event("WINDOW_VISIBILITY"), &[&|f| f.push(state)]);
+                    let frame = pack(js::event("WINDOW_VISIBILITY"), &[&|f| f.push(state)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Window(WindowEvent::Visibility { state: decoded })) =
                         decode_event(&frame)
@@ -1386,7 +1422,7 @@ mod event_frame_tests {
                 }
                 "WINDOW_FULLSCREEN" => {
                     let event = rng.next_u64() as u8;
-                    let frame = pack(init_js::event("WINDOW_FULLSCREEN"), &[&|f| f.push(event)]);
+                    let frame = pack(js::event("WINDOW_FULLSCREEN"), &[&|f| f.push(event)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Window(WindowEvent::Fullscreen(decoded))) =
                         decode_event(&frame)
@@ -1395,29 +1431,53 @@ mod event_frame_tests {
                     };
                     assert_eq!(decoded, FullscreenEvent::from(event), "seed {seed}");
                 }
-                "RESPONSE_CHUNK" => {
-                    let (request, status, last) =
-                        (rng.next_u64() as u32, rng.next_u64() as u16, rng.next_u64() as u8);
+                "RESPONSE" => {
+                    let (request, status) = (rng.next_u64() as u32, rng.next_u64() as u16);
                     let length = rng.below(40);
                     let bytes = rng.bytes(length);
                     let frame = pack(
-                        init_js::event("RESPONSE_CHUNK"),
-                        &[&|f| request.encode(f), &|f| status.encode(f), &|f| f.push(last), &|f| {
+                        js::event("RESPONSE"),
+                        &[&|f| request.encode(f), &|f| status.encode(f), &|f| {
                             <[u8]>::encode(&bytes, f)
                         }],
                     );
                     assert_decodes_only_whole(&frame, seed);
-                    let Some(Event::ResponseChunk(chunk)) = decode_event(&frame) else {
-                        panic!("seed {seed}: not a response chunk");
+                    let Some(Event::Response(response)) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a response");
                     };
                     assert_eq!(
-                        (chunk.request, chunk.status, chunk.last, chunk.bytes),
-                        (request, status, last != 0, bytes)
+                        (response.request, response.status, response.body),
+                        (request, status, bytes)
                     );
+                }
+                "FILE_PART" => {
+                    let (request, size) = (rng.next_u64() as u32, rng.next_u64() as u32);
+                    let length = rng.below(40);
+                    let bytes = rng.bytes(length);
+                    let frame = pack(
+                        js::event("FILE_PART"),
+                        &[&|f| request.encode(f), &|f| size.encode(f), &|f| {
+                            <[u8]>::encode(&bytes, f)
+                        }],
+                    );
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::File { request: decoded, event }) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a file part");
+                    };
+                    assert_eq!((decoded, event), (request, FileEvent::Part { size, bytes }));
+                }
+                "FILE_UNREADABLE" => {
+                    let request = rng.next_u64() as u32;
+                    let frame = pack(js::event("FILE_UNREADABLE"), &[&|f| request.encode(f)]);
+                    assert_decodes_only_whole(&frame, seed);
+                    let Some(Event::File { request: decoded, event }) = decode_event(&frame) else {
+                        panic!("seed {seed}: not a file event");
+                    };
+                    assert_eq!((decoded, event), (request, FileEvent::Unreadable));
                 }
                 "TIMEOUT" => {
                     let request = rng.next_u64() as u32;
-                    let frame = pack(init_js::event("TIMEOUT"), &[&|f| request.encode(f)]);
+                    let frame = pack(js::event("TIMEOUT"), &[&|f| request.encode(f)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Timeout(decoded)) = decode_event(&frame) else {
                         panic!("seed {seed}: not a timeout");
@@ -1425,22 +1485,22 @@ mod event_frame_tests {
                     assert_eq!(decoded, request);
                 }
                 "WINDOW_PAGE_HIDE" => assert!(matches!(
-                    decode_event(&[init_js::event("WINDOW_PAGE_HIDE")]),
+                    decode_event(&[js::event("WINDOW_PAGE_HIDE")]),
                     Some(Event::Window(WindowEvent::PageHide))
                 )),
                 "PERSISTENT" => assert!(matches!(
-                    decode_event(&[init_js::event("PERSISTENT")]),
+                    decode_event(&[js::event("PERSISTENT")]),
                     Some(Event::Persistent)
                 )),
                 "BEST_EFFORT" => assert!(matches!(
-                    decode_event(&[init_js::event("BEST_EFFORT")]),
+                    decode_event(&[js::event("BEST_EFFORT")]),
                     Some(Event::BestEffort)
                 )),
                 "CONNECTION_DESCRIPTION" => {
                     let (connection, sdp_type) = (rng.next_u64() as u32, rng.next_u64() as u8);
                     let sdp = rng.string();
                     let frame = pack(
-                        init_js::event("CONNECTION_DESCRIPTION"),
+                        js::event("CONNECTION_DESCRIPTION"),
                         &[&|f| connection.encode(f), &|f| f.push(sdp_type), &|f| {
                             str::encode(&sdp, f)
                         }],
@@ -1457,7 +1517,7 @@ mod event_frame_tests {
                     let (connection, media_line) = (rng.next_u64() as u32, rng.next_u64() as u16);
                     let (media_id, candidate) = (rng.string(), rng.string());
                     let frame = pack(
-                        init_js::event("CONNECTION_CANDIDATE"),
+                        js::event("CONNECTION_CANDIDATE"),
                         &[
                             &|f| connection.encode(f),
                             &|f| media_line.encode(f),
@@ -1478,7 +1538,7 @@ mod event_frame_tests {
                     let length = rng.below(40);
                     let data = rng.bytes(length);
                     let frame = pack(
-                        init_js::event("CONNECTION_DATA"),
+                        js::event("CONNECTION_DATA"),
                         &[&|f| connection.encode(f), &|f| <[u8]>::encode(&data, f)],
                     );
                     assert_decodes_only_whole(&frame, seed);
@@ -1491,7 +1551,7 @@ mod event_frame_tests {
                 "CONNECTION_STATE" => {
                     let (connection, state) = (rng.next_u64() as u32, rng.next_u64() as u8);
                     let frame = pack(
-                        init_js::event("CONNECTION_STATE"),
+                        js::event("CONNECTION_STATE"),
                         &[&|f| connection.encode(f), &|f| f.push(state)],
                     );
                     assert_decodes_only_whole(&frame, seed);
@@ -1503,7 +1563,7 @@ mod event_frame_tests {
                 }
                 "VACANCY" => {
                     let name = rng.string();
-                    let frame = pack(init_js::event("VACANCY"), &[&|f| str::encode(&name, f)]);
+                    let frame = pack(js::event("VACANCY"), &[&|f| str::encode(&name, f)]);
                     assert_decodes_only_whole(&frame, seed);
                     let Some(Event::Vacancy { name: decoded }) = decode_event(&frame) else {
                         panic!("seed {seed}: not a vacancy event");
@@ -1513,7 +1573,7 @@ mod event_frame_tests {
                 "VISUAL_VIEWPORT_RESIZE" => {
                     let (a, b, c) = (float(&mut rng), float(&mut rng), float(&mut rng));
                     let frame = pack(
-                        init_js::event("VISUAL_VIEWPORT_RESIZE"),
+                        js::event("VISUAL_VIEWPORT_RESIZE"),
                         &[&|f| a.encode(f), &|f| b.encode(f), &|f| c.encode(f)],
                     );
                     assert_decodes_only_whole(&frame, seed);
@@ -1533,7 +1593,7 @@ mod event_frame_tests {
                 "VISUAL_VIEWPORT_SCROLL" => {
                     let (a, b) = (float(&mut rng), float(&mut rng));
                     let frame = pack(
-                        init_js::event("VISUAL_VIEWPORT_SCROLL"),
+                        js::event("VISUAL_VIEWPORT_SCROLL"),
                         &[&|f| a.encode(f), &|f| b.encode(f)],
                     );
                     assert_decodes_only_whole(&frame, seed);
@@ -1555,11 +1615,23 @@ mod event_frame_tests {
     }
 
     #[test]
+    fn the_largest_response_is_the_response_size_limit() {
+        let body = alloc::vec![7; BODY_SIZE_MAX];
+        let frame = pack(
+            js::event("RESPONSE"),
+            &[&|f| 1u32.encode(f), &|f| 200u16.encode(f), &|f| <[u8]>::encode(&body, f)],
+        );
+        assert_eq!(frame.len(), RESPONSE_SIZE_MAX);
+        let Some(Event::Response(response)) = decode_event(&frame) else {
+            panic!("not a response");
+        };
+        assert_eq!(response.body, body);
+    }
+
+    #[test]
     fn arbitrary_bytes_never_panic_and_unknown_kinds_are_rejected() {
-        let known: Vec<u8> = init_js::identifiers("Event")
-            .into_iter()
-            .map(|(name, _)| init_js::event(name))
-            .collect();
+        let known: Vec<u8> =
+            js::identifiers("Event").into_iter().map(|(name, _)| js::event(name)).collect();
         for seed in 0..2000 {
             let mut rng = Rng::new(seed);
             let length = rng.below(80);
@@ -1589,12 +1661,12 @@ pub mod dom {
     use super::{Input, Output};
 
     crate::enumerate! {
-        /// init.js::TAG
+        /// host.js::TAG
         ///
         /// ```
-        /// # use app::host::init_js;
+        /// # use app::host::js;
         /// # use app::host::dom::Tag;
-        /// let js = init_js::array("TAG");
+        /// let js = js::array("TAG");
         /// assert_eq!(js[0], "");
         /// for (i, name) in js.iter().enumerate().skip(1) {
         ///     let tag = Tag::from(i as u8);
@@ -1721,16 +1793,357 @@ pub mod dom {
     }
 }
 
+pub fn now_in_ms() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    }
+}
+
+pub static mut QUEUE: Option<Queue> = None;
+pub static RUNNING: AtomicBool = AtomicBool::new(true);
+
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
+pub(crate) struct Timer(Vec<(u64, u32)>);
+
+#[cfg(any(test, all(target_arch = "wasm32", target_feature = "atomics")))]
+impl Timer {
+    pub(crate) const NONE: Self = Self(Vec::new());
+
+    pub(crate) fn hold(&mut self, commands: &mut Vec<Command>, now_in_ms: u64) {
+        commands.retain(|command| match *command {
+            Command::SetTimeout { request, delay_in_ms } => {
+                self.0.push((now_in_ms + u64::from(delay_in_ms), request));
+                false
+            }
+            _ => true,
+        });
+    }
+
+    pub(crate) fn due(&self) -> Option<u64> {
+        self.0.iter().map(|(due_in_ms, _)| *due_in_ms).min()
+    }
+
+    pub(crate) fn take(&mut self, now_in_ms: u64) -> Vec<u32> {
+        let mut due: Vec<(u64, u32)> =
+            self.0.extract_if(.., |(due_in_ms, _)| *due_in_ms <= now_in_ms).collect();
+        due.sort_by_key(|(due_in_ms, _)| *due_in_ms);
+        due.into_iter().map(|(_, request)| request).collect()
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+pub const REOPEN_INTERVAL_IN_MS: u64 = 250;
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+pub const REOPEN_ATTEMPTS: u32 = 40;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+#[wasm_bindgen]
+pub async fn serve() {
+    let mut timer = Timer::NONE;
+    let mut retry: Option<(StoreId, u32, u64)> = None;
+    while RUNNING.load(Ordering::Relaxed) {
+        {
+            let slot: *mut Option<Queue> = &raw mut QUEUE;
+            // SAFETY: same as `process_event`; the reference is dropped before the `await`
+            // and taken again after it.
+            let wanted = unsafe { (*slot).as_mut() }.and_then(|queue| {
+                let now_in_ms = now_in_ms();
+                ARENA.read_ring(Ring::EVENT, |frame| queue.process(now_in_ms, frame));
+                for request in timer.take(now_in_ms) {
+                    queue.run(now_in_ms, Event::Timeout(request));
+                }
+                let mut commands = queue.take_commands();
+                timer.hold(&mut commands, now_in_ms);
+                flush(&commands);
+                queue.reopen_wanted()
+            });
+            if let Some(id) = wanted {
+                retry = Some((id, 0, 0));
+            }
+            if let Some((id, attempts, due_in_ms)) = retry
+                && now_in_ms() >= due_in_ms
+            {
+                match Store::open(id, true).await {
+                    Err(FileStoreError::NoModificationAllowed(_)) if attempts < REOPEN_ATTEMPTS => {
+                        retry = Some((id, attempts + 1, now_in_ms() + REOPEN_INTERVAL_IN_MS));
+                    }
+                    opened => {
+                        retry = None;
+                        // SAFETY: same as above; nothing else borrows `QUEUE` across the `await`.
+                        if let Some(queue) = unsafe { (*slot).as_mut() } {
+                            let now_in_ms = now_in_ms();
+                            queue.opened(now_in_ms, id, opened);
+                            let mut commands = queue.take_commands();
+                            timer.hold(&mut commands, now_in_ms);
+                            flush(&commands);
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        let write = ARENA.get_write_count(Ring::EVENT);
+        if RUNNING.load(Ordering::Relaxed) && ARENA.get_read_count(Ring::EVENT) == write {
+            let due = [retry.map(|(_, _, due_in_ms)| due_in_ms), timer.due()];
+            let timeout_in_ns =
+                due.into_iter().flatten().min().map_or(-1, |due_in_ms| {
+                    (due_in_ms.saturating_sub(now_in_ms()) * 1_000_000) as i64
+                });
+            // SAFETY: `serve` only runs in the dedicated worker agent.
+            unsafe { ARENA.wait(Ring::EVENT, write, timeout_in_ns) };
+        }
+    }
+    let slot: *mut Option<Queue> = &raw mut QUEUE;
+    // SAFETY: same as `process_event`. `QUEUE` holds JS handles of this instance, so it is
+    // dropped here, not in the next worker's `Queue::start`.
+    drop(unsafe { (*slot).take() });
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn process_event() {
+    let slot: *mut Option<Queue> = &raw mut QUEUE;
+    // SAFETY: `QUEUE` is only touched from the single app thread, and the JS event loop
+    // calls the exported functions one at a time, so no other reference exists while
+    // this one is alive.
+    let Some(queue) = (unsafe { (*slot).as_mut() }) else {
+        return;
+    };
+    let now_in_ms = now_in_ms();
+    ARENA.read_ring(Ring::EVENT, |frame| queue.process(now_in_ms, frame));
+    flush(&queue.take_commands());
+}
+
+pub(crate) fn flush(commands: &[Command]) {
+    let mut frame = Vec::new();
+    let emitted = commands.iter().all(|command| {
+        frame.clear();
+        command.encode(&mut frame);
+        emit(&frame)
+    });
+    if !emitted {
+        report_error(Error::Arena(ArenaError::CommandOverflow));
+    }
+}
+
+pub fn emit(frame: &[u8]) -> bool {
+    assert!(
+        frame.len() <= FETCH_SIZE_MAX,
+        "command frame too large: {} > {}",
+        frame.len(),
+        FETCH_SIZE_MAX,
+    );
+    let written = ARENA.write_ring(Ring::COMMAND, frame);
+    #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+    ARENA.notify(Ring::COMMAND);
+    written
+}
+
+pub fn report_error(error: Error) {
+    let mut frame = Vec::new();
+    Command::Error { error }.encode(&mut frame);
+    let _ = emit(&frame);
+}
+
+#[cfg(test)]
+mod emit_tests {
+    use alloc::vec;
+
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "command frame too large")]
+    fn emit_panics_over_the_frame_limit() {
+        emit(&vec![0; FETCH_SIZE_MAX + 1]);
+    }
+}
+
+#[cfg(test)]
+mod timer_tests {
+    use alloc::vec;
+
+    use super::*;
+
+    #[test]
+    fn a_timer_holds_set_timeout_and_gives_the_requests_due_in_order() {
+        let mut timer = Timer::NONE;
+        assert_eq!(timer.due(), None);
+        let mut commands = vec![
+            Command::SetTimeout { request: 1, delay_in_ms: 300 },
+            Command::Persist,
+            Command::SetTimeout { request: 2, delay_in_ms: 100 },
+            Command::Reload,
+            Command::SetTimeout { request: 3, delay_in_ms: 100 },
+        ];
+        timer.hold(&mut commands, 1_000);
+        assert!(matches!(commands[..], [Command::Persist, Command::Reload]));
+        assert_eq!(timer.due(), Some(1_100));
+        assert!(timer.take(1_099).is_empty());
+        assert_eq!(timer.take(1_100), [2, 3]);
+        assert_eq!(timer.due(), Some(1_300));
+        let mut commands = vec![Command::SetTimeout { request: 4, delay_in_ms: 0 }];
+        timer.hold(&mut commands, 1_200);
+        assert!(commands.is_empty());
+        assert_eq!(timer.take(5_000), [4, 1]);
+        assert_eq!(timer.due(), None);
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32", target_feature = "atomics"))]
+mod worker_tests {
+    use alloc::string::String;
+
+    use js_sys::{Array, Function, Object, Promise, Reflect, global};
+    use wasm_bindgen::{JsCast, JsValue, closure::Closure, memory, module};
+    use wasm_bindgen_futures::JsFuture;
+    use wasm_bindgen_test::wasm_bindgen_test;
+    use web_sys::{
+        Blob, BlobPropertyBag, ErrorEvent, MessageEvent, Url, Worker, WorkerGlobalScope,
+        WorkerOptions, WorkerType,
+    };
+
+    use super::*;
+    use crate::arena::initialize;
+
+    const RESTARTS: u32 = 4;
+    const TIMEOUT_IN_MS: i32 = 20_000;
+
+    const PROBE: &str = "
+const instantiate = WebAssembly.instantiate;
+let exports = null;
+WebAssembly.instantiate = async (...args) => {
+    const result = await instantiate(...args);
+    exports = (result.instance ?? result).exports;
+    return result;
+};
+const post = self.postMessage.bind(self);
+self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_alloc.value });
+";
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(thread_local_v2, js_namespace = ["import", "meta"], js_name = url)]
+        static SCRIPT_URL: String;
+    }
+
+    fn set(target: &JsValue, key: &str, value: &JsValue) {
+        Reflect::set(target, &JsValue::from_str(key), value).unwrap();
+    }
+
+    fn spawn() -> Worker {
+        let parts = Array::of2(
+            &JsValue::from_str(PROBE),
+            &JsValue::from_str(include_str!("../distribution/worker.js")),
+        );
+        let property = BlobPropertyBag::new();
+        property.set_type("text/javascript");
+        let blob = Blob::new_with_str_sequence_and_options(&parts, &property).unwrap();
+        let options = WorkerOptions::new();
+        options.set_type(WorkerType::Module);
+        let worker =
+            Worker::new_with_options(&Url::create_object_url_with_blob(&blob).unwrap(), &options)
+                .unwrap();
+
+        let payload = Object::new();
+        set(&payload, "module", &module());
+        set(&payload, "memory", &memory());
+        let environment = Array::new();
+        environment.push(&JsValue::FALSE);
+        environment.push(&JsValue::from_f64(1024.0));
+        environment.push(&JsValue::from_f64(768.0));
+        environment.push(&JsValue::from_f64(16.0));
+        environment.push(&JsValue::bigint_from_str("0"));
+        environment.push(&JsValue::from_f64(0.0));
+        environment.push(&JsValue::from_str("light"));
+        environment.push(&JsValue::from_str(""));
+        environment.push(&JsValue::from_f64(2.0));
+        set(&payload, "environment", &environment);
+        set(&payload, "app_url", &JsValue::from_str(&SCRIPT_URL.with(String::clone)));
+        let message = Object::new();
+        set(&message, "type", &JsValue::from_str("start"));
+        set(&message, "payload", &payload);
+        worker.post_message(&message).unwrap();
+        worker
+    }
+
+    async fn receive(worker: &Worker, kind: &'static str, restart: u32) -> f64 {
+        let promise = Promise::new(&mut |resolve: Function, reject: Function| {
+            let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+                let data = event.data();
+                let found = Reflect::get(&data, &JsValue::from_str("type")).unwrap();
+                if found.as_string().as_deref() == Some(kind) {
+                    resolve.call1(&JsValue::NULL, &data).unwrap();
+                }
+            });
+            let on_error = {
+                let reject = reject.clone();
+                Closure::<dyn FnMut(ErrorEvent)>::new(move |event: ErrorEvent| {
+                    event.prevent_default();
+                    reject.call1(&JsValue::NULL, &JsValue::from_str(&event.message())).unwrap();
+                })
+            };
+            worker
+                .add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref())
+                .unwrap();
+            worker
+                .add_event_listener_with_callback("error", on_error.as_ref().unchecked_ref())
+                .unwrap();
+            on_message.forget();
+            on_error.forget();
+            global()
+                .unchecked_into::<WorkerGlobalScope>()
+                .set_timeout_with_callback_and_timeout_and_arguments_0(&reject, TIMEOUT_IN_MS)
+                .unwrap();
+        });
+        let message = JsFuture::from(promise)
+            .await
+            .unwrap_or_else(|error| panic!("restart {restart}: no {kind}: {error:?}"));
+        Reflect::get(&message, &JsValue::from_str("stack_alloc")).unwrap().as_f64().unwrap()
+    }
+
+    fn emit_event(frame: &[u8]) {
+        assert!(ARENA.write_ring(Ring::EVENT, frame));
+        ARENA.notify(Ring::EVENT);
+    }
+
+    #[wasm_bindgen_test]
+    async fn every_worker_ends_on_page_hide_freeing_its_stack_and_queue() {
+        let slot: *mut Option<Queue> = &raw mut QUEUE;
+        initialize();
+        // SAFETY: same as `process_event`; no worker is running yet.
+        if unsafe { (*slot).is_some() } {
+            emit_event(&[js::event("WINDOW_PAGE_HIDE")]);
+            process_event();
+        }
+        // SAFETY: same as above.
+        drop(unsafe { (*slot).take() });
+
+        for restart in 0..RESTARTS {
+            let worker = spawn();
+            assert_ne!(receive(&worker, "ready", restart).await, 0.0, "restart {restart}");
+            emit_event(&[js::event("WINDOW_PAGE_HIDE")]);
+            assert_eq!(receive(&worker, "done", restart).await, 0.0, "restart {restart}");
+            // SAFETY: same as `process_event`; the worker has ended.
+            assert!(unsafe { (*slot).is_none() }, "restart {restart}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod wire_tests {
     use alloc::{string::String, vec, vec::Vec};
 
     use super::*;
     use crate::{
-        Rng,
+        FrameError, Rng,
         arena::{ArenaError, PanicError},
         bit::Composite,
-        event::EventError,
     };
 
     fn id_bytes() -> [u8; 7] {
@@ -1873,10 +2286,21 @@ mod wire_tests {
     }
 
     #[test]
+    fn the_largest_fetch_is_the_fetch_size_limit() {
+        let fetch = Command::Fetch {
+            request: 1,
+            method:  Method::Post,
+            path:    "a".repeat(u16::MAX as usize),
+            body:    vec![7; BODY_SIZE_MAX],
+        };
+        assert_eq!(fetch.to_bytes().len(), FETCH_SIZE_MAX);
+    }
+
+    #[test]
     fn commands_encode_to_their_documented_layouts() {
         let id = header_button_3();
         let framed = |name: &str, tail: &[u8]| {
-            let mut frame = vec![init_js::command(name)];
+            let mut frame = vec![js::command(name)];
             frame.extend_from_slice(tail);
             frame
         };
@@ -1964,12 +2388,12 @@ mod wire_tests {
             with_id("JS_FN", &[6, 0])
         );
         assert_eq!(
-            encode(Command::Error { error: Error::Event(EventError::Decode) }),
-            framed("ERROR", &[2, 2, 0, 1, 0, 0, 0])
+            encode(Command::Error { error: Error::Frame(FrameError::Decode) }),
+            framed("ERROR", &[2, 1, 0, 1, 0, 6, 0, b'D', b'e', b'c', b'o', b'd', b'e'])
         );
         assert_eq!(
             encode(Command::Error { error: Error::Arena(ArenaError::CommandOverflow) }),
-            framed("ERROR", &[2, 1, 0, 1, 0, 0, 0])
+            framed("ERROR", &[2, 2, 0, 1, 0, 0, 0])
         );
         let panic = encode(Command::Error {
             error: Error::Panic(PanicError {
@@ -1980,8 +2404,8 @@ mod wire_tests {
         assert_eq!(&panic[..6], framed("ERROR", &[2, 3, 0, 1, 0]));
         assert_eq!(encode(Command::Reload), framed("RELOAD", &[]));
         assert_eq!(
-            encode(Command::ReadFile { id: id.clone(), request: 258 }),
-            with_id("READ_FILE", &[2, 1, 0, 0])
+            encode(Command::ReadFile { id: id.clone(), request: 258, offset: 65535 }),
+            with_id("READ_FILE", &[2, 1, 0, 0, 255, 255, 0, 0])
         );
         assert_eq!(
             encode(Command::SetQueryParameter { value: String::from("a=1") }),
@@ -2067,7 +2491,7 @@ mod wire_tests {
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
 #[doc(hidden)]
-pub mod init_js {
+pub mod js {
     use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
     use core::{
         option::Option::Some,
@@ -2076,7 +2500,7 @@ pub mod init_js {
 
     pub const SOURCE: &str = concat!(
         include_str!("../distribution/js/arena.js"),
-        include_str!("../distribution/init.js"),
+        include_str!("../distribution/host.js"),
     );
 
     fn after(head: &str) -> &'static str {

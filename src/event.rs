@@ -1,22 +1,22 @@
 use alloc::{string::String, vec, vec::Vec};
 use core::{
-    fmt::{self, Debug, Display, Formatter},
+    fmt::Debug,
     future::Future,
     option::Option,
-    primitive::{f64, i32, u8, u64},
+    primitive::{f64, i32, u8, u32, u64},
 };
 #[cfg(feature = "vault")]
 use core::{
     mem,
     option::Option::{None, Some},
-    primitive::{bool, str, u16, u32, usize},
+    primitive::{bool, str, u16, usize},
     result::Result::{self, Err, Ok},
 };
 
 use self::gesture::{Gesture, Pointer};
 use crate::{
-    ColorScheme, WireError,
-    file_store::{FileStore, FileStoreError, StoreId},
+    ColorScheme,
+    file_store::{FileStore, FileStoreError, Mount, StoreId},
     host::{
         Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
         VisibilityState,
@@ -31,29 +31,6 @@ use crate::{
     vault::{self, Root, VaultError},
 };
 
-#[derive(Debug, PartialEq)]
-pub enum EventError {
-    Decode,
-}
-
-impl Display for EventError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self)
-    }
-}
-
-impl WireError for EventError {
-    fn identifiers(&self, path: &mut Vec<u16>) {
-        match self {
-            EventError::Decode => path.push(1),
-        }
-    }
-
-    fn detail(&self) -> String {
-        String::new()
-    }
-}
-
 pub enum Event {
     /// DOM event whose target is an element.
     Element(ElementEvent),
@@ -61,18 +38,21 @@ pub enum Event {
     Gesture(Gesture),
     Window(WindowEvent),
     VisualViewport(VisualViewportEvent),
-    ResponseChunk(ResponseChunk),
+    File {
+        request: u32,
+        event:   FileEvent,
+    },
+    Timeout(u32),
     Response(Response),
     StoreLost(StoreId),
-    Timeout(u32),
     Persistent,
     BestEffort,
+    Vacancy {
+        name: String,
+    },
     Connection {
         connection: u32,
         event:      ConnectionEvent,
-    },
-    Vacancy {
-        name: String,
     },
 }
 
@@ -84,14 +64,15 @@ pub enum ConnectionEvent {
     State(ConnectionState),
 }
 
+#[derive(Debug, PartialEq)]
+pub enum FileEvent {
+    Part { size: u32, bytes: Vec<u8> },
+    Unreadable,
+}
+
 pub type Opened<S> = Result<<S as FileStore>::Handle, FileStoreError>;
 
-pub struct ResponseChunk {
-    pub request: u32,
-    pub status:  u16,
-    pub last:    bool,
-    pub bytes:   Vec<u8>,
-}
+pub const BODY_SIZE_MAX: usize = u16::MAX as usize;
 
 pub struct Response {
     pub request: u32,
@@ -269,6 +250,19 @@ fn get_credential(allow: Vec<Vec<u8>>) -> Command {
 
 pub trait Handler: Sized {
     type Store: FileStore;
+    fn find(id: StoreId) -> impl Future<Output = Result<StoreId, FileStoreError>>
+    where
+        Self::Store: Mount,
+    {
+        async move {
+            let versions = <Self::Store as Mount>::versions(id.name).await?;
+            let version = versions
+                .into_iter()
+                .rfind(|version| version.0[1..] == id.version.0[1..])
+                .unwrap_or(id.version);
+            Ok(StoreId { version, ..id })
+        }
+    }
     fn ready(
         viewport_width_in_px: f64,
         viewport_height_in_px: f64,
@@ -280,17 +274,12 @@ pub trait Handler: Sized {
     ) -> impl Future<Output = Self>;
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>);
     fn close(&self) -> Vec<Command>;
-    fn process_element(
-        &mut self,
-        event: &ElementEvent,
-        pointer: &Pointer,
-    ) -> (Vec<Event>, Vec<Command>);
+    fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>);
 
     fn process_gesture(
         &mut self,
         _gesture: &Gesture,
         _pointer: &Pointer,
-        _origin: Option<&ElementEvent>,
     ) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
@@ -303,6 +292,14 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
+    fn process_visibility(&mut self, _state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_fullscreen(&mut self, _event: FullscreenEvent) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
     fn process_visual_viewport(
         &mut self,
         _event: &VisualViewportEvent,
@@ -310,11 +307,11 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
-    fn process_visibility(&mut self, _state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
+    fn process_file(&mut self, _request: u32, _event: FileEvent) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
-    fn process_fullscreen(&mut self, _event: FullscreenEvent) -> (Vec<Event>, Vec<Command>) {
+    fn process_timeout(&mut self, _request: u32) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
@@ -330,11 +327,11 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
-    fn process_timeout(&mut self, _request: u32) -> (Vec<Event>, Vec<Command>) {
+    fn process_persistent(&mut self) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
-    fn process_persistent(&mut self) -> (Vec<Event>, Vec<Command>) {
+    fn process_best_effort(&mut self) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
@@ -343,10 +340,6 @@ pub trait Handler: Sized {
         _connection: u32,
         _event: ConnectionEvent,
     ) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    fn process_best_effort(&mut self) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
@@ -516,6 +509,141 @@ pub trait Handler: Sized {
     }
 }
 
+pub mod file {
+    use alloc::{vec, vec::Vec};
+    use core::{
+        option::Option::{self, None, Some},
+        primitive::{u8, u32, usize},
+    };
+
+    use crate::{
+        event::FileEvent,
+        host::{Command, dom},
+    };
+
+    #[derive(Debug, PartialEq)]
+    pub enum Progress {
+        Pending(Vec<Command>),
+        Complete(Vec<u8>),
+        Unreadable,
+    }
+
+    pub struct Read {
+        request: u32,
+        bytes:   Option<Vec<u8>>,
+    }
+
+    impl Read {
+        pub const NONE: Self = Self { request: 0, bytes: None };
+
+        pub fn start(&mut self, id: dom::Id) -> Command {
+            self.request = self.request.wrapping_add(1);
+            self.bytes = Some(Vec::new());
+            Command::ReadFile { id, request: self.request, offset: 0 }
+        }
+
+        pub fn process(&mut self, id: dom::Id, request: u32, event: FileEvent) -> Progress {
+            let Some(bytes) = self.bytes.as_mut().filter(|_| request == self.request) else {
+                return Progress::Pending(vec![]);
+            };
+            let FileEvent::Part { size, bytes: part } = event else {
+                self.bytes = None;
+                return Progress::Unreadable;
+            };
+            bytes.extend_from_slice(&part);
+            if bytes.len() >= size as usize {
+                return Progress::Complete(self.bytes.take().unwrap_or_default());
+            }
+            if part.is_empty() {
+                self.bytes = None;
+                return Progress::Unreadable;
+            }
+            Progress::Pending(vec![Command::ReadFile { id, request, offset: bytes.len() as u32 }])
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::Rng;
+
+        fn id() -> dom::Id {
+            dom::Id::new(&[(dom::Tag::Main, 0), (dom::Tag::Input, 1)])
+        }
+
+        fn start(read: &mut Read) -> u32 {
+            match read.start(id()) {
+                Command::ReadFile { request, offset: 0, .. } => request,
+                command => panic!("{command:?}"),
+            }
+        }
+
+        fn part(size: usize, bytes: &[u8]) -> FileEvent {
+            FileEvent::Part { size: size as u32, bytes: bytes.to_vec() }
+        }
+
+        #[test]
+        fn parts_are_joined_in_order_until_the_size_is_reached() {
+            for seed in 0..200 {
+                let mut rng = Rng::new(seed);
+                let length = rng.below(200);
+                let file = rng.bytes(length);
+                let mut read = Read::NONE;
+                let request = start(&mut read);
+                let mut offset = 0;
+                let complete = loop {
+                    let end = (offset + 1 + rng.below(40)).min(file.len());
+                    match read.process(id(), request, part(file.len(), &file[offset..end])) {
+                        Progress::Pending(commands) => {
+                            assert_eq!(
+                                commands,
+                                [Command::ReadFile { id: id(), request, offset: end as u32 }],
+                                "seed {seed}"
+                            );
+                            offset = end;
+                        }
+                        Progress::Complete(bytes) => break bytes,
+                        Progress::Unreadable => panic!("seed {seed}: unreadable"),
+                    }
+                };
+                assert_eq!(complete, file, "seed {seed}");
+                assert_eq!(read.process(id(), request, part(0, &[])), Progress::Pending(vec![]));
+            }
+        }
+
+        #[test]
+        fn a_part_of_a_read_started_earlier_is_ignored() {
+            let mut read = Read::NONE;
+            assert_eq!(read.process(id(), 0, part(0, &[])), Progress::Pending(vec![]));
+            let earlier = start(&mut read);
+            let request = start(&mut read);
+            assert_ne!(earlier, request);
+            assert_eq!(read.process(id(), earlier, part(2, b"x")), Progress::Pending(vec![]));
+            assert_eq!(
+                read.process(id(), earlier, FileEvent::Unreadable),
+                Progress::Pending(vec![])
+            );
+            assert_eq!(
+                read.process(id(), request, part(2, b"ab")),
+                Progress::Complete(b"ab".to_vec())
+            );
+        }
+
+        #[test]
+        fn a_read_ends_unreadable_on_a_failure_or_a_part_that_adds_nothing() {
+            let mut read = Read::NONE;
+            let request = start(&mut read);
+            assert_eq!(read.process(id(), request, FileEvent::Unreadable), Progress::Unreadable);
+            assert_eq!(read.process(id(), request, part(1, b"a")), Progress::Pending(vec![]));
+
+            let request = start(&mut read);
+            assert!(matches!(read.process(id(), request, part(3, b"a")), Progress::Pending(_)));
+            assert_eq!(read.process(id(), request, part(3, &[])), Progress::Unreadable);
+            assert_eq!(read.process(id(), request, part(3, b"bc")), Progress::Pending(vec![]));
+        }
+    }
+}
+
 pub mod store {
     use alloc::{string::String, vec, vec::Vec};
     use core::{
@@ -634,9 +762,9 @@ pub mod store {
         use alloc::string::String;
 
         use super::*;
-        use crate::event::EventError;
+        use crate::{FrameError, Version};
 
-        const ID: StoreId = StoreId { name: "x", version: "0.0" };
+        const ID: StoreId = StoreId { name: "x", version: Version([1, 0, 0]) };
 
         #[test]
         fn a_store_that_opened_is_occupied_and_one_that_may_open_later_is_lost() {
@@ -648,7 +776,7 @@ pub mod store {
             assert!(events.is_empty());
             assert_eq!(commands, [occupancy(ID)]);
 
-            let (events, commands) = startup(ID, &[Error::Event(EventError::Decode)]);
+            let (events, commands) = startup(ID, &[Error::Frame(FrameError::Decode)]);
             assert!(events.is_empty());
             assert_eq!(commands, [occupancy(ID)]);
 
@@ -665,7 +793,7 @@ pub mod store {
 
         #[test]
         fn occupancy_and_vacancy_name_the_same_tenancy() {
-            assert_eq!(tenancy(ID), "x.0.0.tenancy");
+            assert_eq!(tenancy(ID), "x.000001.tenancy");
             assert_eq!(occupancy(ID), Command::Occupancy { name: tenancy(ID) });
             assert_eq!(vacancy(ID), Command::Vacancy { name: tenancy(ID) });
         }
@@ -683,7 +811,7 @@ pub mod gesture {
         primitive::{bool, f64, u32},
     };
 
-    use crate::host::EventType;
+    use crate::host::{ElementEvent, EventType};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Device {
@@ -942,6 +1070,7 @@ pub mod gesture {
         cancelled:        bool,
         two_pointers:     TwoPointerState,
         panning:          bool,
+        origin:           Option<ElementEvent>,
     }
 
     impl Pointer {
@@ -961,26 +1090,26 @@ pub mod gesture {
             cancelled:        false,
             two_pointers:     TwoPointerState::NONE,
             panning:          false,
+            origin:           None,
         };
 
         #[must_use]
-        pub fn track(
-            &mut self,
-            event_type: &EventType,
-            pointer_id: u32,
-            x: f64,
-            y: f64,
-            time: f64,
-            thresholds: &Thresholds,
-        ) -> Option<Gesture> {
-            match event_type {
-                EventType::PointerDown => self.track_down(pointer_id, x, y, time),
-                EventType::PointerMove => self.track_move(pointer_id, x, y, time, thresholds),
+        pub fn track(&mut self, event: &ElementEvent, thresholds: &Thresholds) -> Option<Gesture> {
+            let (id, x, y, time) =
+                (event.pointer_id, event.client_x, event.client_y, event.time_stamp);
+            match event.event_type {
+                EventType::PointerDown => self.track_down(event),
+                EventType::PointerMove => self.track_move(id, x, y, time, thresholds),
                 EventType::PointerUp | EventType::PointerCancel => {
-                    self.track_up(event_type, pointer_id, x, y, time, thresholds)
+                    self.track_up(&event.event_type, id, x, y, time, thresholds)
                 }
                 _ => None,
             }
+        }
+
+        #[must_use]
+        pub const fn origin(&self) -> Option<&ElementEvent> {
+            self.origin.as_ref()
         }
 
         #[must_use]
@@ -1003,7 +1132,9 @@ pub mod gesture {
                 .is_some_and(|(x, y)| x != self.start_x || y != self.start_y)
         }
 
-        fn track_down(&mut self, id: u32, x: f64, y: f64, time: f64) -> Option<Gesture> {
+        fn track_down(&mut self, event: &ElementEvent) -> Option<Gesture> {
+            let (id, x, y, time) =
+                (event.pointer_id, event.client_x, event.client_y, event.time_stamp);
             if self.two_pointers.primary_id() == Some(id)
                 || self.two_pointers.secondary_id() == Some(id)
             {
@@ -1011,7 +1142,7 @@ pub mod gesture {
                 return None;
             }
             if self.two_pointers.primary_id().is_none() {
-                self.start(x, y, time);
+                self.start(event);
             }
             let second = self.two_pointers.secondary_id().is_none();
             self.two_pointers = self.two_pointers.add(id, x, y, time);
@@ -1122,7 +1253,8 @@ pub mod gesture {
             }
         }
 
-        fn start(&mut self, x: f64, y: f64, time: f64) {
+        fn start(&mut self, event: &ElementEvent) {
+            let (x, y, time) = (event.client_x, event.client_y, event.time_stamp);
             *self = Self {
                 is_down:          true,
                 start_x:          x,
@@ -1139,10 +1271,14 @@ pub mod gesture {
                 cancelled:        false,
                 two_pointers:     self.two_pointers,
                 panning:          self.panning,
+                origin:           Some(event.clone()),
             };
         }
 
         fn relocate(&mut self, x: f64, y: f64) {
+            if x != self.start_x || y != self.start_y {
+                self.origin = None;
+            }
             self.start_x = x;
             self.start_y = y;
             self.current_x = x;
@@ -1299,16 +1435,42 @@ pub mod gesture {
 
     #[cfg(test)]
     mod gesture_tests {
-        use alloc::vec::Vec;
+        use alloc::{string::String, vec::Vec};
 
         use super::*;
+        use crate::{
+            bit::Zero,
+            host::{Flags, KeyName, dom::Id},
+        };
+
+        pub(super) fn element_event(
+            event_type: EventType,
+            pointer_id: u32,
+            x: f64,
+            y: f64,
+            time: f64,
+        ) -> ElementEvent {
+            ElementEvent {
+                event_type,
+                id: Id(Vec::new()),
+                key: KeyName::Other,
+                flags: Flags::ZERO,
+                value: String::new(),
+                client_x: x,
+                client_y: y,
+                local_x: x,
+                local_y: y,
+                time_stamp: time,
+                pointer_id,
+            }
+        }
 
         fn gestures_of(events: &[(EventType, f64, f64, f64)], th: &Thresholds) -> Vec<Gesture> {
             let mut pointer = Pointer::NONE;
             events
                 .iter()
                 .filter_map(|(event_type, x, y, time)| {
-                    pointer.track(event_type, 1, *x, *y, *time, th)
+                    pointer.track(&element_event(*event_type, 1, *x, *y, *time), th)
                 })
                 .collect()
         }
@@ -1729,7 +1891,7 @@ pub mod gesture {
     mod pointer_tests {
         use alloc::vec::Vec;
 
-        use super::*;
+        use super::{gesture_tests::element_event, *};
         use crate::Rng;
 
         type PressEvent = (EventType, u32, f64, f64, f64);
@@ -1739,9 +1901,83 @@ pub mod gesture {
             events
                 .iter()
                 .map(|(event_type, id, x, y, time)| {
-                    pointer.track(event_type, *id, *x, *y, *time, th)
+                    pointer.track(&element_event(*event_type, *id, *x, *y, *time), th)
                 })
                 .collect()
+        }
+
+        fn origin_after(events: &[PressEvent]) -> Option<u32> {
+            let mut pointer = Pointer::NONE;
+            for (event_type, id, x, y, time) in events {
+                let _ = pointer
+                    .track(&element_event(*event_type, *id, *x, *y, *time), &Thresholds::MOUSE);
+            }
+            pointer.origin().map(|origin| origin.pointer_id)
+        }
+
+        #[test]
+        fn the_origin_is_the_pointerdown_that_started_the_sequence() {
+            assert_eq!(origin_after(&[]), None);
+            let down = (EventType::PointerDown, 1, 100.0, 100.0, 0.0);
+            assert_eq!(origin_after(&[down]), Some(1));
+            assert_eq!(
+                origin_after(&[down, (EventType::PointerDown, 2, 200.0, 100.0, 5.0)]),
+                Some(1)
+            );
+            assert_eq!(
+                origin_after(&[down, (EventType::PointerUp, 1, 100.0, 100.0, 50.0)]),
+                Some(1)
+            );
+            assert_eq!(
+                origin_after(&[
+                    down,
+                    (EventType::PointerMove, 1, 300.0, 100.0, 1000.0),
+                    (EventType::PointerUp, 1, 300.0, 100.0, 1100.0),
+                ]),
+                Some(1)
+            );
+            assert_eq!(
+                origin_after(&[
+                    down,
+                    (EventType::PointerUp, 1, 100.0, 100.0, 50.0),
+                    (EventType::PointerDown, 3, 400.0, 100.0, 2000.0),
+                ]),
+                Some(3)
+            );
+        }
+
+        #[test]
+        fn the_origin_goes_once_the_start_is_relocated() {
+            let down = [
+                (EventType::PointerDown, 1, 100.0, 100.0, 0.0),
+                (EventType::PointerDown, 2, 200.0, 100.0, 0.0),
+            ];
+            let after = |rest: &[PressEvent]| origin_after(&[&down[..], rest].concat());
+
+            assert_eq!(after(&[(EventType::PointerUp, 2, 200.0, 100.0, 50.0)]), Some(1));
+            assert_eq!(after(&[(EventType::PointerUp, 1, 100.0, 100.0, 50.0)]), None);
+            assert_eq!(
+                after(&[
+                    (EventType::PointerMove, 1, 150.0, 100.0, 50.0),
+                    (EventType::PointerUp, 2, 200.0, 100.0, 60.0),
+                ]),
+                None
+            );
+            assert_eq!(
+                after(&[
+                    (EventType::PointerMove, 1, 100.0, 150.0, 50.0),
+                    (EventType::PointerMove, 2, 200.0, 150.0, 60.0),
+                ]),
+                None
+            );
+            assert_eq!(
+                after(&[
+                    (EventType::PointerUp, 1, 100.0, 100.0, 50.0),
+                    (EventType::PointerUp, 2, 200.0, 100.0, 60.0),
+                    (EventType::PointerDown, 3, 400.0, 100.0, 2000.0),
+                ]),
+                Some(3)
+            );
         }
 
         fn random_press_events(

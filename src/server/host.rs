@@ -28,10 +28,10 @@ use crate::{
     server::{
         Open,
         account::AccountError,
-        app::App,
         event::{BODY_SIZE_MAX, Event},
         http::{self, HttpError, Response},
         meet::MeetError,
+        queue::Queue,
         session::{self, Cookie, CookieName, CookiePath},
         sync::SyncError,
     },
@@ -147,19 +147,19 @@ impl Command {
     }
 }
 
-pub fn serve(config: Config, app: Arc<Mutex<App<FsStore>>>) -> Result<(), HostError> {
+pub fn serve(config: Config, queue: Arc<Mutex<Queue<FsStore>>>) -> Result<(), HostError> {
     let listener = Arc::new(TcpListener::bind(config.address).map_err(HostError::Bind)?);
     let mut handles = Vec::with_capacity(config.connection_thread_count.get());
     for _ in 0..config.connection_thread_count.get() {
         let listener = Arc::clone(&listener);
-        let app = Arc::clone(&app);
+        let queue = Arc::clone(&queue);
         let config = config.clone();
         let handle = thread::Builder::new()
             .spawn(move || {
                 loop {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let _ = serve_connection(stream, &app, &config);
+                            let _ = serve_connection(stream, &queue, &config);
                         }
                         Err(error) if error.kind() == ErrorKind::ConnectionAborted => {}
                         Err(error) => return Err(HostError::Accept(error)),
@@ -171,16 +171,16 @@ pub fn serve(config: Config, app: Arc<Mutex<App<FsStore>>>) -> Result<(), HostEr
     }
     loop {
         thread::sleep(Duration::from_secs(config.maintain_interval_seconds.get()));
-        let Ok(mut app) = app.lock() else {
+        let Ok(mut queue) = queue.lock() else {
             return Err(HostError::Panicked);
         };
-        app.run(now(), Event::Maintain);
-        for command in app.take_commands() {
+        queue.run(now(), Event::Maintain);
+        for command in queue.take_commands() {
             if let Command::Error { error } = command {
                 report_error("maintain", &error);
             }
         }
-        drop(app);
+        drop(queue);
         if let Some(index) = handles.iter().position(JoinHandle::is_finished) {
             return match handles.swap_remove(index).join() {
                 Ok(result) => result,
@@ -192,7 +192,7 @@ pub fn serve(config: Config, app: Arc<Mutex<App<FsStore>>>) -> Result<(), HostEr
 
 fn serve_connection<S: Open>(
     mut stream: TcpStream,
-    app: &Mutex<App<S>>,
+    queue: &Mutex<Queue<S>>,
     config: &Config,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(config.read_timeout_seconds.get())))?;
@@ -207,7 +207,7 @@ fn serve_connection<S: Open>(
             config.http_header_size_max,
         ) {
             Ok(Some(frame)) => {
-                let Some(commands) = process_event(app, &buffer[..frame.length]) else {
+                let Some(commands) = process_event(queue, &buffer[..frame.length]) else {
                     return emit(
                         &mut stream,
                         &Response::new(STATUS_INTERNAL_SERVER_ERROR).to_bytes(),
@@ -235,10 +235,10 @@ fn serve_connection<S: Open>(
     }
 }
 
-fn process_event<S: Open>(app: &Mutex<App<S>>, frame: &[u8]) -> Option<Vec<Command>> {
-    let mut app = app.lock().ok()?;
-    app.process(now(), frame);
-    Some(app.take_commands())
+fn process_event<S: Open>(queue: &Mutex<Queue<S>>, frame: &[u8]) -> Option<Vec<Command>> {
+    let mut queue = queue.lock().ok()?;
+    queue.process(now(), frame);
+    Some(queue.take_commands())
 }
 
 fn flush(
@@ -299,9 +299,9 @@ mod tests {
             handler::Config::new(),
         )
         .unwrap();
-        let app = Mutex::new(App::new(handler));
+        let queue = Mutex::new(Queue::new(handler));
         let (stream, _) = listener.accept().unwrap();
-        serve_connection(stream, &app, &Config::new(address)).unwrap();
+        serve_connection(stream, &queue, &Config::new(address)).unwrap();
         String::from_utf8_lossy(&client.join().unwrap()).into_owned()
     }
 

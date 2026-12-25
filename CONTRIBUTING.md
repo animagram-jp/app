@@ -39,11 +39,10 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 
 # Commands
 
-- Setup: `rustup toolchain install`, `rustup toolchain install nightly --profile minimal --component rustfmt`
+- Setup: `rustup toolchain install && rustup toolchain install nightly --profile minimal --component rustfmt`
     - コンパイラ、cargo、clippyはstable(`rust-toolchain.toml`)。
     - `RUSTC_BOOTSTRAP=1`は、stableのcargoとrustcにnightly専用の機能を受け付けさせる。feature `file_store`のwasmビルド、そのclippy、ブラウザテストに付ける。これらが使うnightly専用の機能は、`-Zbuild-std`と、`src/lib.rs`の`feature(stdarch_wasm_atomic_wait)`(`arena.rs`の`memory_atomic_wait32`と`memory_atomic_notify`)。
     - feature `file_store`の無いwasmビルドと、ネイティブのビルド、テストには`RUSTC_BOOTSTRAP=1`を付けない。
-    - rustfmtはnightlyを使う。`rustfmt.toml`の`group_imports`、`imports_granularity`、`struct_field_align_threshold`を、stableのrustfmtは`RUSTC_BOOTSTRAP=1`でも無視する。`rust-toolchain.toml`はstableにrustfmtを入れないので、`cargo fmt`は失敗する。
 - Formatting: `cargo +nightly fmt`
 - Check: `cargo clippy --all-targets --all-features`, `cargo clippy --all-features --test host`
 - Check (wasm): `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
@@ -56,7 +55,7 @@ cargo test --doc # docTest
 cargo test --lib # unit test
 cargo test --features calendar --lib # calendar feature
 cargo test --no-default-features --features coc7th --lib # unit test (no file_store feature)
-cargo test --features server --lib # server feature (sync, meet, account, session, http, event, app, handler, host)
+cargo test --features server --lib # server feature (sync, meet, account, session, http, event, queue, handler, host)
 ```
 
 ## Browser test
@@ -69,7 +68,7 @@ cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' C
 
 geckodriver --port 8000 & RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-memory -Clink-arg=--shared-memory -Clink-arg=--max-memory=134217728 -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base" GECKODRIVER_REMOTE=http://127.0.0.1:8000 WASM_BINDGEN_TEST_TIMEOUT=60 cargo test --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --lib --tests
 
-GECKODRIVER_REMOTE=http://127.0.0.1:8000 cargo test --test host # init.js on a page (tests/host.rs)
+GECKODRIVER_REMOTE=http://127.0.0.1:8000 cargo test --test host # host.js on a page (tests/host.rs)
 
 pkill -f "geckodriver --port 8000"
 ```
@@ -111,25 +110,28 @@ cargo run --features server --bin server
 ## Build WebAssembly
 
 This project compiles to wasm32-unknown-unknown for the browser host.
-The app process memory lives on the main thread or a worker.
+The app runs in a window agent or a dedicated worker agent.
 
-With feature `file_store`, `createSyncAccessHandle` is provided only to a dedicated worker, so it requires `+atomics` and shared memory.
-An app without `file_store` runs on the main thread.
+With feature `file_store`, `createSyncAccessHandle` is provided only to a dedicated worker agent, so the app runs in a dedicated worker agent and shares its memory with the window agent, which requires `+atomics` and shared memory.
+An app without `file_store` runs in the window agent.
 Its store is `MemoryStore`, which is not persisted.
 `calendar` enables `file_store`.
 Either `calendar` or `coc7th` (default on) is required. Both enable `vault`, `sync` and `meet`. `vault` enables `credential` and `sync`.
 `sync` is the sync wire and `meet` is the signaling wire. `server` enables `sync`, `meet` and `credential`, builds the `server` binary, and is compiled out on wasm32. See [Server.md](./reference/Server.md).
 
-当プロジェクトでは、 wasm32-unknown-unknown コンパイルをブラウザホスト環境向けに利用している。
-この環境でのアプリケーションプロセスの記憶域は、メインスレッドまたはWebワーカーに位置する。
+当プロジェクトでは、wasm32-unknown-unknownコンパイルをブラウザホスト環境向けに利用している。
+アプリは、window agentまたはdedicated worker agentで動作する。
 
-特に、feature `file_store`有効時、`createSyncAccessHandle` は `+atomics` と shared memory を要求し、
-`file_store` を持たないアプリは main スレッドで動作する。
+feature `file_store`有効時、`createSyncAccessHandle`はdedicated worker agentにのみ提供されるため、アプリはdedicated worker agentで動作し、window agentとメモリを共有する。これには`+atomics`とshared memoryを要する。
+`file_store`を持たないアプリはwindow agentで動作し、ストアは永続化されない`MemoryStore`となる。
+`calendar`は`file_store`を有効にする。
+`calendar`または`coc7th`(既定で有効)のいずれかが必須である。どちらも`vault`、`sync`、`meet`を有効にし、`vault`は`credential`と`sync`を有効にする。
+`sync`は同期のワイヤ、`meet`はシグナリングのワイヤである。`server`は`sync`、`meet`、`credential`を有効にして`server`バイナリをビルドし、wasm32ではコンパイルされない。[Server.md](./reference/Server.md)を参照。
 
-| feature `file_store` | Memory | Thread |
+| feature `file_store` | Memory | Agent |
 |-|-|-|
-| on  | WebAssembly.Memory(shared=true)  | dedicated worker |
-| off | WebAssembly.Memory(shared=false) | main thread      | 
+| on  | WebAssembly.Memory(shared=true)  | dedicated worker agent |
+| off | WebAssembly.Memory(shared=false) | window agent |
 
 ```bash
 # file_store on
@@ -166,103 +168,58 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 | Identifier | Module | Feature | Variant |
 |-|-|-|-|
-| 1 | Arena | - | 1 CommandOverflow |
-| 2 | Event | - | 1 Decode |
+| 1 | Frame | - | 1 Decode |
+| 2 | Arena | - | 1 CommandOverflow |
 | 3 | Panic | - | 1 |
 | 4 | FileStore | - | 1 InvalidState, 2 QuotaExceeded, 3 Unsupported, 4 InvalidName, 5 Unknown, 6 NotFound, 7 NoModificationAllowed |
-| 5 | Frame | - | 1 Decode |
-| 6 | Http | server | 1 RequestLine, 4 Version, 5 Header, 6 HeaderTooLarge, 7 BodyTooLarge, 8 ContentLength, 9 TransferEncoding |
-| 7 | Credential | credential | 1 Email, 2 Password, 3 Parameters, 4 Ceremony, 5 Output |
+| 5 | Credential | credential | 1 Email, 2 Password, 3 Parameters, 4 Ceremony, 5 Output |
+| 6 | Vault | vault | 1 Random, 2 Length, 3 Integrity, 4 Generation |
+| 7 | Http | server | 1 RequestLine, 4 Version, 5 Header, 6 HeaderTooLarge, 7 BodyTooLarge, 8 ContentLength, 9 TransferEncoding |
 | 8 | Session | server | 1 Random, 2 Frame, 3 Store, 4 Record |
 | 9 | Account | server | 1 Email, 2 Protocol, 3 WrappedRoot, 4 NotAllowed, 5 AlreadyRegistered, 6 Unauthorized, 7 Record, 8 Store, 9 Identity, 10 Full |
 | 10 | Meet | meet | 2 Payload, 3 SelfAddressed, 4 Full |
-| 11 | Sync | sync | 2 Store, 3 Record, 4 Ciphertext, 6 PushCount |
-| 12 | Vault | vault | 1 Random, 2 Length, 3 Integrity, 4 Generation |
+| 11 | Sync | sync | 2 Store, 3 Record, 4 Ciphertext |
 
 # Source files
 
-| Path | Content |
-|-|-|
-| lib.rs | `enumerate!, WireError, wire_error!, Input::{decode, from_bytes}, Output::{encode, to_bytes}, Decimal, scalar!, wire_enum!, parse, stringify, Language`. |
-| bit.rs | Building types with fixed memory layouts: `Unit::{Bit, Byte}, Bits, Field, composite!`. |
-|-|-|
-| time.rs | タイムゾーンとセンチ秒、カレンダー加減算に対応したu64モジュール。 |
-| file_store.rs | [FileStore.md](./reference/FileStore.md). `trait FileStore, trait Mount::{open, names, versions} -> Future, struct OpfsStore, FsStore, MemoryStore`. |
-| object.rs | [Object.md](./reference/Object.md). `Identifier, Created, Modified, Head::{stamp, touch}, trait Body::{Kind, KIND}, Record<B>::{head, body, decode}`と、`[kind: u8][Head][B]`を[Wire format](#wire-format)で並べるその`Output`。`FileStore`上のレコード操作`ids, list, exists`と`new_identifier`。 |
-|-|-|
-| app.rs | startとprocessの公開apiを持つ、Appインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`serve_event`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。 |
-| arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`serve_event`(async)が、処理待ちの要求があれば`Store::open`をawaitして、結果を`App::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`APP`をそのworkerで破棄する(`App`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。shared memoryのビルドでは、`Command::SetTimeout`を`App::take_commands`が`Timeouts`に取り込み、`serve_event`がイベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
-| distribution/js/arena.js | arena.rsと同じレイアウトとリングバッファのJavaScript側の実装(`Ring, Arena::{write_ring, read_ring}`)と、フレームを読み書きする`Frame`、スカラーの`decode / encode`。DOMに依存しない。`read_ring`は、arena.rsでは`f`を呼んでからreadカウンタを進めるが、こちらでは`destination`へコピーしてreadカウンタを進めたあとに、呼び出し側(`Host::drain`)がコマンドを実行する。この順序は次の3つを理由とする。(1)main threadでは、コマンドの実行(`focus`, `showModal`, `close`)が同期でDOMイベントを発火し、`emit`から`process_event`、`drain`へ再入する。readカウンタを進める前に実行すると、再入した`drain`が同じフレームをもう一度読む。(2)再入した`process_event`が`memory.grow`を起こすと、shared memoryでない場合は`buffer`がdetachされ、リング上を指すviewが無効になる。(3)`TextDecoder.decode`は、shared memory上のviewを受け取らない。再入した`drain`は外側の`command_frame`を上書きするため、`execute`はDOMを操作する前にフレームの`decode`を終える。 |
-| distribution/init.js | ブラウザ側のhost。`Host::{serve, drain, emit, queue}`、`Command::{IDENTIFIER, execute}`(コマンドの実行)、`Event::{IDENTIFIER, encode}`(DOMイベントからeventフレームへ)、`Connection`([Meet.md](./reference/Meet.md)。`host::ConnectionCommand`のvariantと同名の`create`, `negotiate`, `description`, `candidate`, `data`, `discard`。`connection`ごとの`RTCPeerConnection`とデータチャネル、操作の直列化、`Data`の待ち行列)、`Credential`(`host::Command`の`CreateCredential`、`GetCredential`を実行するWebAuthnの`create`, `get`)、host.rsと対応する語彙の表。`Command`、`Event`はappのフレームで、DOMの`Event`はこのファイルでは`globalThis.Event`と書く。 |
-| host.rs | ホストとの境界。Command, Eventのフレーム形式(init.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`。識別子の名前はvariantのパスから`init_js::address`で決まる)、DOM語彙(dom::Id、Attribute、StylePropertyなど)、接続の語彙(ConnectionCommand、Description、Candidate、SdpType、ConnectionState)。 |
-| tests/host.rs, tests/host/ | init.jsをブラウザの実ページで動かすテスト。`Site`がdistributionのJavaScriptと`tests/host/index.html`を配信し、appの代わりの`tests/host/app.js`がeventフレームを同期XHRでテスト側へ渡す。テスト側のクロージャが`Event`を受けて`Command`を返し、`Browser`がWebDriver(`GECKODRIVER_REMOTE`)でページを操作する。 |
-|-|-|
-| event.rs | appが受け取るeventの型(Element / Gesture / Window / VisualViewport / ResponseChunk / Response / StoreLost / Timeout / Connection / Vacancy), `Handler` trait, `type Store: FileStore`, `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`、ページ間のstoreの占有`store::{tenancy, occupancy, vacancy}`. |
-| credential.rs | 認証プロトコル。email の正規化、`salt` / `extract`(PRF出力) / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
-| vault.rs | `Root`(`generation`と`root_key`)の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、先頭に`generation`を置き、`generation`と`identifier` を AAD に束ねる)。 |
-|-|-|
-| coc7th.rs, coc7th/ | CoC7thアプリ。coc7th.rs(`Kind`)、investigator(`object::Body`を実装する`Investigator`。`Score`(能力値)、`Points`(技能の各ポイント、`SkillValue`のbit配置で直列化)、`Specialty` / `Specialization`(専門分野と自由記入の技能)、`Memo`を本体に持つ。`Section`, `Profile`, `Characteristic`, `SecondaryAttribute`, `Skill`, `Backstory`などのenumは、言語別の`display`とDOM id の`number` / `row` / `dom`を定義する。`Dice`と`dice`(表示・ロール)を含む)、import(JSONから`Record<Investigator>`を組む)、handler(DOMを操作する、ドメイン固有のステートを持つHandler定義。`Record<Investigator>`のフィールドとhostのdom::Idを相互にバルクマッピングして、DOMと内部データを相互変換する)、roll(ロール種別と成功度) |
-| calendar.rs, calendar/ | カレンダーアプリ(feature `calendar`)。calendar.rs(`Kind`, `Parent`と、`object::Body`を実装する`Tag` / `Appointment`、`Appointment`が持つ`Cell`(`day`と`Spatial`)、`tags`(`position`の昇順。0はNoneとして末尾。同値は保存順) / `check`、JSONの`import` / `export`、`parse_time` / `parse_date`。FileStoreのidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う)、grid / target(座標・レーン・DOM対応)、handler(`Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断はhandler)。 |
-|-|-|
-| server/ | [Server.md](./reference/Server.md). feature `meet, sync`, feature `server`: `account, app, event, handler, host, http, session, Principal, Action, Resource, authorize`. |
-| meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. 端末側の接続管理`Meet::{start, offer, discard, send, is_open, process_timeout, process_response, process_connection}`と`Notice`。signalの符号化と復号(`Signal`, `decode`)、メッセージの分割と連結(`split`, `Assembly`)。 |
-| server/meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. P2P シグナリングのワイヤ(`Kind` / `Signal` と poll の encode)。feature `server` ではサーバー側の `Board`(`target` ごとの待ち行列、寿命、在席)を含む. |
-| sync.rs | [Server.md](./reference/Server.md). feature `sync`. 端末側の同期の状態`Replica::{set, get, base, since, request, respond}`と`Request`、`Standing`。 |
-| server/sync.rs | feature `sync`. 同期レコードのワイヤ(`Record, Entry, Flags, Status, Outcome` と pull / push の encode、decode)。feature `server` ではサーバー側の `Collection<S>`(`identifier` と `version` の索引、`pull` の分割、`push` の版照合)を含む. |
-| server/account.rs | feature `server`。`Record`(`email, wrappers, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root`)と `Account<S>`(有効化、ログイン、パスワード変更、wrapperの追加)。`parse_allowlist`. |
-| server/http.rs | feature `server`。HTTP/1.1 の厳格な部分集合。`frame` がバッファから1リクエストの長さと keep-alive を区切る(不完全なら `None`、上限超過と区切れないものは `HttpError`)。`Message` の `Input`(メソッド、パス、ヘッダ、本文)と `Response` の `Output`。 |
-| server/app.rs | feature `server`。`App<S: Open>`。events と commands の2つのキューを持つ。`process` が1フレームを `Event::Request` に decode し(失敗は `Command::reject`)、`run` が events を消費するまで `dispatch` を繰り返す。`Request::Session` は `Handler::admit`(認証と認可)が `Event::Session`(`session` を持つ)として積み直し、`dispatch` が `Handler::process_*` へ移譲する。`process_*` は client と同じ `(Vec<Event>, Vec<Command>)` を返す。 |
-| server/event.rs | feature `server`。`Event`(`Request { cookie, request } / Session { session, request } / Maintain`)、`Credential`、`Request`(`Health / Activate / Issue / Revoke / Session`)。`Event::decode` は `Message` のメソッドとパスで variant を決め、本文を wire format で読む。`cookie` は Cookie ヘッダの値で、無ければ 0...0。失敗は `None`。 |
-| server/handler.rs | feature `server`。`Handler<S: Open>`(pepper、allowlist、各ストア、`Board`)。`admit` と、`event::Request` / `session::Request` の各 variant に対応する `process_*`。`Command::Response`(`status` は `event::STATUS_*`)を返す。 |
-| server/host.rs | feature `server`. `use std`. `now`、`Command`(`Error / Response { status, cookie, body }`。`cookie` は `None` で変更なし、0...0 で消去、それ以外で発行)、`Command::reject`(`Error` から `status` を決める)、`Command::response`(`http::Response` と `Set-Cookie` への変換)、`serve`(接続スレッド、`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとの`Event::Maintain`と接続スレッドの終了の検出)。接続ごとに `http::frame` で1リクエストを区切り、`process_event` が `Mutex<App>` にフレームを渡して commands を受け取る。`flush` が `Connection` ヘッダを付けて `emit` で書き出し、keep-alive でなければ切断する。区切れないものはここで拒否する。 |
-| server/session.rs | feature `server`. `Record`(`digest, user, device, peer, created, seen`)と `Session<S>`(発行、認証、失効、purge)。`Cookie`(セッションのキー、32 bytes)。`Request`(セッションの要るリクエスト)と、その `access`(`Action` と `Resource`)。Cookie ヘッダの組み立てと解析. |
-| bin/server.rs | 環境変数を読んで `Handler<FsStore>` を開き、`App` に渡して `serve` する. |
+Directoryの空欄は、上の行と同じ。
 
-# System diagram
-
-```
-┌──────┐
-│ user │
-└──┬───┘
-   ▼
-┌────────────────────────┐
-│ browser                │
-│┌──────┐┌──────┐┌──────┐│
-││ dom  ││ opfs ││ sw   ││
-│└──────┘└──────┘└──────┘│
-│┌──────────────────────┐│
-││ app (web worker)     ││
-│└──────────────────────┘│
-│  ▲                  │▲ │
-│  │ post/onMessage   ││ │
-│  ▼                  ││ │
-│┌──────────────────┐ ││ │
-││ extension worker │ ││ │
-│└──────────────────┘ ││ │
-└─ ▲ ──────────────── ││─┘
-   │                  ││
-   │ native messaging ││websocket
-   ▼                  ││
-┌───────────────┐     │:http
-│ native worker │     ││
-│ (host api)    │     ││
-└──┬────────────┘     ││
-   │ http request     ││
-   │     ┌──────┬─────┤│
-   │     ▼stun  ▼turn ││
-   │ ┌──────┐┌──────┐ ││
-   │ │ stun ││ turn │ ││
-   ▼ └──────┘└──────┘ ▼▼
-┌────────────────────────┐
-│ server                 │
-│┌───────┐┌────┐         │
-││ nginx ││ fs │         │
-│└───────┘└────┘         │
-│┌────────────┐          │
-││ app (rust) │          │
-│└────────────┘          │
-└────────────────────────┘
-```
+| Directory | File | Content |
+|-|-|-|
+| src/ | lib.rs | `enumerate!, WireError, wire_error!, Input::{decode, from_bytes}, Output::{encode, to_bytes}, Decimal, scalar!, wire_enum!, parse, stringify, Version, VERSION, Language`. |
+| | bit.rs | Building types with fixed memory layouts: `Unit::{Bit, Byte}, Bits, Field, composite!`. |
+|-|-|-|
+| src/ | time.rs | タイムゾーンとセンチ秒、カレンダー加減算に対応したu64モジュール。 |
+| | file_store.rs | [FileStore.md](./reference/FileStore.md). `trait FileStore, trait Mount::{open, names, versions} -> Future, struct OpfsStore, FsStore, MemoryStore`. |
+| | object.rs | [Object.md](./reference/Object.md). `Identifier, Created, Modified, Head::{stamp, touch}, trait Body::{Kind, KIND}, Record<B>::{head, body, decode}`と、`[kind: u8][Head][B]`を[Wire format](#wire-format)で並べるその`Output`。`FileStore`上のレコード操作`ids, list, exists`と`new_identifier`。 |
+|-|-|-|
+| src/ | queue.rs | startとprocessの公開apiを持つ、Queueインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`host::serve`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。`start`は最初の描画のcommandsを積んだ`Queue`を`host::QUEUE`に置き、書き出しはhostに任せる。時刻はhostが読み、`Queue::{process, run, opened}`に渡す。 |
+| | arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ(`Arena::{notify, wait}`はshared memoryのビルドだけ)。queueには依存しない。 |
+| distribution/js/ | arena.js | arena.rsと同じレイアウトとリングバッファのJavaScript側の実装(`Ring, Arena::{write_ring, read_ring}`)と、フレームを読み書きする`Frame`、スカラーの`decode / encode`。DOMに依存しない。`read_ring`は、arena.rsでは`f`を呼んでからreadカウンタを進めるが、こちらでは`destination`へコピーしてreadカウンタを進めたあとに、呼び出し側(`Host::drain`)がコマンドを実行する。この順序は次の3つを理由とする。(1)window agentでは、コマンドの実行(`focus`, `showModal`, `close`)が同期でDOMイベントを発火し、`emit`から`process_event`、`drain`へ再入する。readカウンタを進める前に実行すると、再入した`drain`が同じフレームをもう一度読む。(2)再入した`process_event`が`memory.grow`を起こすと、shared memoryでない場合は`buffer`がdetachされ、リング上を指すviewが無効になる。(3)`TextDecoder.decode`は、shared memory上のviewを受け取らない。再入した`drain`は外側の`command_frame`を上書きするため、`execute`はDOMを操作する前にフレームの`decode`を終える。 |
+| distribution/ | host.js | `main`, `Host::{serve, drain, emit, queue}`, `Command::{IDENTIFIER, execute}`, `Event::{IDENTIFIER, encode}`, `Connection::{create, negotiate, description, candidate, data, discard}`([Meet.md](./reference/Meet.md)), `Credential::{create, get}`(WebAuthn), host.rsと対応する語彙の表. DOMの`Event`は`globalThis.Event`と書く. |
+| src/ | host.rs | ホストとの境界。Command, Eventのフレーム形式(host.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`。識別子の名前はvariantのパスから`js::address`で決まる)、DOM語彙(dom::Id、Attribute、StylePropertyなど)、接続の語彙(ConnectionCommand、Description、Candidate、SdpType、ConnectionState)。`RESPONSE_SIZE_MAX`と`FETCH_SIZE_MAX`は、本文が`BODY_SIZE_MAX`の`Response`と`Fetch`のフレームの大きさで、`Ring::EVENT`と`Ring::COMMAND`の`frame_max`になる。`ReadFile`は`offset`(ファイル先頭からのバイト数)から1フレームに収まる分を読み、`File`の`Part`(ファイル全体の`size`と読んだ`bytes`)を返す。読めなければ`Unreadable`を返す。`Command`と`Event`の識別子は、入れ子のenumを含む宣言順に1から振る。宣言順は、featureに依らないもの、ストア、認証、接続の順で、その中では前提になるものを先に置く。wasm側のhostもここに置く: `now_in_ms`、`QUEUE`と`RUNNING`、`serve`、`process_event`、`flush`、`emit`、`report_error`。`process_event`は1フレームを`Queue::process`に渡し、commandsを`flush`する。`serve`(async。shared memoryのビルドだけ)はイベントループで、処理待ちの開き直しがあれば`Store::open`をawaitして、結果を`Queue::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`QUEUE`をそのworkerで破棄する(`Queue`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。`serve`は`Timer`を持ち、`Command::SetTimeout`をcommandsから抜いて取り込み、イベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
+| tests/ | host.rs, host/ | host.jsをブラウザの実ページで動かすテスト。`Site`がdistributionのJavaScriptと`tests/host/index.html`を配信し、appの代わりの`tests/host/app.js`がeventフレームを同期XHRでテスト側へ渡す。テスト側のクロージャが`Event`を受けて`Command`を返し、`Browser`がWebDriver(`GECKODRIVER_REMOTE`)でページを操作する。 |
+|-|-|-|
+| src/ | event.rs | appが受け取るeventの型(Element / Gesture / Window / VisualViewport / Response / File / StoreLost / Timeout / Connection / Vacancy), `Handler` trait, `type Store: FileStore`, `Handler::find`(開くstoreの版を選ぶ既定の実装), `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list}`、ページ間のstoreの占有`store::{tenancy, occupancy, vacancy}`, `BODY_SIZE_MAX`(`Fetch`と`Response`の本文の上限。bytesの長さがu16であることから決まる), `file::Read`(`ReadFile`を出し、`FileEvent::Part`を`size`に達するまで連結する。`start`のたびに`request`を進め、進行中の`request`でない`File`は読み飛ばす。結果は`file::Progress`). |
+| | credential.rs | 認証プロトコル。email の正規化、`salt` / `extract`(PRF出力) / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
+| | vault.rs | `Root`(`generation`と`root_key`)の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、先頭に`generation`を置き、`generation`と`identifier` を AAD に束ねる)。 |
+|-|-|-|
+| src/ | coc7th.rs, coc7th/ | CoC7thアプリ。coc7th.rs(`Kind`)、investigator(`object::Body`を実装する`Investigator`。`Score`(能力値)、`Points`(技能の各ポイント、`SkillValue`のbit配置で直列化)、`Specialty` / `Specialization`(専門分野と自由記入の技能)、`Memo`を本体に持つ。`Section`, `Profile`, `Characteristic`, `SecondaryAttribute`, `Skill`, `Backstory`などのenumは、言語別の`display`とDOM id の`number` / `row` / `dom`を定義する。`Dice`と`dice`(表示・ロール)を含む)、import(JSONから`Record<Investigator>`を組む)、handler(DOMを操作する、ドメイン固有のステートを持つHandler定義。`Record<Investigator>`のフィールドとhostのdom::Idを相互にバルクマッピングして、DOMと内部データを相互変換する)、roll(ロール種別と成功度) |
+| | calendar.rs, calendar/ | カレンダーアプリ(feature `calendar`)。calendar.rs(`Kind`, `Parent`と、`object::Body`を実装する`Tag` / `Appointment`、`Appointment`が持つ`Cell`(`day`と`Spatial`)、`tags`(`position`の昇順。0はNoneとして末尾。同値は保存順) / `check`、JSONの`import` / `export`、`parse_time` / `parse_date`。FileStoreのidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う)、grid / target(座標・レーン・DOM対応)、handler(`Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断はhandler)。 |
+|-|-|-|
+| src/ | server/ | [Server.md](./reference/Server.md). feature `meet, sync`, feature `server`: `account, queue, event, handler, host, http, session, Principal, Action, Resource, authorize`. |
+| | meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. 端末側の接続管理`Meet::{start, offer, discard, send, is_open, process_timeout, process_response, process_connection}`と`Notice`。signalの符号化と復号(`Signal`, `decode`)、メッセージの分割と連結(`split`, `Assembly`)。 |
+| src/server/ | meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. P2P シグナリングのワイヤ(`Kind` / `Signal` と poll の encode)。feature `server` ではサーバー側の `Board`(`target` ごとの待ち行列、寿命、在席)を含む. |
+| src/ | sync.rs | [Server.md](./reference/Server.md). feature `sync`. 端末側の同期の状態`Replica::{set, get, base, since, request, respond}`と`Request`、`Standing`。 |
+| src/server/ | sync.rs | feature `sync`. 同期レコードのワイヤ(`Record, Entry, Flags, Status, Outcome` と pull / push の encode、decode)。feature `server` ではサーバー側の `Collection<S>`(`identifier` と `version` の索引、`pull` の分割、`push` の版照合)を含む. |
+| | account.rs | feature `server`。`Record`(`email, wrappers, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root`)と `Account<S>`(有効化、ログイン、パスワード変更、wrapperの追加)。`parse_allowlist`. |
+| | http.rs | feature `server`。HTTP/1.1 の厳格な部分集合。`frame` がバッファから1リクエストの長さと keep-alive を区切る(不完全なら `None`、上限超過と区切れないものは `HttpError`)。`Message` の `Input`(メソッド、パス、ヘッダ、本文)と `Response` の `Output`。 |
+| | queue.rs | feature `server`。`Queue<S: Open>`。events と commands の2つのキューを持つ。`process` が1フレームを `Event::Request` に decode し(失敗は `Command::reject`)、`run` が events を消費するまで `dispatch` を繰り返す。`Request::Session` は `Handler::admit`(認証と認可)が `Event::Session`(`session` を持つ)として積み直し、`dispatch` が `Handler::process_*` へ移譲する。`process_*` は client と同じ `(Vec<Event>, Vec<Command>)` を返す。 |
+| | event.rs | feature `server`。`Event`(`Request { cookie, request } / Session { session, request } / Maintain`)、`Credential`、`Request`(`Health / Activate / Issue / Revoke / Session`)。`Event::decode` は `Message` のメソッドとパスで variant を決め、本文を wire format で読む。`cookie` は Cookie ヘッダの値で、無ければ 0...0。失敗は `None`。 |
+| | handler.rs | feature `server`。`Handler<S: Open>`(pepper、allowlist、各ストア、`Board`)。`admit` と、`event::Request` / `session::Request` の各 variant に対応する `process_*`。`Command::Response`(`status` は `event::STATUS_*`)を返す。 |
+| | host.rs | feature `server`. `use std`. `now`、`Command`(`Error / Response { status, cookie, body }`。`cookie` は `None` で変更なし、0...0 で消去、それ以外で発行)、`Command::reject`(`Error` から `status` を決める)、`Command::response`(`http::Response` と `Set-Cookie` への変換)、`serve`(接続スレッド、`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとの`Event::Maintain`と接続スレッドの終了の検出)。接続ごとに `http::frame` で1リクエストを区切り、`process_event` が `Mutex<Queue>` にフレームを渡して commands を受け取る。`flush` が `Connection` ヘッダを付けて `emit` で書き出し、keep-alive でなければ切断する。区切れないものはここで拒否する。 |
+| | session.rs | feature `server`. `Record`(`digest, user, device, peer, created, seen`)と `Session<S>`(発行、認証、失効、purge)。`Cookie`(セッションのキー、32 bytes)。`Request`(セッションの要るリクエスト)と、その `access`(`Action` と `Resource`)。Cookie ヘッダの組み立てと解析. |
+| src/bin/ | server.rs | 環境変数を読んで `Handler<FsStore>` を開き、`Queue` に渡して `serve` する. |
 
 # Host API dependencies
 
@@ -270,9 +227,9 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 |-|-|-|
 | now: u64 | `js_sys::Date::now` | `std::time::SystemTime` |
 | `getrandom::fill` | feature wasm_js | feature default |
-| `http::Response` | `init.js::fetch` | `std::net::{TcpListener, TcpStream}` |
+| `http::Response` | `host.js::fetch` | `std::net::{TcpListener, TcpStream}` |
 | File | `web_sys::FileSystemSyncAccessHandle` | `std::{fs::File, os::unix::fs::FileExt}` |
-| Occupancy, Vacancy | `init.js::{occupancy, vacancy}`(`navigator.locks`) | - |
+| Occupancy, Vacancy | `host.js::{occupancy, vacancy}`(`navigator.locks`) | - |
 | Spawn | - | `thread::Builder::spawn`, `thread::JoinHandle::{is_finished, join}` |
 | Wait | `core::arch::wasm32::memory_atomic_wait32` | `thread::sleep` |
 | Notify | `core::arch::wasm32::memory_atomic_notify` | - |
@@ -281,7 +238,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 ## ホストAPI依存機能の設計
 
-`async App::start`の呼ぶ`Handler::ready` は Futureを返し、
+`async Queue::start`の呼ぶ`Handler::ready` は Futureを返し、
 `OpfsStore::open(id, create).await` のあと `OpfsStore::new` を呼ぶ。
 
 この形が使えるのは OPFS が同期ハンドルを返すからであり、一般解ではない。

@@ -1,4 +1,4 @@
-name: "CodeQL"
+name: "codeql"
 
 on:
     push:
@@ -15,7 +15,6 @@ permissions:
 
 jobs:
     analyze:
-        name: "Analyze (${{ matrix.language }})"
         runs-on: ubuntu-latest
         permissions:
             contents: read

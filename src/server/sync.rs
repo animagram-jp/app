@@ -9,6 +9,7 @@ use alloc::{
 use core::result::Result::{self, Err, Ok};
 use core::{
     fmt::{self, Display, Formatter},
+    mem::size_of,
     option::Option::{self, None, Some},
     primitive::{bool, u8, u16, u32, u64, usize},
 };
@@ -20,13 +21,10 @@ use crate::file_store::FileStore;
 use crate::{
     Input, Output, WireError,
     bit::{self, Field, Zero},
+    event::BODY_SIZE_MAX,
     file_store::FileStoreError,
     object::Identifier,
 };
-
-pub const CIPHERTEXT_SIZE_MAX: usize = u16::MAX as usize;
-pub const PULL_SIZE_MAX: usize = 768 * 1024;
-pub const PUSH_COUNT_MAX: usize = 15;
 
 bit::field! {
     pub Deleted(u1),
@@ -57,16 +55,22 @@ impl Input<'_> for Flags {
 }
 
 pub const RECORD_SIZE_MIN: usize = bit::bytes(<Identifier as Field>::BITS) + 8 + Flags::BYTES + 2;
+pub const OUTCOME_SIZE_MIN: usize =
+    size_of::<u8>() + size_of::<u64>() + Flags::BYTES + size_of::<u16>();
+pub const PULL_SIZE_MAX: usize =
+    BODY_SIZE_MAX - size_of::<u64>() - size_of::<u8>() - size_of::<u16>();
+pub const PUSH_SIZE_MAX: usize = BODY_SIZE_MAX - size_of::<u16>();
+pub const OUTCOMES_SIZE_MAX: usize = BODY_SIZE_MAX - size_of::<u64>() - size_of::<u16>();
+pub const CIPHERTEXT_SIZE_MAX: usize = PULL_SIZE_MAX - RECORD_SIZE_MIN;
 
-const _: () = assert!(PULL_SIZE_MAX / RECORD_SIZE_MIN < u16::MAX as usize);
-const _: () = assert!(PUSH_COUNT_MAX <= u16::MAX as usize);
+const _: () = assert!(RECORD_SIZE_MIN + CIPHERTEXT_SIZE_MAX <= PUSH_SIZE_MAX);
+const _: () = assert!(OUTCOME_SIZE_MIN + CIPHERTEXT_SIZE_MAX <= OUTCOMES_SIZE_MAX);
 
 #[derive(Debug, PartialEq)]
 pub enum SyncError {
     Store(String),
     Record(u32),
     Ciphertext(usize),
-    PushCount(usize),
 }
 
 impl Display for SyncError {
@@ -81,7 +85,6 @@ impl WireError for SyncError {
             SyncError::Store(_) => path.push(2),
             SyncError::Record(_) => path.push(3),
             SyncError::Ciphertext(_) => path.push(4),
-            SyncError::PushCount(_) => path.push(6),
         }
     }
 
@@ -146,6 +149,12 @@ pub struct Entry {
     pub ciphertext: Vec<u8>,
 }
 
+impl Entry {
+    pub fn size(&self) -> usize {
+        RECORD_SIZE_MIN + self.ciphertext.len()
+    }
+}
+
 impl Output for Entry {
     fn encode(&self, output: &mut Vec<u8>) {
         self.identifier.encode(output);
@@ -178,6 +187,15 @@ crate::wire_enum!(u8: Status);
 pub enum Outcome {
     Accepted(u64),
     Conflict(Record),
+}
+
+impl Outcome {
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Accepted(_) => OUTCOME_SIZE_MIN,
+            Self::Conflict(record) => OUTCOME_SIZE_MIN + record.ciphertext.len(),
+        }
+    }
 }
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
@@ -239,50 +257,50 @@ impl<S: FileStore> Collection<S> {
     }
 
     pub fn push(&mut self, entries: &[Entry]) -> Result<Vec<Outcome>, SyncError> {
-        if entries.len() > PUSH_COUNT_MAX {
-            return Err(SyncError::PushCount(entries.len()));
-        }
         for entry in entries {
             check_entry(entry)?;
         }
         let mut outcomes = Vec::with_capacity(entries.len());
+        let mut size = 0;
         for entry in entries {
             let current = self.get(&entry.identifier);
-            let matched = match &current {
-                Some(record) => record.version == entry.base,
-                None => entry.base == 0,
-            };
-            if !matched {
-                outcomes.push(Outcome::Conflict(current.unwrap_or(Record {
+            let previous = current.as_ref().map_or(0, |record| record.version);
+            let outcome = if previous == entry.base {
+                Outcome::Accepted(self.head + 1)
+            } else {
+                Outcome::Conflict(current.unwrap_or(Record {
                     identifier: entry.identifier,
                     version:    0,
                     flags:      Flags::tombstone(),
                     ciphertext: Vec::new(),
-                })));
-                continue;
-            }
-            self.head += 1;
-            let record = Record {
-                identifier: entry.identifier,
-                version:    self.head,
-                flags:      entry.flags,
-                ciphertext: if entry.flags.is_deleted() {
-                    Vec::new()
-                } else {
-                    entry.ciphertext.clone()
-                },
+                }))
             };
-            let id = match self.by_identifier.get(&entry.identifier) {
-                Some(id) => *id,
-                None => self.store.issue_id(),
-            };
-            if let Some(previous) = current {
-                self.by_version.remove(&previous.version);
+            size += outcome.size();
+            if size > OUTCOMES_SIZE_MAX {
+                break;
             }
-            self.store.encode(id, &record);
-            self.by_identifier.insert(entry.identifier, id);
-            self.by_version.insert(record.version, id);
-            outcomes.push(Outcome::Accepted(record.version));
+            if let Outcome::Accepted(version) = outcome {
+                let record = Record {
+                    identifier: entry.identifier,
+                    version,
+                    flags: entry.flags,
+                    ciphertext: if entry.flags.is_deleted() {
+                        Vec::new()
+                    } else {
+                        entry.ciphertext.clone()
+                    },
+                };
+                let id = match self.by_identifier.get(&entry.identifier) {
+                    Some(id) => *id,
+                    None => self.store.issue_id(),
+                };
+                self.by_version.remove(&previous);
+                self.store.encode(id, &record);
+                self.by_identifier.insert(entry.identifier, id);
+                self.by_version.insert(version, id);
+                self.head = version;
+            }
+            outcomes.push(outcome);
         }
         Ok(outcomes)
     }
@@ -352,11 +370,13 @@ pub fn decode_pull(input: &mut &[u8]) -> Option<(u64, Vec<Record>, bool)> {
 
 pub fn decode_push(input: &mut &[u8], entries: &[Entry]) -> Option<(u64, Vec<Outcome>)> {
     let head = Input::decode(input)?;
-    if usize::from(u16::decode(input)?) != entries.len() {
+    let count = usize::from(u16::decode(input)?);
+    if count > entries.len() || (count == 0 && !entries.is_empty()) {
         return None;
     }
     let outcomes = entries
         .iter()
+        .take(count)
         .map(|entry| {
             let status = u8::decode(input)?;
             let record = Record {
@@ -476,7 +496,7 @@ mod collection_tests {
         *,
     };
     use crate::{
-        Rng, block_on,
+        Rng, VERSION, block_on,
         file_store::{MemoryStore, StoreId, cases::mount},
     };
 
@@ -495,7 +515,7 @@ mod collection_tests {
     fn push_assigns_versions_and_reports_conflicts() {
         let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
             name:    "user/1/push",
-            version: "0",
+            version: VERSION,
         })))
         .unwrap();
         let outcomes = collection
@@ -535,10 +555,10 @@ mod collection_tests {
     }
 
     #[test]
-    fn push_rejects_an_oversized_ciphertext_and_too_many_entries() {
+    fn push_rejects_an_oversized_ciphertext() {
         let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
             name:    "user/1/limits",
-            version: "0",
+            version: VERSION,
         })))
         .unwrap();
         let oversized = Entry {
@@ -551,16 +571,58 @@ mod collection_tests {
             collection.push(&[oversized]),
             Err(SyncError::Ciphertext(CIPHERTEXT_SIZE_MAX + 1))
         );
-        let many: Vec<Entry> = (0..=PUSH_COUNT_MAX).map(|_| entry(1, 0, b"")).collect();
-        assert_eq!(collection.push(&many), Err(SyncError::PushCount(PUSH_COUNT_MAX + 1)));
         assert!(collection.by_identifier.is_empty());
+    }
+
+    #[test]
+    fn push_answers_the_leading_entries_up_to_the_size_limit() {
+        let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
+            name:    "user/1/outcomes",
+            version: VERSION,
+        })))
+        .unwrap();
+        let held = alloc::vec![7; CIPHERTEXT_SIZE_MAX / 2];
+        collection.push(&[entry(1, 0, &held), entry(2, 0, &held), entry(3, 0, &held)]).unwrap();
+
+        let entries = [entry(1, 0, b"a"), entry(2, 0, b"b"), entry(3, 0, b"c"), entry(4, 0, b"d")];
+        let outcomes = collection.push(&entries).unwrap();
+        assert!(matches!(outcomes.as_slice(), [Outcome::Conflict(_), Outcome::Conflict(_)]));
+        assert!(encode_push(collection.head(), &outcomes).len() <= BODY_SIZE_MAX);
+        assert_eq!(collection.head(), 3);
+        assert_eq!(collection.get(&identifier(4)), None);
+
+        let outcomes = collection.push(&entries[2..]).unwrap();
+        assert!(matches!(outcomes.as_slice(), [Outcome::Conflict(_), Outcome::Accepted(4)]));
+    }
+
+    #[test]
+    fn the_largest_record_is_within_the_size_limit_in_each_direction() {
+        let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
+            name:    "user/1/largest",
+            version: VERSION,
+        })))
+        .unwrap();
+        let largest = entry(1, 0, &alloc::vec![7; CIPHERTEXT_SIZE_MAX]);
+        assert!(core::slice::from_ref(&largest).to_bytes().len() <= BODY_SIZE_MAX);
+        assert_eq!(
+            collection.push(core::slice::from_ref(&largest)),
+            Ok(alloc::vec![Outcome::Accepted(1)])
+        );
+
+        let (records, more) = collection.pull(0, PULL_SIZE_MAX);
+        assert_eq!((records.len(), more), (1, false));
+        assert_eq!(encode_pull(collection.head(), &records, more).len(), BODY_SIZE_MAX);
+
+        let outcomes = collection.push(&[largest]).unwrap();
+        assert!(matches!(outcomes.as_slice(), [Outcome::Conflict(_)]));
+        assert!(encode_push(collection.head(), &outcomes).len() <= BODY_SIZE_MAX);
     }
 
     #[test]
     fn pull_returns_records_in_version_order_up_to_the_size_limit() {
         let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
             name:    "user/1/pull",
-            version: "0",
+            version: VERSION,
         })))
         .unwrap();
         collection.push(&[entry(1, 0, b"a"), entry(2, 0, b"b"), entry(3, 0, b"c")]).unwrap();
@@ -587,7 +649,7 @@ mod collection_tests {
 
     #[test]
     fn a_reopened_collection_keeps_records_and_rejects_corrupt_ones() {
-        let id = StoreId { name: "user/1/reopen", version: "0" };
+        let id = StoreId { name: "user/1/reopen", version: VERSION };
         let mut collection = Collection::new(block_on(mount::<MemoryStore>(id))).unwrap();
         collection.push(&[entry(1, 0, b"a"), entry(2, 0, b"b")]).unwrap();
         collection.push(&[entry(2, 2, b"b2")]).unwrap();
@@ -631,7 +693,7 @@ mod collection_tests {
             let mut rng = Rng::new(seed);
             let id = StoreId {
                 name:    Box::leak(format!("user/1/converge_{seed}").into_boxed_str()),
-                version: "0",
+                version: VERSION,
             };
             let mut collection = Collection::new(block_on(mount::<MemoryStore>(id))).unwrap();
             let mut oracle: State = BTreeMap::new();

@@ -2818,7 +2818,7 @@ mod record_tests {
 
     use super::*;
     use crate::{
-        Rng,
+        Rng, Version,
         coc7th::handler::CHARACTER_STORE,
         digest,
         object::{Identifier, Record},
@@ -2863,7 +2863,7 @@ mod record_tests {
         record.head.set(Identifier::from(7u128.to_le_bytes()));
         assert_eq!(
             (CHARACTER_STORE.version, record.to_bytes().len(), digest(&record.to_bytes())),
-            ("0.2", 435, 15_916_452_930_583_874_551)
+            (Version([12, 0, 0]), 435, 15_916_452_930_583_874_551)
         );
     }
 

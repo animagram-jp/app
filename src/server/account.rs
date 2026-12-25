@@ -361,7 +361,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        FrameError, block_on,
+        FrameError, VERSION, block_on,
         file_store::{MemoryStore, StoreId, cases::mount},
     };
 
@@ -398,7 +398,7 @@ mod tests {
     }
 
     fn open(name: &'static str) -> Account<MemoryStore> {
-        Account::new(block_on(mount::<MemoryStore>(StoreId { name, version: "0" })), PEPPER)
+        Account::new(block_on(mount::<MemoryStore>(StoreId { name, version: VERSION })), PEPPER)
             .unwrap()
     }
 
@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn accounts_survive_reopen() {
-        let id = StoreId { name: "account_accounts_survive_reopen", version: "0" };
+        let id = StoreId { name: "account_accounts_survive_reopen", version: VERSION };
         let key = [1u8; 32];
         let mut accounts = Account::new(block_on(mount::<MemoryStore>(id)), PEPPER).unwrap();
         let user = accounts
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn open_rejects_a_corrupt_record() {
-        let id = StoreId { name: "account_open_rejects_a_corrupt_record", version: "0" };
+        let id = StoreId { name: "account_open_rejects_a_corrupt_record", version: VERSION };
         let mut store = block_on(mount::<MemoryStore>(id));
         store.set(3, alloc::vec![1]);
         store.save().unwrap();

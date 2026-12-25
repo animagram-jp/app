@@ -19,6 +19,7 @@ compile_error!("either feature `calendar` or `coc7th` is required");
 extern crate std;
 
 use alloc::{
+    format,
     string::{String, ToString},
     vec::Vec,
 };
@@ -40,11 +41,9 @@ use crate::server::{account::AccountError, http::HttpError, session::SessionErro
 use crate::vault::VaultError;
 use crate::{
     arena::{ArenaError, PanicError},
-    event::EventError,
     file_store::FileStoreError,
 };
 
-pub mod app;
 pub mod arena;
 pub mod bit;
 #[cfg(feature = "calendar")]
@@ -59,6 +58,7 @@ pub mod host;
 #[cfg(feature = "meet")]
 pub mod meet;
 pub mod object;
+pub mod queue;
 pub mod server;
 #[cfg(feature = "sync")]
 pub mod sync;
@@ -81,8 +81,8 @@ fn panic(info: &PanicInfo) -> ! {
     use core::arch::wasm32::unreachable;
 
     use crate::{
-        arena::{PanicError, emit, report_error},
-        host::Command,
+        arena::PanicError,
+        host::{Command, emit, report_error},
     };
 
     let location = match info.location() {
@@ -203,15 +203,16 @@ impl WireError for FrameError {
 
 wire_error! {
     Error {
-        Arena(ArenaError) = 1,
-        Event(EventError) = 2,
+        Frame(FrameError) = 1,
+        Arena(ArenaError) = 2,
         Panic(PanicError) = 3,
         FileStore(FileStoreError) = 4,
-        Frame(FrameError) = 5,
-        #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-        Http(HttpError) = 6,
         #[cfg(feature = "credential")]
-        Credential(CredentialError) = 7,
+        Credential(CredentialError) = 5,
+        #[cfg(feature = "vault")]
+        Vault(VaultError) = 6,
+        #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+        Http(HttpError) = 7,
         #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
         Session(SessionError) = 8,
         #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
@@ -220,8 +221,6 @@ wire_error! {
         Meet(MeetError) = 10,
         #[cfg(feature = "sync")]
         Sync(SyncError) = 11,
-        #[cfg(feature = "vault")]
-        Vault(VaultError) = 12,
     }
 }
 
@@ -422,6 +421,51 @@ pub fn stringify<T: Output + ?Sized>(value: &T) -> String {
     let mut output = Vec::new();
     value.encode(&mut output);
     String::from_utf8(output).unwrap_or_default()
+}
+
+bit::field! {
+    /// ```
+    /// # use app::{Version, parse, stringify};
+    /// let version = Version([12, 3, 1]);
+    /// assert_eq!(stringify(&version), "01030c");
+    /// assert_eq!(parse::<Version>(b"01030c"), Some(version));
+    /// assert!(Version([255, 0, 0]) < Version([0, 1, 0]));
+    /// assert_eq!(parse::<Version>(b"1.3.12"), None);
+    /// assert_eq!(parse::<Version>(b"01030C"), None);
+    /// assert_eq!(parse::<Version>(b"1030c"), None);
+    /// ```
+    pub Version([u8; 3]),
+}
+
+pub const VERSION: Version = {
+    let (Ok(patch), Ok(minor), Ok(major)) = (
+        u8::from_str_radix(env!("CARGO_PKG_VERSION_PATCH"), 10),
+        u8::from_str_radix(env!("CARGO_PKG_VERSION_MINOR"), 10),
+        u8::from_str_radix(env!("CARGO_PKG_VERSION_MAJOR"), 10),
+    ) else {
+        panic!()
+    };
+    Version([patch, minor, major])
+};
+
+impl Input<'_> for Version {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        let digits: [u8; 6] = Input::decode(input)?;
+        if !digits.iter().all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        let value = u32::from_str_radix(str::from_utf8(&digits).ok()?, 16).ok()?;
+        let [patch, minor, major, _] = value.to_le_bytes();
+        Some(Self([patch, minor, major]))
+    }
+}
+
+impl Output for Version {
+    fn encode(&self, output: &mut Vec<u8>) {
+        let [patch, minor, major] = self.0;
+        let value = u32::from_le_bytes([patch, minor, major, 0]);
+        output.extend_from_slice(format!("{value:06x}").as_bytes());
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -641,8 +685,8 @@ mod error_tests {
     fn every_error_has_a_stable_wire_path_and_detail() {
         let message = || String::from("m");
         let mut cases: Vec<(Error, Vec<u16>, &str)> = vec![
-            (Error::Arena(ArenaError::CommandOverflow), vec![1, 1], ""),
-            (Error::Event(EventError::Decode), vec![2, 1], ""),
+            (Error::Frame(FrameError::Decode), vec![1, 1], "Decode"),
+            (Error::Arena(ArenaError::CommandOverflow), vec![2, 1], ""),
             (
                 Error::Panic(PanicError { location: String::from("a.rs:1"), message: message() }),
                 vec![3, 1],
@@ -658,11 +702,10 @@ mod error_tests {
             (Error::FileStore(FileStoreError::NotFound(message())), vec![4, 6], "m"),
             (Error::FileStore(FileStoreError::NoModificationAllowed(message())), vec![4, 7], "m"),
         ]);
-        cases.push((Error::Frame(FrameError::Decode), vec![5, 1], "Decode"));
         #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
         cases.extend([
-            (Error::Http(HttpError::RequestLine), vec![6, 1], "RequestLine"),
-            (Error::Http(HttpError::HeaderTooLarge), vec![6, 6], "HeaderTooLarge"),
+            (Error::Http(HttpError::RequestLine), vec![7, 1], "RequestLine"),
+            (Error::Http(HttpError::HeaderTooLarge), vec![7, 6], "HeaderTooLarge"),
             (Error::Session(SessionError::Frame(FrameError::Decode)), vec![8, 2, 1], "Decode"),
             (Error::Session(SessionError::Record(4)), vec![8, 4], "session record 4"),
             (Error::Account(AccountError::Email(CredentialError::Email)), vec![9, 1, 1], "Email"),
@@ -680,18 +723,17 @@ mod error_tests {
             (Error::Sync(SyncError::Store(message())), vec![11, 2], "m"),
             (Error::Sync(SyncError::Record(9)), vec![11, 3], "sync record 9"),
             (Error::Sync(SyncError::Ciphertext(1)), vec![11, 4], "Ciphertext(1)"),
-            (Error::Sync(SyncError::PushCount(1)), vec![11, 6], "PushCount(1)"),
         ]);
         #[cfg(feature = "credential")]
         cases.extend([
-            (Error::Credential(CredentialError::Email), vec![7, 1], "Email"),
-            (Error::Credential(CredentialError::Password), vec![7, 2], "Password"),
-            (Error::Credential(CredentialError::Parameters), vec![7, 3], "Parameters"),
+            (Error::Credential(CredentialError::Email), vec![5, 1], "Email"),
+            (Error::Credential(CredentialError::Password), vec![5, 2], "Password"),
+            (Error::Credential(CredentialError::Parameters), vec![5, 3], "Parameters"),
         ]);
         #[cfg(feature = "vault")]
         cases.extend([
-            (Error::Vault(VaultError::Length(1)), vec![12, 2], "Length(1)"),
-            (Error::Vault(VaultError::Integrity), vec![12, 3], "Integrity"),
+            (Error::Vault(VaultError::Length(1)), vec![6, 2], "Length(1)"),
+            (Error::Vault(VaultError::Integrity), vec![6, 3], "Integrity"),
         ]);
         for (error, path, detail) in cases {
             let mut actual = Vec::new();

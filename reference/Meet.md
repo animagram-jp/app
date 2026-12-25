@@ -50,10 +50,11 @@ translations: none
 
 # Client
 
-`RTCPeerConnection`はWindowにしか公開されておらずWorkerからは生成できない。appの`Fetch`と同じく、wasmは`Command`を出すだけにして、ホストがWebRTC APIを実行し、結果を`Event`でwasmへ返す。
+`RTCPeerConnection`はWorkerからは生成できない。
+`Fetch`と同じく、Wasmは`Command`を出し、ホストがWebRTC APIを実行し、結果を`Event`でwasmへ返す。
 
 ```
-init.js (Window)
+host.js (Window)
   ├── Command.execute             CONNECTION_*を復号してConnectionの同名のメソッドへ渡す
   ├── Host.queue                  イベントを順に、リングが空くのを待って書く
   └── Connection
@@ -78,7 +79,7 @@ worker.js
 
 `Command::Connection { connection, command }`と`Event::Connection { connection, event }`が対になる。`Description`、`Candidate`、`Data`は両方にあり、中身の型も同じである。`Command`側は相手から届いたものをホストへ渡し、`Event`側は自分のホストが作ったものを受け取る。向きは`Command`か`Event`かで決まり、名前には入れない。
 
-| `ConnectionCommand` | init.js | 中身 | ホストの操作 |
+| `ConnectionCommand` | host.js | 中身 | ホストの操作 |
 |-|-|-|-|
 | `Create` | `CONNECTION_CREATE` | `configuration: String` | `RTCPeerConnection`とデータチャネルを作る |
 | `Negotiate` | `CONNECTION_NEGOTIATE` | なし | `setLocalDescription()`を呼び、結果を`Description`で返す |
@@ -87,14 +88,14 @@ worker.js
 | `Data` | `CONNECTION_DATA` | `Vec<u8>` | `RTCDataChannel.send` |
 | `Discard` | `CONNECTION_DISCARD` | なし | `RTCPeerConnection.close()`。以後その`connection`のイベントを出さない |
 
-| `ConnectionEvent` | init.js | 中身 |
+| `ConnectionEvent` | host.js | 中身 |
 |-|-|-|
 | `Description` | `CONNECTION_DESCRIPTION` | `Description` |
 | `Candidate` | `CONNECTION_CANDIDATE` | `Candidate` |
 | `Data` | `CONNECTION_DATA` | `Vec<u8>` |
 | `State` | `CONNECTION_STATE` | `ConnectionState` |
 
-フレームは`[識別子: u8][connection: u32][中身]`。識別子の値はinit.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`を参照する。
+フレームは`[識別子: u8][connection: u32][中身]`。識別子の値はhost.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`を参照する。
 
 | 型 | レイアウト |
 |-|-|
@@ -103,7 +104,7 @@ worker.js
 | `SdpType` | 1 Offer、2 Answer |
 | `ConnectionState` | 1 Open、2 Closed、3 Failed |
 
-`SdpType`と`ConnectionState`の0は`Other`で、init.jsの`SDP_TYPE` / `CONNECTION_STATE`とdocテストで突き合わせる。
+`SdpType`と`ConnectionState`の0は`Other`で、host.jsの`SDP_TYPE` / `CONNECTION_STATE`とdocテストで突き合わせる。
 
 - `configuration`は`RTCPeerConnection`の引数のJSONで、`GET /v1/meet/ice`の応答の本体をそのまま渡す。空文字列は引数なしと同じ。
 - `Negotiate`は、相手のdescriptionを渡す前ならofferを、offerを渡した後ならanswerを作る。どちらになるかは`RTCPeerConnection`の状態で決まり、コマンドには書かない。
@@ -113,9 +114,9 @@ worker.js
 
 ### 名前の照合
 
-init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::address`が、パターンの`::`に続く名前をSCREAMING_SNAKEにして`_`で繋ぐ。
+host.jsの識別子は、Rustのvariantのパスから決まる。`host::js::address`が、パターンの`::`に続く名前をSCREAMING_SNAKEにして`_`で繋ぐ。
 
-| Rust | init.js |
+| Rust | host.js |
 |-|-|
 | `Command::SetText { .. }` | `Command.IDENTIFIER.SET_TEXT` |
 | `Command::Connection { command: ConnectionCommand::Create { .. }, .. }` | `Command.IDENTIFIER.CONNECTION_CREATE` |
@@ -125,8 +126,8 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 `host`のdocテストが次を検査する。
 
 - `Command.IDENTIFIER` / `Event.IDENTIFIER`の並びが、Rustのパターンから作った名前の並びと一致する
-- arena.js、init.jsのどこかで参照された`Command.IDENTIFIER.*` / `Event.IDENTIFIER.*`の集合が、定義の集合と一致する
-- `CONNECTION_*`の小文字が、init.jsの`Connection.*`の参照の集合と一致し、`class Connection`の`static`メソッドに含まれる
+- arena.js、host.jsのどこかで参照された`Command.IDENTIFIER.*` / `Event.IDENTIFIER.*`の集合が、定義の集合と一致する
+- `CONNECTION_*`の小文字が、host.jsの`Connection.*`の参照の集合と一致し、`class Connection`の`static`メソッドに含まれる
 - `Connection`が`CONNECTION_STATE`に続けて書く文字列の集合が、`CONNECTION_STATE`の表と一致する
 
 ## 状態
@@ -174,14 +175,14 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 
 ## データ
 
-`send(peer, message)`は`message`を`[last: u8][chunk]`に分け、1つずつ`Data`を出す。`last`は最後が1、それ以外が0で、`RESPONSE_CHUNK`の`last`と同じ意味である。1つの`Data`は`DATA_SIZE_MAX`(16KiB)以下。受信側は`Assembly`で連結し、`last`が1のときに`Notice::Message(peer, message)`を出す。データチャネルは`ordered`かつ再送ありなので、順序と欠落は扱わない。
+`send(peer, message)`は`message`を`[last: u8][chunk]`に分け、1つずつ`Data`を出す。`last`は最後が1、それ以外が0である。1つの`Data`は`DATA_SIZE_MAX`(16KiB)以下。受信側は`Assembly`で連結し、`last`が1のときに`Notice::Message(peer, message)`を出す。データチャネルは`ordered`かつ再送ありなので、順序と欠落は扱わない。
 
 | 定数 | 値 | 意味 |
 |-|-|-|
 | `DATA_SIZE_MAX` | 16384 | 1つの`Data`の最大バイト数(`last`を含む) |
 | `MESSAGE_SIZE_MAX` | 262144 | 1メッセージの最大バイト数。超えると`SendError::Oversized` |
 
-- `DATA_SIZE_MAX`はブラウザの上限ではなくリングの都合で決めている。`Data`は1つずつリングのフレームになり、フレームは`frame_max`(64KiB)以下、bytesの長さはu16である。`Ring::EVENT`(256KiB)に十数個が入る。
+- `DATA_SIZE_MAX`はブラウザの上限ではなくリングの都合で決めている。`Data`は1つずつリングのフレームになり、フレームは`frame_max`以下、bytesの長さはu16である。`Ring::EVENT`(256KiB)に十数個が入る。
 - `open`でない相手への`send`は`SendError::NotOpen`。
 - ホストは`connection`ごとに、`Command`の`Data`の待ち行列を持つ。`RTCDataChannel.bufferedAmount`が`Connection.BUFFERED_AMOUNT.HIGH`(1MiB)を超えている間は`send`を呼ばず、`bufferedamountlow`(閾値`Connection.BUFFERED_AMOUNT.LOW`、256KiB)で再開する。待ち行列が`Connection.BACKLOG_COMMAND_SIZE_MAX`(4MiB)を超えると、その接続を捨てて`Failed`を返す。
 - ホストは`connection`ごとに、リングへ書けていない`Event`の`Data`の量を数える。`Connection.BACKLOG_EVENT_SIZE_MAX`(16MiB)を超えると、その接続を捨てて`Failed`を返す。
@@ -207,21 +208,21 @@ init.jsの識別子は、Rustのvariantのパスから決まる。`init_js::addr
 
 | ビルド | `SetTimeout`の実行 |
 |-|-|
-| shared memory(worker) | `App::take_commands`が`SetTimeout`をコマンド列から抜いて`Timeouts`に入れる。`arena::serve_event`が`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をworker内で処理する |
-| それ以外(main thread) | init.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
+| shared memory(dedicated worker agent) | `host::serve`が`SetTimeout`をコマンド列から抜いて`Timer`に入れ、`memory.atomic.wait32`の待ち時間を最も近い期限に合わせ、期限が来たら`Event::Timeout`をdedicated worker agent内で処理する |
+| それ以外(window agent) | host.jsが`setTimeout`を呼び、`Event.IDENTIFIER.TIMEOUT`を書く |
 
-main threadの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。workerの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。
+window agentの`setTimeout`は、タブが非表示の間ブラウザに間引かれる。dedicated worker agentの`setTimeout`と`Atomics.wait`は間引かれない(下の表)。サーバーはsignalを`SERVER_MEET_LIFETIME_SECONDS`(既定60秒)で捨てるので、pollが1分間隔になるとofferを取りこぼす。
 
 ## Connection
 
-- init.jsの`class Connection`である。`Command.execute`が呼ぶ`static`メソッドは、`ConnectionCommand`のvariantと同名の6つである。
+- host.jsの`class Connection`である。`Command.execute`が呼ぶ`static`メソッドは、`ConnectionCommand`のvariantと同名の6つである。
 - `connection`ごとの操作(`create`、`negotiate`、`description`、`candidate`)はPromiseの鎖で直列に実行する。`candidate`は、先に出された`description`が終わってから実行される。
 - データチャネルは`createDataChannel("", { negotiated: true, id: 0 })`で両側が同じものを作る。`binaryType`は`arraybuffer`。文字列のメッセージを受けたら接続を捨てて`failed`を返す。
 - `addIceCandidate`の失敗は記録するだけで、接続は続ける。それ以外の操作の失敗は接続を捨てて`failed`を返す。`description`に`RTCPeerConnection`の状態と合わない`sdp_type`を渡した場合もこれに当たる。
 - `closed`と`failed`では、返す前に`RTCPeerConnection.close()`を呼んで登録を消す。`Meet`が続けて出す`Discard`は何もしない。
 - `RTCPeerConnection.connectionState`の`disconnected`は通知しない。`failed`と、データチャネルの`close`だけを終了として扱う。
 
-`Host.queue(identifier, ...fields)`は、イベントを1本の待ち行列に積み、先頭から`Host.emit`で書く。リングが満杯なら`setTimeout(0)`のあとに同じイベントを書き直す。書けたときに解決し、符号化に失敗したときに拒否するPromiseを返す。`RESPONSE_CHUNK`、`PERSISTENT`、`BEST_EFFORT`、`CONNECTION_*`がこれを通る。
+`Host.queue(identifier, ...fields)`は、イベントを1本の待ち行列に積み、先頭から`Host.emit`で書く。リングが満杯なら`setTimeout(0)`のあとに同じイベントを書き直す。書けたときに解決し、符号化に失敗したときに拒否するPromiseを返す。`RESPONSE`、`FILE_*`、`PERSISTENT`、`BEST_EFFORT`、`CONNECTION_*`がこれを通る。
 
 ## ブラウザで確認した制約
 
@@ -242,7 +243,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 
 非表示タブで200ms間隔の`setTimeout`が発火する間隔。
 
-| 条件 | main threadの`setTimeout` | workerの`setTimeout` | workerの`Atomics.wait`の時間切れ |
+| 条件 | window agentの`setTimeout` | dedicated worker agentの`setTimeout` | dedicated worker agentの`Atomics.wait`の時間切れ |
 |-|-|-|-|
 | 表示中 | 200ms | 200ms | 200ms |
 | 非表示0〜380秒(Firefox 162) | 1000ms | 200ms | 200ms |
@@ -257,10 +258,10 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 | `meet::tests::devices_mesh_after_losses_reloads_and_glare` | 2〜4台の`Meet`、`server::meet::Board`、偽ホストを仮想時刻で動かす。300 seed。feature `server`が要る |
 | `meet::tests`のほかのテスト | 設定が届くまでの`offer`の保留、設定の取得失敗と更新、重複したoffer、`open`でない相手への`send`、期限切れ |
 | `meet`のdocテスト | `Signal`と`decode`の往復、`split`と`Assembly`の往復 |
-| `host`のdocテスト | 上の「名前の照合」と、`SDP_TYPE` / `CONNECTION_STATE`とinit.jsの一致 |
+| `host`のdocテスト | 上の「名前の照合」と、`SDP_TYPE` / `CONNECTION_STATE`とhost.jsの一致 |
 | `host::event_frame_tests` | `ConnectionEvent`4種のフレームの復号と、途中で切れたフレームの拒否 |
 | `host::wire_tests::commands_encode_to_their_documented_layouts` | `ConnectionCommand`6種のフレームのバイト列 |
-| `arena::ring_tests::timeouts_*`、`app::tests::held_timeouts_*` | `Timeouts`の保持と発火順 |
+| `host::timer_tests` | `Timer`の保持と発火順 |
 
 シミュレーションは、最初の120秒に次を乱数で起こし、その後240秒は何も起こさずに、全ての組が`open`で、偽ホスト上でも相互に開いており、`Meet`の持つ接続と偽ホストの接続が一致することを確かめる。続けて0、1、`DATA_SIZE_MAX - 1`、`DATA_SIZE_MAX`、`MESSAGE_SIZE_MAX`バイトのメッセージを全方向に送り、届いた内容と順序を照合する。
 
@@ -286,7 +287,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 
 偽ホストは、両側が自分のdescriptionを作り、互いのdescriptionを持ち、互いのcandidateを1件以上受け取った時点で開く。
 
-リング、worker内の`Timeouts`の発火(`serve_event`)、`Connection`を通す自動テストは無い。
+リング、dedicated worker agent内の`Timer`の発火(`host::serve`)、`Connection`を通す自動テストは無い。
 
 ## 未達成
 
@@ -294,7 +295,7 @@ Chromium 158(Linux)とFirefox 162(Linux)の組み合わせで確かめた値。S
 - `GET /v1/meet/ice`。serverは実装せず、前段に置く前提
 - `Data`を出す側への背圧。`send`を呼ぶ側は、ホストの待ち行列の空きを知る手段を持たない
 - `Host.queue`の再試行は`setTimeout(0)`で、非表示タブでは間引かれる
-- init.jsの`find_name` / `find_number`が、フィールドの型に対応する表を引いていることの照合
+- host.jsの`find_name` / `find_number`が、フィールドの型に対応する表を引いていることの照合
 - Safariでの確認
 - 長時間ポーリング、WebSocketへの差し替え([Server.md](./Server.md)のMeet節)
 

@@ -11,7 +11,7 @@ use crate::{
     bit::Zero,
     object::Identifier,
     server::sync::{
-        CIPHERTEXT_SIZE_MAX, Entry, Flags, Outcome, PUSH_COUNT_MAX, SyncError, decode_pull,
+        CIPHERTEXT_SIZE_MAX, Entry, Flags, Outcome, PUSH_SIZE_MAX, SyncError, decode_pull,
         decode_push,
     },
 };
@@ -114,11 +114,11 @@ impl Replica {
     }
 
     pub fn request(&self) -> Request {
+        let mut size = 0;
         let entries: Vec<Entry> = self
             .items
             .iter()
             .filter(|(_, item)| item.unsent)
-            .take(PUSH_COUNT_MAX)
             .map(|(identifier, item)| Entry {
                 identifier: *identifier,
                 base:       item.base,
@@ -127,6 +127,10 @@ impl Replica {
                     None => Flags::tombstone(),
                 },
                 ciphertext: item.content.clone().unwrap_or(Vec::new()),
+            })
+            .take_while(|entry| {
+                size += entry.size();
+                size <= PUSH_SIZE_MAX
             })
             .collect();
         if entries.is_empty() {
@@ -201,7 +205,10 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::server::sync::{Record, encode_pull, encode_push};
+    use crate::{
+        event::BODY_SIZE_MAX,
+        server::sync::{Record, encode_pull, encode_push},
+    };
 
     fn identifier(number: u8) -> Identifier {
         let mut identifier = Identifier::ZERO;
@@ -265,13 +272,21 @@ mod tests {
     }
 
     #[test]
-    fn at_most_the_push_count_is_pushed_at_once() {
+    fn at_most_the_push_size_is_pushed_at_once() {
         let mut replica = Replica::new();
-        for number in 0..=PUSH_COUNT_MAX as u8 {
-            replica.set(identifier(number), Some(vec![number])).unwrap();
+        for number in 0..5 {
+            replica.set(identifier(number), Some(vec![number; 20000])).unwrap();
         }
-        let Request::Push(entries) = replica.request() else { panic!() };
-        assert_eq!(entries.len(), PUSH_COUNT_MAX);
+        let request = replica.request();
+        let Request::Push(entries) = &request else { panic!() };
+        assert_eq!(entries.len(), 3);
+        assert!(request.body().len() <= BODY_SIZE_MAX);
+
+        let mut replica = Replica::new();
+        replica.set(identifier(1), Some(vec![1; CIPHERTEXT_SIZE_MAX])).unwrap();
+        let request = replica.request();
+        assert!(matches!(&request, Request::Push(entries) if entries.len() == 1));
+        assert!(request.body().len() <= BODY_SIZE_MAX);
     }
 
     #[test]
@@ -354,6 +369,23 @@ mod tests {
     }
 
     #[test]
+    fn entries_a_push_response_leaves_out_stay_unsent() {
+        let mut replica = Replica::new();
+        replica.set(identifier(1), Some(b"a".to_vec())).unwrap();
+        replica.set(identifier(2), Some(b"b".to_vec())).unwrap();
+        let request = replica.request();
+        assert!(matches!(&request, Request::Push(entries) if entries.len() == 2));
+        assert_eq!(
+            replica.respond(&request, &encode_push(1, &[Outcome::Accepted(1)]), unreachable),
+            Some(Standing::Unsettled)
+        );
+        assert_eq!((replica.base(&identifier(1)), replica.base(&identifier(2))), (1, 0));
+        let Request::Push(entries) = replica.request() else { panic!() };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].identifier, identifier(2));
+    }
+
+    #[test]
     fn a_body_that_does_not_decode_changes_nothing() {
         let mut replica = Replica::new();
         replica.set(identifier(1), Some(b"a".to_vec())).unwrap();
@@ -362,6 +394,8 @@ mod tests {
         let body = encode_push(1, &[Outcome::Accepted(1)]);
         assert_eq!(replica.respond(&request, &body[..body.len() - 1], unreachable), None);
         assert_eq!(replica.respond(&request, &encode_push(1, &[]), unreachable), None);
+        let surplus = encode_push(2, &[Outcome::Accepted(1), Outcome::Accepted(2)]);
+        assert_eq!(replica.respond(&request, &surplus, unreachable), None);
         assert_eq!(replica.respond(&Request::Pull { since: 0 }, &[1, 2, 3], unreachable), None);
         let mut body = encode_push(1, &[Outcome::Accepted(1)]);
         body.push(0);
@@ -377,7 +411,7 @@ mod simulation {
 
     use super::*;
     use crate::{
-        Input, Rng, block_on,
+        Input, Rng, VERSION, block_on,
         file_store::{MemoryStore, StoreId, cases::mount},
         server::sync::{Collection, PULL_SIZE_MAX, encode_pull, encode_push},
     };
@@ -441,7 +475,7 @@ mod simulation {
         let mut rng = Rng::new(seed);
         let id = StoreId {
             name:    Box::leak(format!("user/1/replicas_{devices}_{loss}_{seed}").into_boxed_str()),
-            version: "0",
+            version: VERSION,
         };
         let mut collection = Collection::new(block_on(mount::<MemoryStore>(id))).unwrap();
         let mut replicas: Vec<Replica> = (0..devices).map(|_| Replica::new()).collect();

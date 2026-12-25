@@ -12,7 +12,7 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 |-|-|
 | 前段 | リバースプロキシ。server は 内部向けにHTTP/1.1 で待ち受ける。TLS 終端、レート制限、ロックアウト、静的配信、圧縮、セキュリティヘッダは前段に任せる。 |
 | ホスト | Linux。プロセス管理(systemd など)の下で非特権ユーザーとして稼働する。 |
-| クライアント | app の wasm worker。リクエストは`credentials: "same-origin"`で、bodyは [Wire format](../CONTRIBUTING.md#wire-format) に従う。 |
+| クライアント | app(wasm32)。リクエストは`credentials: "same-origin"`で、bodyは [Wire format](../CONTRIBUTING.md#wire-format) に従う。 |
 | レスポンス | `Cache-Control: no-store` を常に付ける。 |
 | データ | サーバーは利用者データの平文を一切持たない。鍵は端末にしか存在せず、サーバーは暗号文と、その版管理だけを扱う。 |
 
@@ -31,9 +31,9 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 │   http::frame ─ keep-alive, Connection               │
 │   frame / Event::Maintain             ▲ Command      │
 │        │                              │ Response     │
-│        ▼  Mutex<App<FsStore>>         │              │
+│        ▼  Mutex<Queue<FsStore>>       │              │
 │ ┌──────────────────────────────────────────────────┐ │
-│ │ app.rs (core + alloc)                            │ │
+│ │ queue.rs (core + alloc)                          │ │
 │ │  frame ─ Event::decode (event.rs) ─ Request      │ │
 │ │  Request ─ Handler::admit ─ Session              │ │
 │ │  Session ─ Handler::process_* ─ Command          │ │
@@ -52,9 +52,9 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 
 | server | client |
 |-|-|
-| `host.rs`(`serve`、`http::frame`、`process_event`、`flush`、`emit`、`report_error`) | `arena.rs`(`serve_event`、リングの長さ prefix、`process_event`、`flush`、`emit`、`report_error`) |
+| `host.rs`(`serve`、`http::frame`、`process_event`、`flush`、`emit`、`report_error`) | `host.rs`(`serve`、`process_event`、`flush`、`emit`、`report_error`)、`arena.rs`(リングの長さprefix) |
 | `http.rs`(`Message`、`Response`) | `host.rs`(`Command`、`Event` のフレーム形式) |
-| `app.rs`(`App::process`、`run`、`dispatch`) | `app.rs`(`App::process`、`run`、`dispatch`) |
+| `queue.rs`(`Queue::process`、`run`、`dispatch`) | `queue.rs`(`Queue::process`、`run`、`dispatch`) |
 | `event.rs`(`Event::{Request, Session, Maintain}`) | `event.rs`(`Event`) |
 | `handler.rs`(`Handler::process_*`) | `Handler::process_*` |
 
@@ -77,7 +77,7 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 | メソッド | DELETE, GET, POST, PUT(番号は`http::Method`と一致) |
 | 版 | HTTP/1.1(keep-alive 既定)、HTTP/1.0(close 既定) |
 | 本文 | `Content-Length` のみ。`Transfer-Encoding` は 411。前段は本文をバッファして `Content-Length` 付きで渡す |
-| 上限 | ヘッダ部`SERVER_HTTP_HEADER_SIZE_MAX`、ヘッダ数`SERVER_HTTP_HEADER_COUNT_MAX`、本文`event::BODY_SIZE_MAX`(最大の push の大きさ)。超過は 431 / 413 |
+| 上限 | ヘッダ部`SERVER_HTTP_HEADER_SIZE_MAX`、ヘッダ数`SERVER_HTTP_HEADER_COUNT_MAX`、本文`event::BODY_SIZE_MAX`(端末が1つの`Fetch`で送れる本文の上限)。超過は 431 / 413 |
 | パス | `/` 始まり、印字可能 ASCII、`.` と `..` セグメント無し。クエリは `?` で分離 |
 
 # 認証とE2EE
@@ -158,11 +158,11 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | DELETE | `/v1/session` | - | 204 と Cookie 消去 / 401 | |
 | PUT | `/v1/account/password` | `[current: 32][next: 32][wrapped_root: bytes]` | 204 と Cookie 消去(全端末のセッションを失効) | lockout |
 | PUT | `/v1/account/wrapper` | `[protocol: u8][identity: bytes][authentication_key: 32][wrapped_root: bytes]`。protocolは2のみ | 204。409はcredential ID登録済みまたはwrapper数の上限 | lockout |
-| POST | `/v1/meet/poll` | - | `[count: u16]([from: u64][kind: u8][payload: bytes])*` | |
+| POST | `/v1/meet/poll` | - | `[count: u16]([from: u64][kind: u8][payload: bytes])*`。待ち行列の先頭から、本文が`BODY_SIZE_MAX`に収まる分 | |
 | POST | `/v1/meet/signal` | `[target: u64][kind: u8][payload: bytes]` | 204。409 は相手の待ち行列が満杯 | |
 | GET | `/v1/meet/ice` | - | TURN 提供元の `iceServers` JSON | `auth_request` の後に提供元へ proxy。server は関与しない |
 | POST | `/v1/sync/{store}/pull` | `[since: u64]` | `[head: u64][more: u8][count: u16]([identifier: 16][version: u64][flags: u8][ciphertext: bytes])*` | |
-| POST | `/v1/sync/{store}/push` | `[count: u16]([identifier: 16][base: u64][flags: u8][ciphertext: bytes])*` | `[head: u64][count: u16]([status: u8][version: u64][flags: u8][ciphertext: bytes])*`。`status` は 1 受理 / 2 競合(サーバーの現在値を伴う) | |
+| POST | `/v1/sync/{store}/push` | `[count: u16]([identifier: 16][base: u64][flags: u8][ciphertext: bytes])*` | `[head: u64][count: u16]([status: u8][version: u64][flags: u8][ciphertext: bytes])*`。`status` は 1 受理 / 2 競合(サーバーの現在値を伴う)。`count`は要求の`count`以下で、要求の先頭からの結果 | |
 
 `{store}` は英数字と `_` `-` の 32 文字以内。メソッドとパスの組が上表に無いもの、本文が上表の形式に合わないものは、いずれも `Request` の decode 失敗として 400 を返す。認証の要るリクエストで Cookie が無いものは、`Cookie::ZERO` として扱い 401 を返す。
 
@@ -173,7 +173,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - `from` はサーバーがセッションから埋め、クライアントは詐称できない。`target` は任意の `peer` で、受け入れるかは相手側が決める。
 - インメモリ。`target` ごとに `VecDeque`(上限`SERVER_MEET_QUEUE_MAX`件)、寿命`SERVER_MEET_LIFETIME_SECONDS`。ディスクには書かない。
 - `kind`は1 offer、2 answer、3 candidate。`payload`は`PAYLOAD_MAX`(16KiB)以下のバイト列で、serverは長さだけを検査する。中身の形式は[Meet.md](./Meet.md)のワイヤ節にある。
-- `/v1/meet/poll` はオンライン申告を兼ね、`last_seen` を更新する。
+- `/v1/meet/poll` はオンライン申告を兼ね、`last_seen` を更新する。応答に収まらなかったsignalは待ち行列に残り、次のpollで返る。
 - TURN 資格情報は前段が提供元から取得する。server は `GET /v1/session` で `auth_request` に答えるだけで、HTTPS クライアントを持たない。
 - ポーリング間隔が負担になった時は、接続ごとに1スレッドを使う長時間ポーリングかWebSocketを`host.rs`に足す。coreの`meet.rs`は変えない。
 
@@ -182,7 +182,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | HTTPの追加実装 | 無し。`/v1/meet/poll`の応答を、signalが届くか保留時間が切れるまで遅らせる | `Upgrade`の受理、`Sec-WebSocket-Accept`(SHA-1とbase64)、フレームの読み書き(マスク解除、分割、ping / pong、close) |
 | 依存 | 増えない | SHA-1の実装が要る。`Cargo.lock`にあるのは`sha2`と`base64ct`(間接依存)で、SHA-1は無い |
 | 接続スレッド | 待っている端末1台につき1本を占有する | 接続中の端末1台につき1本を占有する |
-| 端末側 | `Meet`がpollの応答を受けた直後に次のpollを出す。`Command` / `Event`は増えない | WebSocketを開く、送る、閉じる`Command`と、受信の`Event`、init.jsの実行部が要る |
+| 端末側 | `Meet`がpollの応答を受けた直後に次のpollを出す。`Command` / `Event`は増えない | WebSocketを開く、送る、閉じる`Command`と、受信の`Event`、host.jsの実行部が要る |
 | 前段 | 保留時間を前段の読み取りタイムアウトより短くする | `Upgrade`を通す設定が要る |
 
 どちらも、下の並行モデル(`SERVER_CONNECTION_THREAD_COUNT`本のスレッドが`accept`から接続の終了までを受け持つ)のままでは、待っている端末の数がスレッド数で頭打ちになる。待ちを受け持つ仕組みを`host.rs`に足すことが前提になる。
@@ -192,8 +192,8 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - レコードは `identifier: [u8; 16]`(端末が生成する乱数。複数端末で衝突しない)、`version: u64`(サーバーが store ごとに単調に振る)、`flags`(bit 0 が削除)、`ciphertext: bytes`(端末が `store_key` で暗号化)。
 - app の FileStore の id(u32)はプロセス内で閉じた値なので同期の識別子には使わず、app 側は `identifier` を持たせる。
 - サーバーは `(user, store)` ごとに 1 つの FileStore を持ち、値に `[version][flags][identifier][ciphertext]` を入れる。`identifier → id` と `version → id` の索引は open 時にメモリ上で組み、`version` の重複や 0 は壊れたレコードとして open を拒む(`sync::Collection`)。
-- 往復は状態を持たない。`pull` は `since` より大きい `version` を昇順に、1 応答 768 KiB(`sync::PULL_SIZE_MAX`)まで返し、続きがあれば `more` を立てる。端末は最後の `version` を次の `since` にする。
-- `push` は各レコードの `base`(端末が最後に見た `version`、未知なら 0)を持ち、サーバーの現在値と一致すれば `head + 1` を振る。不一致はサーバーの現在値を競合として返し、マージは暗号文を復号できる端末側で行う。1 回の push は`sync::PUSH_COUNT_MAX`件、`ciphertext`は`sync::CIPHERTEXT_SIZE_MAX`まで(平文は`vault::PLAINTEXT_SIZE_MAX`まで)。
+- 往復は状態を持たない。`pull` は `since` より大きい `version` を昇順に、レコードの合計が`sync::PULL_SIZE_MAX`(応答の本文が`BODY_SIZE_MAX`に収まる大きさ)になるまで返し、続きがあれば `more` を立てる。端末は最後の `version` を次の `since` にする。
+- `push` は各レコードの `base`(端末が最後に見た `version`、未知なら 0)を持ち、サーバーの現在値と一致すれば `head + 1` を振る。不一致はサーバーの現在値を競合として返し、マージは暗号文を復号できる端末側で行う。応答の本文が`BODY_SIZE_MAX`を超える手前で処理を止め、要求の先頭からそこまでの結果だけを返す。処理しなかったレコードは変更しない。`ciphertext`は`sync::CIPHERTEXT_SIZE_MAX`まで(平文は`vault::PLAINTEXT_SIZE_MAX`まで)。`CIPHERTEXT_SIZE_MAX`は、最大のレコード1件がpullの応答、pushの要求、pushの応答のどの本文にも収まる大きさである。
 - 削除は `flags` の bit 0 を立てた tombstone で、`ciphertext` は空にして保持する。compact 方針は運用で決める。
 - `sync.rs` の `two_devices_converge` が、2 端末がランダムに push / pull を繰り返しても最後の pull で全員がサーバーと一致することを、seed 固定の乱数で確かめている。
 
@@ -202,9 +202,10 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 `src/sync.rs`の`Replica`が、store1つ分の端末側の状態(`since`と、`identifier`ごとの`base`、内容、未送信の印)を持つ。I/Oと暗号は持たず、内容は不透明なバイト列(`None`は削除)。calendarとcoc7thのhandlerはまだ`Replica`を使っていない。
 
 - `set`は内容を置き換えて未送信にする。`CIPHERTEXT_SIZE_MAX`を超える内容は受け取らない。
-- `request`は、未送信があれば`identifier`順に`PUSH_COUNT_MAX`件までの`Request::Push`、無ければ`Request::Pull { since }`を返す。`Request::body`がAPI表の本文になる。
+- `request`は、未送信があれば`identifier`順に、本文が`BODY_SIZE_MAX`に収まるだけ(`PUSH_SIZE_MAX`)の`Request::Push`、無ければ`Request::Pull { since }`を返す。`Request::body`がAPI表の本文になる。
 - `respond`は、応答の本文を全て復号できたときだけ状態を変える。戻り値は、pullの最後のページを受け取り、未送信が無いときに`Standing::Settled`。pushの後は必ず`Unsettled`で、次のpullで他の端末の変更を受け取る。
 - pullしたレコードの`version`が`base`以下なら読み飛ばす。自分のpushが受理された版を、後のpullで受け取り直す場合がこれに当たる。
+- pushの応答の件数が要求より少ないときは、結果の無いレコードを未送信のまま残す。件数が0の応答は復号の失敗として扱う。
 - pushが受理されると`base`をその版にする。送った後に内容が変わっていれば未送信のままにする。
 - 競合(pushの`status`2、または未送信の内容があるところへpullで新しい版が届く)では、サーバーの内容と手元の内容が同じなら未送信を解くだけにする。pushの応答が失われて同じ内容を送り直した場合がこれに当たる。違えば、呼び出し側の`merge(identifier, 手元, サーバー)`の結果を手元の内容にし、`base`をサーバーの版にして、結果がサーバーの内容と違うときだけ未送信にする。
 - 競合の`version`が0(サーバーにレコードが無い)なら`base`を0に戻し、次のpushで作り直す。
@@ -245,7 +246,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 ## 並行モデル
 
 - `std::net` のブロッキング I/O。`SERVER_CONNECTION_THREAD_COUNT` 本のスレッドが同じ `TcpListener` で `accept` し、接続ごとに読み取り`SERVER_READ_TIMEOUT_SECONDS`、書き込み`SERVER_WRITE_TIMEOUT_SECONDS`のタイムアウトで keep-alive を回す。
-- 状態は`Mutex<App>`1つ。`App::process` は短い同期関数で、ロック保持中に I/O をしない(FileStore の `save` だけが例外で、これは設計上ロック内で行う)。
+- 状態は`Mutex<Queue>`1つ。`Queue::process` は短い同期関数で、ロック保持中に I/O をしない(FileStore の `save` だけが例外で、これは設計上ロック内で行う)。
 - `serve`を呼んだスレッドが`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとに`Event::Maintain`を実行し、その都度、終了した接続スレッドの有無を確かめる。接続スレッドの終了(`accept`の失敗、debugビルドでのpanic)と`Mutex`のpoisonを検出すると`serve`が`Err`を返してプロセスが終了し、プロセス管理側が再起動する。releaseビルドは`panic = "abort"`なので、panicの時点でプロセスが終了する。poison後の接続には500を返す。
 - maintainの失敗は`host::Command::Error`としてstderrに出す。
 - 設定の誤りは終了コード2で終了する。プロセス管理側はこれを再起動しない(`RestartPreventExitStatus=2`)。

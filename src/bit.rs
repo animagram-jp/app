@@ -386,7 +386,7 @@ macro_rules! composite {
 
         impl $crate::Output for $name {
             fn encode(&self, output: &mut ::alloc::vec::Vec<u8>) {
-                output.extend_from_slice(&self.0);
+                output.extend_from_slice(&self.to_le_bytes());
             }
         }
 

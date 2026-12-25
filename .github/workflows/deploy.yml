@@ -1,4 +1,4 @@
-name: "Deploy"
+name: "deploy"
 
 on:
     push:
@@ -12,18 +12,15 @@ on:
             github:
                 description: "deploy to GitHub Pages"
                 type: boolean
-                default: false
             server:
                 description: "build server"
                 type: boolean
-                default: false
 
 permissions:
     contents: read
 
 concurrency:
     group: "deploy"
-    cancel-in-progress: false
 
 jobs:
     reuse:
@@ -162,12 +159,11 @@ jobs:
                   name: "app"
                   path: "target/cloudflare/app"
 
-    build-server:
+    build_server:
         needs: build
         if: github.event_name == 'workflow_dispatch' && inputs.server
         runs-on: ubuntu-24.04-arm
-        environment:
-            name: "server"
+        environment: "server"
         steps:
             - name: "git checkout"
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,7 +182,7 @@ jobs:
                   path: "target/release/server"
                   archive: false
 
-    deploy-app:
+    deploy_app:
         needs: build
         if: github.event_name == 'push' || inputs.cloudflare
         runs-on: ubuntu-latest
@@ -209,7 +205,7 @@ jobs:
                   accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
                   command: "deploy --config reference/app/wrangler.toml"
 
-    build-pages:
+    build_pages:
         needs: build
         if: github.event_name == 'workflow_dispatch' && inputs.github
         runs-on: ubuntu-latest
@@ -218,18 +214,15 @@ jobs:
               uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
               with:
                   name: "app"
-                  path: "distribution"
+                  path: "_site"
 
             - name: "upload GitHub Pages artifact"
               uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-              with:
-                  path: "./distribution"
 
-    deploy-pages:
-        needs: build-pages
+    deploy_pages:
+        needs: build_pages
         runs-on: ubuntu-latest
         permissions:
-            contents: read
             pages: write
             id-token: write
         environment:

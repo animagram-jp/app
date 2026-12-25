@@ -12,7 +12,7 @@ use rectgrid::{
 };
 
 use crate::{
-    ColorScheme, Decimal, Error, Language,
+    ColorScheme, Decimal, Error, Language, VERSION,
     bit::Zero,
     calendar::{
         self, Appointment, CalendarError, Cell, Entry, HOUR_MINUTE, MONTH_DAY, Parent, Spatial,
@@ -22,7 +22,7 @@ use crate::{
         target::{CardPart, Dialog, Field, Header, StepButton, Target},
     },
     event::{
-        self, Event, Handler as _, Keyring, Opened, Response, STATUS_OK,
+        self, Event, FileEvent, Handler as _, Keyring, Opened, file,
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
@@ -51,7 +51,7 @@ const CARD_POOL: usize = 380;
 const DRAG_Z_INDEX: i32 = 1000;
 const HANDLE_IN_REM: f64 = 0.5;
 const HANDLE_MAX: f64 = 0.35;
-pub(super) const STORE: StoreId = StoreId { name: "calendar", version: "0.5" };
+pub(super) const STORE: StoreId = StoreId { name: "calendar", version: VERSION };
 const NEW_UNITS: f64 = 4.0;
 const ROW_IN_REM: f64 = 1.75;
 const ZOOM_MIN: f64 = 1.0;
@@ -59,7 +59,6 @@ const ZOOM_MAX: f64 = 3.0;
 const COLUMN_MIN_IN_REM: f64 = 5.0;
 const AXIS_IN_REM: f64 = 4.0;
 const HEAD_IN_REM: f64 = 5.0;
-const IMPORT_REQUEST: u32 = 1;
 const UNREADABLE: &str = "データを読み込めませんでした";
 
 struct RowInRem(f64);
@@ -82,13 +81,12 @@ enum DragKind {
 }
 
 struct Drag {
-    n:       u16,
-    id:      u32,
-    cell:    usize,
-    offset:  [f64; 2],
-    pointer: [f64; 2],
-    moved:   bool,
-    kind:    DragKind,
+    n:      u16,
+    id:     u32,
+    cell:   usize,
+    offset: [f64; 2],
+    moved:  bool,
+    kind:   DragKind,
 }
 
 #[derive(Clone, Copy)]
@@ -146,7 +144,6 @@ pub struct Handler<S: FileStore> {
         >,
     >,
     keyring:              Keyring,
-    pending_tap:          Option<[f64; 2]>,
     create:               Option<CreateDrag>,
     row_in_rem:           f64,
     drag:                 Option<Drag>,
@@ -155,7 +152,9 @@ pub struct Handler<S: FileStore> {
     attached:             bool,
     lost:                 Vec<(u32, Option<Vec<u8>>)>,
     startup:              Vec<Error>,
+    id:                   StoreId,
     damaged:              Option<CalendarError>,
+    read:                 file::Read,
     toast:                Toast,
     viewport_width_in_px: f64,
     rem_in_px:            f64,
@@ -213,7 +212,6 @@ impl<S: FileStore> Handler<S> {
             bands: RefCell::new(Vec::new()),
             dialog: None,
             keyring: Keyring::LOCKED,
-            pending_tap: None,
             create: None,
             row_in_rem: ROW_IN_REM,
             drag: None,
@@ -222,7 +220,9 @@ impl<S: FileStore> Handler<S> {
             attached: false,
             lost: Vec::new(),
             startup: Vec::new(),
+            id: STORE,
             damaged: None,
+            read: file::Read::NONE,
             toast: Toast::ZERO,
             viewport_width_in_px,
             rem_in_px,
@@ -251,14 +251,13 @@ impl<S: FileStore> Handler<S> {
         ];
     }
 
-    fn press(&mut self, event: &ElementEvent, target: Option<Target>) -> Vec<Command> {
+    fn press(&mut self, event: &ElementEvent) {
         self.drag = None;
-        self.pending_tap = None;
         self.create = None;
+        let target = Target::from_dom(&event.id);
         let Some(Target::Card(n) | Target::CardPart(n, _)) = target else {
             if target == Some(Target::Surface) {
                 self.set_origin(event.root_origin());
-                self.pending_tap = Some([event.client_x, event.client_y]);
                 self.create = self
                     .unit_at([event.client_x, event.client_y])
                     .filter(|_| !self.month())
@@ -268,10 +267,10 @@ impl<S: FileStore> Handler<S> {
                     })
                     .map(|anchor| CreateDrag { anchor, current: anchor, moved: false });
             }
-            return vec![];
+            return;
         };
         let Some(placed) = self.placed.borrow().get(n as usize - 1).copied() else {
-            return vec![];
+            return;
         };
         self.set_origin(event.root_origin());
         let pointer = [Px::new(event.client_x), Px::new(event.client_y)];
@@ -282,26 +281,14 @@ impl<S: FileStore> Handler<S> {
             Some(kind) => kind,
             None => DragKind::Move,
         };
-        let mut commands = vec![];
-        if let DragKind::Resize { corner, .. } = &kind
-            && let Some(cursor) = corner_cursor(*corner)
-        {
-            commands.push(style(
-                Target::Card(n).to_dom(),
-                StyleProperty::Cursor,
-                StyleValue::Keyword(cursor),
-            ));
-        }
         self.drag = Some(Drag {
             n,
             id: placed.id,
             cell: placed.cell,
             offset: [offset[0].get(), offset[1].get()],
-            pointer: [event.client_x, event.client_y],
             moved: false,
             kind,
         });
-        commands
     }
 
     fn handle_at(&self, placed: &Placed, pointer: [Px; 2]) -> Option<Corner> {
@@ -364,7 +351,6 @@ impl<S: FileStore> Handler<S> {
         let Some(drag) = self.drag.as_mut() else {
             return self.create_drag(x, y);
         };
-        drag.pointer = [x, y];
         let first = !drag.moved;
         drag.moved = true;
         let n = drag.n;
@@ -375,6 +361,15 @@ impl<S: FileStore> Handler<S> {
                 StyleProperty::ZIndex,
                 StyleValue::Integer(DRAG_Z_INDEX),
             ));
+            if let DragKind::Resize { corner, .. } = &drag.kind
+                && let Some(cursor) = corner_cursor(*corner)
+            {
+                commands.push(style(
+                    Target::Card(n).to_dom(),
+                    StyleProperty::Cursor,
+                    StyleValue::Keyword(cursor),
+                ));
+            }
         }
         let Some(drag) = self.drag.as_ref() else {
             return commands;
@@ -396,7 +391,7 @@ impl<S: FileStore> Handler<S> {
                 ));
             }
             DragKind::Resize { .. } => {
-                if let Some(resized) = self.resized_box(drag) {
+                if let Some(resized) = self.resized_box(drag, [x, y]) {
                     commands.extend(self.preview_commands(n, &resized));
                 }
             }
@@ -424,7 +419,7 @@ impl<S: FileStore> Handler<S> {
         ]
     }
 
-    fn resized_box(&self, drag: &Drag) -> Option<BBox<2>> {
+    fn resized_box(&self, drag: &Drag, pointer: [f64; 2]) -> Option<BBox<2>> {
         let DragKind::Resize { corner, bx, edge_offset } = &drag.kind else {
             return None;
         };
@@ -434,27 +429,27 @@ impl<S: FileStore> Handler<S> {
         ];
         let extent =
             [self.columns() as f64 * unit_in_px[0], self.clock.count() as f64 * unit_in_px[1]];
-        let mut pointer = [Px::new(0.0); 2];
+        let mut clamped = [Px::new(0.0); 2];
         for d in 0..2 {
             let origin = self.rectgrid.origin[d].get();
-            let local = drag.pointer[d] - origin - edge_offset[d] + unit_in_px[d] / 2.0;
-            pointer[d] = Px::new(origin + local.max(0.0).min(extent[d]));
+            let local = pointer[d] - origin - edge_offset[d] + unit_in_px[d] / 2.0;
+            clamped[d] = Px::new(origin + local.max(0.0).min(extent[d]));
         }
-        drag_resize(&self.rectgrid, pointer, bx, *corner).ok()
+        drag_resize(&self.rectgrid, clamped, bx, *corner).ok()
     }
 
-    fn drag_end(&mut self) -> Vec<Command> {
+    fn drag_end(&mut self, pointer: [f64; 2], origin: Option<&ElementEvent>) -> Vec<Command> {
         let Some(drag) = self.drag.take() else {
-            return self.finish_create();
+            return self.finish_create(origin);
         };
         let mut commands = self.release_commands(&drag);
         let changed = match &drag.kind {
-            DragKind::Move if self.month() => self.move_in_month(&drag),
+            DragKind::Move if self.month() => self.move_in_month(&drag, pointer),
             DragKind::Move => self
-                .drop_target(&drag)
+                .drop_target(&drag, pointer)
                 .and_then(|(cell, start)| self.move_appointment(drag.id, drag.cell, cell, start)),
             DragKind::Resize { corner, .. } => self
-                .resized_box(&drag)
+                .resized_box(&drag, pointer)
                 .and_then(|resized| self.resize_appointment(drag.id, *corner, &resized)),
         };
         if let Some(appointment) = changed {
@@ -465,9 +460,11 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn tap(&mut self) -> Vec<Command> {
+    fn tap(&mut self, origin: &ElementEvent) -> Vec<Command> {
+        self.press(origin);
+        self.create = None;
         let Some(drag) = self.drag.take() else {
-            return self.create_commands();
+            return self.create_commands(origin);
         };
         if drag.moved || !matches!(drag.kind, DragKind::Move) {
             return vec![];
@@ -613,7 +610,7 @@ impl<S: FileStore> Handler<S> {
         ]
     }
 
-    fn finish_create(&mut self) -> Vec<Command> {
+    fn finish_create(&mut self, origin: Option<&ElementEvent>) -> Vec<Command> {
         let Some(create) = self.create.take() else {
             return vec![];
         };
@@ -623,10 +620,9 @@ impl<S: FileStore> Handler<S> {
             value:     String::new(),
         }];
         if !create.moved || create.anchor == create.current {
-            commands.extend(self.create_commands());
-            return commands;
-        }
-        if self.pending_tap.take().is_none() {
+            if let Some(origin) = origin {
+                commands.extend(self.create_commands(origin));
+            }
             return commands;
         }
         let Some(resolved) = self.grid().resolve(&Self::create_box(&create)) else {
@@ -662,10 +658,11 @@ impl<S: FileStore> Handler<S> {
         self.form_commands(Entry::New(cells), String::from("新規"), &draft, cell)
     }
 
-    fn create_commands(&mut self) -> Vec<Command> {
-        let Some(pointer) = self.pending_tap.take() else {
+    fn create_commands(&mut self, origin: &ElementEvent) -> Vec<Command> {
+        if Target::from_dom(&origin.id) != Some(Target::Surface) {
             return vec![];
-        };
+        }
+        let pointer = [origin.client_x, origin.client_y];
         if !self.loaded() {
             return vec![];
         }
@@ -848,7 +845,6 @@ impl<S: FileStore> Handler<S> {
     fn drag_cancel(&mut self) -> Vec<Command> {
         let Some(drag) = self.drag.take() else {
             self.create = None;
-            self.pending_tap = None;
             return vec![Command::SetAttribute {
                 id:        Target::Preview.to_dom(),
                 attribute: Attribute::Hidden,
@@ -921,10 +917,10 @@ impl<S: FileStore> Handler<S> {
         Some(entry)
     }
 
-    fn drop_target(&self, drag: &Drag) -> Option<(grid::Cell, Length)> {
+    fn drop_target(&self, drag: &Drag, pointer: [f64; 2]) -> Option<(grid::Cell, Length)> {
         let entry = self.appointment(drag.id)?;
         let grid = self.grid();
-        let pointer = [Px::new(drag.pointer[0]), Px::new(drag.pointer[1])];
+        let pointer = [Px::new(pointer[0]), Px::new(pointer[1])];
         let [Ok(column), Ok(row)] = self.rectgrid.point_to_unit(pointer) else {
             return None;
         };
@@ -947,9 +943,9 @@ impl<S: FileStore> Handler<S> {
         Some((cell, grid.clock.clamp_start(resolved.start, units)))
     }
 
-    fn move_in_month(&self, drag: &Drag) -> Option<Record<Appointment>> {
+    fn move_in_month(&self, drag: &Drag, pointer: [f64; 2]) -> Option<Record<Appointment>> {
         let first = self.first_day()?;
-        let (target, _) = self.unit_at(drag.pointer).and_then(Month::locate)?;
+        let (target, _) = self.unit_at(pointer).and_then(Month::locate)?;
         let mut entry = self.appointment(drag.id)?;
         let pressed = entry.cells.get(drag.cell)?;
         let delta = i64::from(target) - diff(first, pressed.day, TimeUnit::Day);
@@ -1438,7 +1434,7 @@ impl<S: FileStore> Handler<S> {
             return (vec![], vec![]);
         };
         if let Err(error) = store.save() {
-            let (events, mut commands) = store::failed(STORE, error);
+            let (events, mut commands) = store::failed(self.id, error);
             commands.push(self.preservation.mark(Persistence::Unsaved));
             return (events, commands);
         }
@@ -1450,7 +1446,7 @@ impl<S: FileStore> Handler<S> {
             return (vec![], vec![]);
         };
         if let Err(error) = store.discard() {
-            return store::failed(STORE, error);
+            return store::failed(self.id, error);
         }
         let locations = self.count_locations();
         let mut commands = Vec::new();
@@ -1740,7 +1736,14 @@ impl<S: Mount> event::Handler for Handler<S> {
         let mut handler = Self::new(viewport_width_in_px, today, rem_in_px);
         handler.now_in_ms = now_in_ms;
         handler.color_scheme = color_scheme;
-        match store::open::<S>(STORE).await {
+        let opened = match Self::find(STORE).await {
+            Ok(id) => {
+                handler.id = id;
+                store::open::<S>(id).await
+            }
+            Err(error) => Err(error),
+        };
+        match opened {
             Ok(opened) => handler.attach(opened),
             Err(error) => handler.startup.push(Error::FileStore(error)),
         }
@@ -1773,7 +1776,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Language.number()[0] },
             { Header::Language.number()[1] },
         >::draw_options());
-        let (events, occupancy) = store::startup(STORE, &self.startup);
+        let (events, occupancy) = store::startup(self.id, &self.startup);
         commands.extend(occupancy);
         let failed = !self.startup.is_empty() || self.damaged.is_some();
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
@@ -1788,29 +1791,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         (events, commands)
     }
 
-    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
-        if response.request != IMPORT_REQUEST {
-            return (vec![], vec![]);
-        }
-        if response.status != STATUS_OK {
-            return (vec![], self.toast.show(UNREADABLE));
-        }
-        let mut commands = match self.import_commands(&response.body) {
-            Ok(commands) => commands,
-            Err(error) => return (vec![], self.toast.show(notice(&error))),
-        };
-        self.locations = self.count_locations();
-        self.fit_rectgrid();
-        commands.extend(self.view_commands());
-        commands.extend(self.option_commands());
-        (vec![], commands)
-    }
-
-    fn process_element(
-        &mut self,
-        event: &ElementEvent,
-        _pointer: &Pointer,
-    ) -> (Vec<Event>, Vec<Command>) {
+    fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>) {
         let target = Target::from_dom(&event.id);
         match event.event_type {
             EventType::Click => {
@@ -1825,13 +1806,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             }
             EventType::Change => match target {
                 Some(Target::Axis(axis)) => (vec![], self.change_axis(axis)),
-                Some(Target::Import) => (
-                    vec![],
-                    vec![Command::ReadFile {
-                        id:      Target::Import.to_dom(),
-                        request: IMPORT_REQUEST,
-                    }],
-                ),
+                Some(Target::Import) => (vec![], vec![self.read.start(Target::Import.to_dom())]),
                 Some(Target::Unlock) => (vec![], self.toggle_lock()),
                 Some(Target::AppearanceOption(c)) => {
                     self.color_scheme = c;
@@ -1845,7 +1820,6 @@ impl<S: Mount> event::Handler for Handler<S> {
                 }
                 _ => (vec![], vec![]),
             },
-            EventType::PointerDown => (vec![], self.press(event, target)),
             EventType::Close if target == Some(Target::Dialog) => (vec![], self.reset_dialog()),
             EventType::Submit if target == Some(Target::Form) => match self.dialog {
                 Some(object::Dialog::Authentication) => (vec![], self.submit_unlock(&event.value)),
@@ -1864,13 +1838,24 @@ impl<S: Mount> event::Handler for Handler<S> {
     fn process_gesture(
         &mut self,
         gesture: &Gesture,
-        _pointer: &Pointer,
-        _origin: Option<&ElementEvent>,
+        pointer: &Pointer,
     ) -> (Vec<Event>, Vec<Command>) {
+        let origin = pointer.origin();
         match gesture {
-            Gesture::Drag { x, y } => (vec![], self.drag(*x, *y)),
-            Gesture::Tap => (vec![], self.tap()),
-            Gesture::DragEnd => (vec![], self.drag_end()),
+            Gesture::Drag { x, y } => {
+                if self.drag.is_none()
+                    && self.create.is_none()
+                    && let Some(origin) = origin
+                {
+                    self.press(origin);
+                }
+                (vec![], self.drag(*x, *y))
+            }
+            Gesture::Tap => (vec![], origin.map_or_else(Vec::new, |origin| self.tap(origin))),
+            Gesture::DragEnd => {
+                let (x, y) = pointer.current();
+                (vec![], self.drag_end([x, y], origin))
+            }
             Gesture::DragCancel => (vec![], self.drag_cancel()),
             _ => (vec![], vec![]),
         }
@@ -1888,8 +1873,21 @@ impl<S: Mount> event::Handler for Handler<S> {
         (vec![], commands)
     }
 
-    fn keyring(&mut self) -> &mut Keyring {
-        &mut self.keyring
+    fn process_file(&mut self, request: u32, event: FileEvent) -> (Vec<Event>, Vec<Command>) {
+        let bytes = match self.read.process(Target::Import.to_dom(), request, event) {
+            file::Progress::Pending(commands) => return (vec![], commands),
+            file::Progress::Complete(bytes) => bytes,
+            file::Progress::Unreadable => return (vec![], self.toast.show(UNREADABLE)),
+        };
+        let mut commands = match self.import_commands(&bytes) {
+            Ok(commands) => commands,
+            Err(error) => return (vec![], self.toast.show(notice(&error))),
+        };
+        self.locations = self.count_locations();
+        self.fit_rectgrid();
+        commands.extend(self.view_commands());
+        commands.extend(self.option_commands());
+        (vec![], commands)
     }
 
     fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -1908,6 +1906,10 @@ impl<S: Mount> event::Handler for Handler<S> {
             commands.extend(self.load_commands());
         }
         (events, commands)
+    }
+
+    fn keyring(&mut self) -> &mut Keyring {
+        &mut self.keyring
     }
 }
 
@@ -2059,11 +2061,12 @@ fn notice(error: &CalendarError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use alloc::{format, vec::Vec};
-    use std::fs;
+    use std::{fs, thread_local};
 
     use super::*;
     use crate::{
         En, Rng, block_on,
+        event::gesture::Thresholds,
         file_store::{FileStoreError, MemoryHandles, MemoryStore, cases::FaultInjector},
         host::{Flags, FnName, KeyName, states},
         time::pack,
@@ -2329,8 +2332,27 @@ mod tests {
             value: String::from(value),
             ..element_event(event_type, id, 10.0, 10.0)
         };
-        handler.process_element(&event, &Pointer::NONE)
+        handler.process_element(&event)
     }
+
+    thread_local! {
+        static POINTER: RefCell<Pointer> = const { RefCell::new(Pointer::NONE) };
+    }
+
+    fn press_on(event: ElementEvent) {
+        POINTER.with_borrow_mut(|pointer| {
+            *pointer = Pointer::NONE;
+            assert_eq!(pointer.track(&event, &Thresholds::MOUSE), None);
+        });
+    }
+
+    fn process_gesture<S: Mount>(
+        handler: &mut Handler<S>,
+        gesture: Gesture,
+    ) -> (Vec<Event>, Vec<Command>) {
+        POINTER.with_borrow(|pointer| handler.process_gesture(&gesture, pointer))
+    }
+
     #[test]
     fn initial_draw_titles_the_week_from_today() {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
@@ -2457,10 +2479,23 @@ mod tests {
         assert_eq!(texts(&commands).len(), 2);
     }
 
-    fn sample_response(request: u32, status: u16) -> Response {
-        let body =
+    fn start<S: Mount>(handler: &mut Handler<S>) -> u32 {
+        match handler.read.start(Target::Import.to_dom()) {
+            Command::ReadFile { request, offset: 0, .. } => request,
+            command => panic!("{command:?}"),
+        }
+    }
+
+    fn read<S: Mount>(handler: &mut Handler<S>, bytes: &[u8]) -> (Vec<Event>, Vec<Command>) {
+        let request = start(handler);
+        let part = FileEvent::Part { size: bytes.len() as u32, bytes: bytes.to_vec() };
+        handler.process_file(request, part)
+    }
+
+    fn read_sample<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
+        let sample =
             fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap();
-        Response { request, status, body }
+        read(handler, &sample)
     }
 
     #[test]
@@ -2479,17 +2514,17 @@ mod tests {
             Some(true)
         );
         let event = element_event(EventType::Change, Target::Import.to_dom(), 10.0, 10.0);
-        let commands = handler.process_element(&event, &Pointer::NONE).1;
+        let commands = handler.process_element(&event).1;
         assert!(matches!(
             commands.as_slice(),
-            [Command::ReadFile { id, request: IMPORT_REQUEST }] if *id == Target::Import.to_dom()
+            [Command::ReadFile { id, offset: 0, .. }] if *id == Target::Import.to_dom()
         ));
     }
 
     #[test]
     fn an_imported_calendar_replaces_the_store_unsaved_until_synced() {
         let (mut handler, disk) = with_store();
-        let (_, commands) = handler.process_response(&sample_response(1, 200));
+        let (_, commands) = read_sample(&mut handler);
         assert_eq!(
             states(
                 &commands,
@@ -2502,7 +2537,7 @@ mod tests {
         );
         assert!(handler.dirty());
         assert!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).next().is_none());
-        handler.process_response(&sample_response(1, 200));
+        read_sample(&mut handler);
         assert_eq!(appointments(&handler).len(), 1116);
         let (events, commands) = save_pressed(&mut handler);
         assert!(events.is_empty());
@@ -2527,7 +2562,7 @@ mod tests {
     fn an_imported_calendar_names_the_locations() {
         let (mut handler, _) = with_store();
         assert!(!handler.loaded());
-        let (_, commands) = handler.process_response(&sample_response(1, 200));
+        let (_, commands) = read_sample(&mut handler);
         assert_eq!(appointments(&handler).len(), 1116);
         assert_eq!(text_of(&commands, &Target::LocationName(1).to_dom()).unwrap(), "Studio 1");
         assert_eq!(text_of(&commands, &Target::LocationName(6).to_dom()).unwrap(), "Studio 2");
@@ -2551,12 +2586,12 @@ mod tests {
     #[test]
     fn an_unreadable_file_keeps_nothing() {
         let (mut handler, _) = with_store();
-        let (_, commands) = handler.process_response(&sample_response(1, 404));
+        let request = start(&mut handler);
+        let (_, commands) = handler.process_file(request, FileEvent::Unreadable);
         assert!(matches!(commands.as_slice(),
             [Command::SetText { value, .. }, Command::JsFn { name: FnName::ShowToast, .. }]
                 if value == UNREADABLE));
-        let broken = Response { request: 1, status: 200, body: b"{".to_vec() };
-        let (_, commands) = handler.process_response(&broken);
+        let (_, commands) = read(&mut handler, b"{");
         assert!(matches!(
             commands.as_slice(),
             [Command::SetText { .. }, Command::JsFn { name: FnName::ShowToast, .. }]
@@ -2565,11 +2600,14 @@ mod tests {
     }
 
     #[test]
-    fn fetched_for_another_request_is_ignored() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
-        let (_, commands) = handler.process_response(&sample_response(9, 200));
-        assert!(commands.is_empty());
-        assert!(!handler.loaded());
+    fn a_part_of_a_read_started_earlier_is_ignored() {
+        let (mut handler, _) = with_store();
+        let earlier = start(&mut handler);
+        let request = start(&mut handler);
+        let part = || FileEvent::Part { size: 1, bytes: b"{".to_vec() };
+        assert!(handler.process_file(earlier, part()).1.is_empty());
+        assert!(!handler.process_file(request, part()).1.is_empty());
+        assert!(handler.process_file(request, part()).1.is_empty());
     }
 
     fn appointment(
@@ -2785,7 +2823,7 @@ mod tests {
     #[test]
     fn sample_week_places_every_visible_appointment() {
         let (mut handler, _) = with_store();
-        let (_, commands) = handler.process_response(&sample_response(1, 200));
+        let (_, commands) = read_sample(&mut handler);
         let expected = appointments(&handler)
             .iter()
             .flat_map(|a| a.cells.iter())
@@ -2910,27 +2948,28 @@ mod tests {
         (handler, base)
     }
 
-    fn press<S: Mount>(handler: &mut Handler<S>, n: u16) -> (f64, f64) {
+    fn press(n: u16) -> (f64, f64) {
         let (ox, oy) = grid_origin();
         let (x, y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
-        handler.process_element(
-            &element_event(
-                EventType::PointerDown,
-                Target::CardPart(n, CardPart::Title).to_dom(),
-                x,
-                y,
-            ),
-            &Pointer::NONE,
-        );
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::CardPart(n, CardPart::Title).to_dom(),
+            x,
+            y,
+        ));
         (x, y)
     }
 
     fn drag<S: Mount>(handler: &mut Handler<S>, x: f64, y: f64) -> Vec<Command> {
-        handler.process_gesture(&Gesture::Drag { x, y }, &Pointer::NONE, None).1
+        POINTER.with_borrow_mut(|pointer| {
+            let moved = element_event(EventType::PointerMove, Id(Vec::new()), x, y);
+            let _ = pointer.track(&moved, &Thresholds::MOUSE);
+        });
+        process_gesture(handler, Gesture::Drag { x, y }).1
     }
 
     fn drag_end<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
-        handler.process_gesture(&Gesture::DragEnd, &Pointer::NONE, None).1
+        process_gesture(handler, Gesture::DragEnd).1
     }
 
     fn translate_of(commands: &[Command], n: u16) -> Option<(f32, f32)> {
@@ -2949,26 +2988,35 @@ mod tests {
     }
 
     #[test]
-    fn pressing_a_card_part_starts_a_pending_drag() {
+    fn a_drag_starts_on_the_card_part_of_its_origin() {
         let (mut handler, _) = drag_fixture();
-        press(&mut handler, 1);
-        assert!(handler.drag.as_ref().is_some_and(|drag| drag.n == 1 && !drag.moved));
-        handler.process_element(
-            &element_event(
-                EventType::PointerDown,
-                Target::Axis(Axis::Day(Day::Day)).to_dom(),
-                10.0,
-                10.0,
-            ),
-            &Pointer::NONE,
-        );
+        let (x, y) = press(1);
+        assert!(handler.drag.is_none());
+        drag(&mut handler, x, y);
+        assert!(handler.drag.as_ref().is_some_and(|drag| drag.n == 1 && drag.moved));
+        process_gesture(&mut handler, Gesture::DragCancel);
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            10.0,
+            10.0,
+        ));
+        drag(&mut handler, 20.0, 20.0);
+        assert!(handler.drag.is_none());
+    }
+
+    #[test]
+    fn a_drag_without_an_origin_does_not_start() {
+        let (mut handler, _) = drag_fixture();
+        let (ox, oy) = grid_origin();
+        assert!(drag(&mut handler, ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y).is_empty());
         assert!(handler.drag.is_none());
     }
 
     #[test]
     fn dragging_moves_the_card_with_the_pointer_and_raises_it_once() {
         let (mut handler, _) = drag_fixture();
-        let (x, y) = press(&mut handler, 1);
+        let (x, y) = press(1);
         let first = drag(&mut handler, x + 100.0, y + 56.0);
         assert!(matches!(
             first.first(),
@@ -2984,7 +3032,7 @@ mod tests {
     fn drop_moves_to_the_snapped_column_and_slot_keeping_the_duration() {
         let (mut handler, base) = drag_fixture();
         let (_, oy) = grid_origin();
-        press(&mut handler, 1);
+        press(1);
         let column = 4 * 2 + 2;
         let pointer_x = grid_origin().0 + column as f64 * COLUMN_MIN_PX + 10.0;
         let pointer_y = oy + 10.0 * ROW_PX + GRAB_Y + 5.0;
@@ -3012,7 +3060,7 @@ mod tests {
         for (extra, expected_slot) in [(0.4, 10), (0.6, 11)] {
             let (mut handler, _) = drag_fixture();
             let (_, oy) = grid_origin();
-            press(&mut handler, 1);
+            press(1);
             let pointer_y = oy + (10.0 + extra) * ROW_PX + GRAB_Y;
             drag(&mut handler, grid_origin().0 + 5.0, pointer_y);
             drag_end(&mut handler);
@@ -3026,15 +3074,12 @@ mod tests {
         let (mut handler, _) = drag_fixture();
         let (ox, oy) = grid_origin();
         let grab_y = 14.0;
-        handler.process_element(
-            &element_event(
-                EventType::PointerDown,
-                Target::CardPart(1, CardPart::Title).to_dom(),
-                ox + GRAB_X,
-                oy + 4.0 * ROW_PX + grab_y,
-            ),
-            &Pointer::NONE,
-        );
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::CardPart(1, CardPart::Title).to_dom(),
+            ox + GRAB_X,
+            oy + 4.0 * ROW_PX + grab_y,
+        ));
         drag(&mut handler, ox + 5.0, oy + 43.2 * ROW_PX + grab_y);
         drag_end(&mut handler);
         let moved = &appointments(&handler)[0];
@@ -3045,7 +3090,7 @@ mod tests {
     fn drop_outside_the_grid_leaves_the_data_and_restores_the_card() {
         let (mut handler, base) = drag_fixture();
         let (ox, oy) = grid_origin();
-        press(&mut handler, 1);
+        press(1);
         for (x, y) in
             [(ox - 30.0, oy + 100.0), (ox + 30.0, oy - 20.0), (ox + 30.0, oy + 45.0 * ROW_PX)]
         {
@@ -3057,16 +3102,16 @@ mod tests {
                 (base, Spatial(identifier(101)), at(600))
             );
             assert_eq!(translate_of(&commands, 1), Some((0.0, 112.0)));
-            press(&mut handler, 1);
+            press(1);
         }
     }
 
     #[test]
     fn cancel_restores_the_card_and_keeps_the_data() {
         let (mut handler, base) = drag_fixture();
-        let (x, y) = press(&mut handler, 1);
+        let (x, y) = press(1);
         drag(&mut handler, x + 200.0, y + 200.0);
-        let commands = handler.process_gesture(&Gesture::DragCancel, &Pointer::NONE, None).1;
+        let commands = process_gesture(&mut handler, Gesture::DragCancel).1;
         assert!(handler.drag.is_none());
         assert_eq!(translate_of(&commands, 1), Some((0.0, 112.0)));
         let unchanged = &appointments(&handler)[0];
@@ -3092,15 +3137,12 @@ mod tests {
         handler.card_commands();
         let column_in_px = (VIEWPORT - 2.0 * AXIS_PX) / 4.0;
         let (ox, oy) = grid_origin();
-        handler.process_element(
-            &element_event(
-                EventType::PointerDown,
-                Target::CardPart(1, CardPart::Title).to_dom(),
-                ox + GRAB_X,
-                oy + 4.0 * ROW_PX + GRAB_Y,
-            ),
-            &Pointer::NONE,
-        );
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::CardPart(1, CardPart::Title).to_dom(),
+            ox + GRAB_X,
+            oy + 4.0 * ROW_PX + GRAB_Y,
+        ));
         drag(&mut handler, ox + column_in_px * 3.0 + 5.0, oy + 4.0 * ROW_PX + GRAB_Y);
         drag_end(&mut handler);
         let moved = &appointments(&handler)[0];
@@ -3122,15 +3164,12 @@ mod tests {
             for unit in 0..axis.columns() {
                 handler.card_commands();
                 let (grab_x, grab_y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
-                handler.process_element(
-                    &element_event(
-                        EventType::PointerDown,
-                        Target::CardPart(1, CardPart::Title).to_dom(),
-                        grab_x,
-                        grab_y,
-                    ),
-                    &Pointer::NONE,
-                );
+                press_on(element_event(
+                    EventType::PointerDown,
+                    Target::CardPart(1, CardPart::Title).to_dom(),
+                    grab_x,
+                    grab_y,
+                ));
                 drag(&mut handler, ox + unit as f64 * column_in_px + 3.0, grab_y);
                 drag_end(&mut handler);
                 let moved = &appointments(&handler)[0];
@@ -3187,15 +3226,12 @@ mod tests {
         let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
         let (ox, oy) = grid_origin();
         let y = oy + 4.0 * ROW_PX + GRAB_Y;
-        handler.process_element(
-            &element_event(
-                EventType::PointerDown,
-                Target::CardPart(n, CardPart::Title).to_dom(),
-                ox + from_unit as f64 * column_in_px + GRAB_X,
-                y,
-            ),
-            &Pointer::NONE,
-        );
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::CardPart(n, CardPart::Title).to_dom(),
+            ox + from_unit as f64 * column_in_px + GRAB_X,
+            y,
+        ));
         drag(handler, ox + to_unit as f64 * column_in_px + 5.0, y);
         drag_end(handler);
     }
@@ -3300,19 +3336,14 @@ mod tests {
         handler
     }
 
-    fn press_at<S: Mount>(handler: &mut Handler<S>, n: u16, x: f64, y: f64) -> Vec<Command> {
+    fn press_at(n: u16, x: f64, y: f64) {
         let (ox, oy) = grid_origin();
-        handler
-            .process_element(
-                &element_event(
-                    EventType::PointerDown,
-                    Target::CardPart(n, CardPart::Title).to_dom(),
-                    ox + x,
-                    oy + y,
-                ),
-                &Pointer::NONE,
-            )
-            .1
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::CardPart(n, CardPart::Title).to_dom(),
+            ox + x,
+            oy + y,
+        ));
     }
 
     fn resize_corner<S: Mount>(handler: &Handler<S>) -> Option<Corner> {
@@ -3322,8 +3353,16 @@ mod tests {
         }
     }
 
+    fn corner_at<S: Mount>(handler: &mut Handler<S>, n: u16, x: f64, y: f64) -> Option<Corner> {
+        press_at(n, x, y);
+        drag_by(handler, 0.0, 0.0);
+        let corner = resize_corner(handler);
+        process_gesture(handler, Gesture::DragCancel);
+        corner
+    }
+
     fn drag_by<S: Mount>(handler: &mut Handler<S>, dx: f64, dy: f64) -> Vec<Command> {
-        let [x, y] = handler.drag.as_ref().unwrap().pointer;
+        let (x, y) = POINTER.with_borrow(Pointer::current);
         drag(handler, x + dx, y + dy)
     }
 
@@ -3349,7 +3388,7 @@ mod tests {
     }
 
     #[test]
-    fn pressing_an_edge_or_corner_starts_a_resize_with_a_matching_cursor() {
+    fn dragging_from_an_edge_or_corner_starts_a_resize_with_a_matching_cursor() {
         let cases: [(f64, f64, Option<Corner>, Option<Keyword>); 8] = [
             (120.0, 221.0, Some([None, Some(false)]), Some(Keyword::NsResize)),
             (120.0, 115.0, Some([None, Some(true)]), Some(Keyword::NsResize)),
@@ -3362,7 +3401,8 @@ mod tests {
         ];
         for (x, y, corner, cursor) in cases {
             let mut handler = resize_fixture(102);
-            let commands = press_at(&mut handler, 1, x, y);
+            press_at(1, x, y);
+            let commands = drag_by(&mut handler, 0.0, 0.0);
             assert_eq!(resize_corner(&handler), corner, "({x},{y})");
             assert_eq!(cursor_of(&commands), cursor, "({x},{y})");
         }
@@ -3371,7 +3411,7 @@ mod tests {
     #[test]
     fn dragging_the_bottom_edge_moves_the_end_in_whole_slots() {
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 221.0);
+        press_at(1, 120.0, 221.0);
         drag_by(&mut handler, 0.0, 2.0 * ROW_PX);
         drag_end(&mut handler);
         assert_eq!(times(&handler), (600, 690));
@@ -3381,12 +3421,12 @@ mod tests {
     #[test]
     fn a_small_movement_does_not_jump_a_slot() {
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 221.0);
+        press_at(1, 120.0, 221.0);
         drag_by(&mut handler, 0.0, 5.0);
         drag_end(&mut handler);
         assert_eq!(times(&handler), (600, 660));
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 115.0);
+        press_at(1, 120.0, 115.0);
         drag_by(&mut handler, 0.0, -5.0);
         drag_end(&mut handler);
         assert_eq!(times(&handler), (600, 660));
@@ -3396,7 +3436,7 @@ mod tests {
     fn half_a_slot_rounds_to_the_nearest_boundary() {
         for (dy, end_minutes) in [(0.4 * ROW_PX, 660), (0.6 * ROW_PX, 675), (-0.6 * ROW_PX, 645)] {
             let mut handler = resize_fixture(102);
-            press_at(&mut handler, 1, 120.0, 221.0);
+            press_at(1, 120.0, 221.0);
             drag_by(&mut handler, 0.0, dy);
             drag_end(&mut handler);
             assert_eq!(times(&handler), (600, end_minutes), "dy {dy}");
@@ -3406,7 +3446,7 @@ mod tests {
     #[test]
     fn dragging_the_top_edge_moves_the_start() {
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 115.0);
+        press_at(1, 120.0, 115.0);
         drag_by(&mut handler, 0.0, -2.0 * ROW_PX);
         drag_end(&mut handler);
         assert_eq!(times(&handler), (570, 660));
@@ -3415,12 +3455,12 @@ mod tests {
     #[test]
     fn the_size_never_drops_below_one_slot() {
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 221.0);
+        press_at(1, 120.0, 221.0);
         drag_by(&mut handler, 0.0, -20.0 * ROW_PX);
         drag_end(&mut handler);
         assert_eq!(times(&handler), (600, 615));
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 115.0);
+        press_at(1, 120.0, 115.0);
         drag_by(&mut handler, 0.0, 20.0 * ROW_PX);
         drag_end(&mut handler);
         assert_eq!(times(&handler), (645, 660));
@@ -3429,12 +3469,12 @@ mod tests {
     #[test]
     fn the_edges_stop_at_the_ends_of_the_day() {
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 221.0);
+        press_at(1, 120.0, 221.0);
         drag_by(&mut handler, 0.0, 100.0 * ROW_PX);
         drag_end(&mut handler);
         assert_eq!(times(&handler), (600, 1200));
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 115.0);
+        press_at(1, 120.0, 115.0);
         drag_by(&mut handler, 0.0, -100.0 * ROW_PX);
         drag_end(&mut handler);
         assert_eq!(times(&handler), (540, 660));
@@ -3444,7 +3484,7 @@ mod tests {
     fn dragging_the_right_edge_adds_cells_to_the_right() {
         let base = today();
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 157.0, 168.0);
+        press_at(1, 157.0, 168.0);
         drag_by(&mut handler, 2.0 * COLUMN_MIN_PX, 0.0);
         drag_end(&mut handler);
         assert_eq!(cells_of(&handler), [(base, 102), (base, 103), (base, 104)]);
@@ -3455,7 +3495,7 @@ mod tests {
     fn the_right_edge_continues_into_the_next_day() {
         let base = today();
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 157.0, 168.0);
+        press_at(1, 157.0, 168.0);
         drag_by(&mut handler, 4.0 * COLUMN_MIN_PX, 0.0);
         drag_end(&mut handler);
         assert_eq!(
@@ -3468,7 +3508,7 @@ mod tests {
     fn dragging_the_left_edge_adds_cells_to_the_left() {
         let base = today();
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 83.0, 168.0);
+        press_at(1, 83.0, 168.0);
         drag_by(&mut handler, -COLUMN_MIN_PX, 0.0);
         drag_end(&mut handler);
         assert_eq!(cells_of(&handler), [(base, 101), (base, 102)]);
@@ -3478,9 +3518,9 @@ mod tests {
     fn dragging_the_right_edge_back_removes_cells() {
         let base = today();
         let (mut handler, _) = cells_fixture(Axis::Day(Day::Week));
-        press_at(&mut handler, 2, 3.0 * COLUMN_MIN_PX - 3.0, 168.0);
-        assert_eq!(resize_corner(&handler), Some([Some(false), None]));
+        press_at(2, 3.0 * COLUMN_MIN_PX - 3.0, 168.0);
         drag_by(&mut handler, -COLUMN_MIN_PX, 0.0);
+        assert_eq!(resize_corner(&handler), Some([Some(false), None]));
         drag_end(&mut handler);
         assert_eq!(cells_of(&handler), [(base, 102)]);
     }
@@ -3489,7 +3529,7 @@ mod tests {
     fn a_corner_resizes_both_axes_at_once() {
         let base = today();
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 157.0, 221.0);
+        press_at(1, 157.0, 221.0);
         drag_by(&mut handler, COLUMN_MIN_PX, 2.0 * ROW_PX);
         drag_end(&mut handler);
         assert_eq!(cells_of(&handler), [(base, 102), (base, 103)]);
@@ -3499,14 +3539,16 @@ mod tests {
     #[test]
     fn horizontal_handles_exist_only_on_the_outer_cells() {
         let (mut handler, _) = cells_fixture(Axis::Day(Day::Week));
-        press_at(&mut handler, 1, 2.0 * COLUMN_MIN_PX - 3.0, 168.0);
-        assert_eq!(resize_corner(&handler), None);
-        press_at(&mut handler, 2, 2.0 * COLUMN_MIN_PX + 3.0, 168.0);
-        assert_eq!(resize_corner(&handler), None);
-        press_at(&mut handler, 1, COLUMN_MIN_PX + 3.0, 168.0);
-        assert_eq!(resize_corner(&handler), Some([Some(true), None]));
-        press_at(&mut handler, 2, 3.0 * COLUMN_MIN_PX - 3.0, 168.0);
-        assert_eq!(resize_corner(&handler), Some([Some(false), None]));
+        assert_eq!(corner_at(&mut handler, 1, 2.0 * COLUMN_MIN_PX - 3.0, 168.0), None);
+        assert_eq!(corner_at(&mut handler, 2, 2.0 * COLUMN_MIN_PX + 3.0, 168.0), None);
+        assert_eq!(
+            corner_at(&mut handler, 1, COLUMN_MIN_PX + 3.0, 168.0),
+            Some([Some(true), None])
+        );
+        assert_eq!(
+            corner_at(&mut handler, 2, 3.0 * COLUMN_MIN_PX - 3.0, 168.0),
+            Some([Some(false), None])
+        );
     }
 
     #[test]
@@ -3521,14 +3563,10 @@ mod tests {
             ],
         );
         handler.card_commands();
-        press_at(&mut handler, 1, 40.0 - 3.0, 168.0);
-        assert_eq!(resize_corner(&handler), None);
-        press_at(&mut handler, 1, 3.0, 168.0);
-        assert_eq!(resize_corner(&handler), Some([Some(true), None]));
-        press_at(&mut handler, 2, 40.0 + 3.0, 196.0 + 56.0);
-        assert_eq!(resize_corner(&handler), None);
-        press_at(&mut handler, 2, 77.0, 196.0 + 28.0);
-        assert_eq!(resize_corner(&handler), Some([Some(false), None]));
+        assert_eq!(corner_at(&mut handler, 1, 40.0 - 3.0, 168.0), None);
+        assert_eq!(corner_at(&mut handler, 1, 3.0, 168.0), Some([Some(true), None]));
+        assert_eq!(corner_at(&mut handler, 2, 40.0 + 3.0, 196.0 + 56.0), None);
+        assert_eq!(corner_at(&mut handler, 2, 77.0, 196.0 + 28.0), Some([Some(false), None]));
     }
 
     #[test]
@@ -3552,16 +3590,16 @@ mod tests {
         };
         let column_in_px = (VIEWPORT - 2.0 * AXIS_PX) / 4.0;
         let mut handler = make();
-        press_at(&mut handler, 1, 3.0 * column_in_px + 100.0, 221.0);
+        press_at(1, 3.0 * column_in_px + 100.0, 221.0);
         drag_by(&mut handler, 0.0, ROW_PX);
         drag_end(&mut handler);
         assert_eq!(cells_of(&handler), [(base, 104), (after(base, 1), 101)]);
         assert_eq!(times(&handler), (600, 675));
 
         let mut handler = make();
-        press_at(&mut handler, 1, 3.0 * column_in_px + 3.0, 168.0);
-        assert_eq!(resize_corner(&handler), Some([Some(true), None]));
+        press_at(1, 3.0 * column_in_px + 3.0, 168.0);
         drag_by(&mut handler, -2.0 * column_in_px, 0.0);
+        assert_eq!(resize_corner(&handler), Some([Some(true), None]));
         drag_end(&mut handler);
         assert_eq!(
             cells_of(&handler),
@@ -3572,7 +3610,7 @@ mod tests {
     #[test]
     fn the_resize_preview_spans_the_whole_box_and_the_end_clears_the_handle_styles() {
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 157.0, 221.0);
+        press_at(1, 157.0, 221.0);
         let commands = drag_by(&mut handler, 2.0 * COLUMN_MIN_PX, ROW_PX);
         let width = commands.iter().find_map(|command| match command {
             Command::SetStyle { property: StyleProperty::Width, value, .. } => Some(value.clone()),
@@ -3602,9 +3640,9 @@ mod tests {
     #[test]
     fn cancelling_a_resize_keeps_the_data() {
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 157.0, 221.0);
+        press_at(1, 157.0, 221.0);
         drag_by(&mut handler, COLUMN_MIN_PX, 3.0 * ROW_PX);
-        let commands = handler.process_gesture(&Gesture::DragCancel, &Pointer::NONE, None).1;
+        let commands = process_gesture(&mut handler, Gesture::DragCancel).1;
         assert_eq!(times(&handler), (600, 660));
         assert_eq!(cells_of(&handler), [(today(), 102)]);
         assert_eq!(translate_of(&commands, 1), Some((COLUMN_MIN_PX as f32, 112.0)));
@@ -3617,12 +3655,10 @@ mod tests {
     #[test]
     fn a_move_drag_does_not_set_a_resize_cursor() {
         let mut handler = resize_fixture(102);
-        let commands = press_at(&mut handler, 1, 120.0, 168.0);
-        assert!(commands.is_empty());
-        let released = {
-            drag_by(&mut handler, 10.0, 0.0);
-            drag_end(&mut handler)
-        };
+        press_at(1, 120.0, 168.0);
+        let commands = drag_by(&mut handler, 10.0, 0.0);
+        assert_eq!(cursor_of(&commands), None);
+        let released = drag_end(&mut handler);
         assert!(!released.iter().any(|command| matches!(
             command,
             Command::RemoveStyle { property: StyleProperty::Cursor, .. }
@@ -3655,7 +3691,7 @@ mod tests {
     fn edits_uncheck_the_sync_checkbox_once() {
         let mut handler = resize_fixture(102);
         assert!(!handler.dirty());
-        press_at(&mut handler, 1, 120.0, 221.0);
+        press_at(1, 120.0, 221.0);
         drag_by(&mut handler, 0.0, 2.0 * ROW_PX);
         let commands = drag_end(&mut handler);
         assert!(handler.dirty());
@@ -3667,7 +3703,7 @@ mod tests {
             ),
             [false]
         );
-        press_at(&mut handler, 1, 120.0, 168.0);
+        press_at(1, 120.0, 168.0);
         drag_by(&mut handler, COLUMN_MIN_PX, 0.0);
         let commands = drag_end(&mut handler);
         assert!(
@@ -3683,7 +3719,7 @@ mod tests {
     #[test]
     fn a_drop_that_changes_nothing_keeps_the_sync_checkbox_checked() {
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 168.0);
+        press_at(1, 120.0, 168.0);
         drag_by(&mut handler, 10.0, 3.0);
         let commands = drag_end(&mut handler);
         assert!(!handler.dirty());
@@ -3695,7 +3731,7 @@ mod tests {
             )
             .is_empty()
         );
-        press_at(&mut handler, 1, 120.0, 221.0);
+        press_at(1, 120.0, 221.0);
         drag_by(&mut handler, 0.0, 5.0);
         drag_end(&mut handler);
         assert!(!handler.dirty());
@@ -3704,12 +3740,12 @@ mod tests {
     #[test]
     fn a_cancelled_or_out_of_grid_drag_does_not_make_the_data_dirty() {
         let mut handler = resize_fixture(102);
-        press_at(&mut handler, 1, 120.0, 168.0);
+        press_at(1, 120.0, 168.0);
         drag_by(&mut handler, -500.0, 0.0);
         drag_end(&mut handler);
-        press_at(&mut handler, 1, 120.0, 168.0);
+        press_at(1, 120.0, 168.0);
         drag_by(&mut handler, 100.0, 100.0);
-        handler.process_gesture(&Gesture::DragCancel, &Pointer::NONE, None);
+        process_gesture(&mut handler, Gesture::DragCancel);
         assert!(!handler.dirty());
     }
 
@@ -3738,15 +3774,12 @@ mod tests {
         };
         let before = handler.appointment(id).unwrap().start;
         let (ox, oy) = grid_origin();
-        handler.process_element(
-            &element_event(
-                EventType::PointerDown,
-                Target::CardPart(1, CardPart::Title).to_dom(),
-                ox + base[0] + 40.0,
-                oy + base[1] + 20.0,
-            ),
-            &Pointer::NONE,
-        );
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::CardPart(1, CardPart::Title).to_dom(),
+            ox + base[0] + 40.0,
+            oy + base[1] + 20.0,
+        ));
         drag_by(handler, 0.0, dy);
         drag_end(handler);
         (id, before)
@@ -3868,8 +3901,8 @@ mod tests {
     #[test]
     fn clicking_a_card_without_moving_opens_the_edit_form() {
         let (mut handler, base) = drag_fixture();
-        press(&mut handler, 1);
-        let (_, commands) = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None);
+        press(1);
+        let (_, commands) = process_gesture(&mut handler, Gesture::Tap);
         let first = appointments(&handler)[0].clone();
         assert_eq!(field_value(&commands, Field::Title), first.title.clone());
         assert_eq!(
@@ -3890,11 +3923,8 @@ mod tests {
             ox + (column + 0.5) * column_in_px(VIEWPORT, handler.columns(), REM),
             oy + (slot + 0.5) * ROW_PX,
         );
-        handler.process_element(
-            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
-            &Pointer::NONE,
-        );
-        handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None).1
+        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
+        process_gesture(handler, Gesture::Tap).1
     }
 
     fn form_query(title: &str, date: &str, location: u32, start: &str, end: &str) -> String {
@@ -3949,10 +3979,7 @@ mod tests {
         let column = column_in_px(VIEWPORT, handler.columns(), REM);
         let at = |(c, s): (f64, f64)| (ox + (c + 0.5) * column, oy + (s + 0.5) * ROW_PX);
         let (x, y) = at(from);
-        handler.process_element(
-            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
-            &Pointer::NONE,
-        );
+        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
         let (x, y) = at(to);
         let mid = drag(handler, x, y);
         assert!(
@@ -3961,6 +3988,17 @@ mod tests {
             )
         );
         drag_end(handler)
+    }
+
+    #[test]
+    fn a_drag_over_empty_cells_after_a_tap_starts_from_its_own_origin() {
+        let (mut handler, _) = drag_fixture();
+        tap_empty(&mut handler, 5.0, 20.0);
+        process_element(&mut handler, EventType::Close, Target::Dialog.to_dom(), "");
+        let commands = create_drag(&mut handler, (2.0, 8.0), (2.0, 11.0));
+        assert_eq!(field_value(&commands, Field::Start), "11:00");
+        assert_eq!(field_value(&commands, Field::End), "12:00");
+        assert_eq!(field_value(&commands, Field::Spatial), "3");
     }
 
     #[test]
@@ -4014,12 +4052,14 @@ mod tests {
     fn cancelling_a_create_drag_hides_the_preview() {
         let (mut handler, _) = drag_fixture();
         let (ox, oy) = grid_origin();
-        handler.process_element(
-            &element_event(EventType::PointerDown, Target::Surface.to_dom(), ox + 10.0, oy + 10.0),
-            &Pointer::NONE,
-        );
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::Surface.to_dom(),
+            ox + 10.0,
+            oy + 10.0,
+        ));
         drag(&mut handler, ox + 10.0, oy + 3.0 * ROW_PX);
-        let (_, commands) = handler.process_gesture(&Gesture::DragCancel, &Pointer::NONE, None);
+        let (_, commands) = process_gesture(&mut handler, Gesture::DragCancel);
         assert!(commands.iter().any(|c| matches!(c,
             Command::SetAttribute { id, attribute: Attribute::Hidden, .. } if *id == Target::Preview.to_dom())));
         assert!(handler.create.is_none());
@@ -4058,15 +4098,12 @@ mod tests {
         process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "2.5");
         let (ox, oy) = grid_origin();
         let slot = 2.5 * REM;
-        handler.process_element(
-            &element_event(
-                EventType::PointerDown,
-                Target::Surface.to_dom(),
-                ox + 10.0,
-                oy + 5.0 * slot + 3.0,
-            ),
-            &Pointer::NONE,
-        );
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::Surface.to_dom(),
+            ox + 10.0,
+            oy + 5.0 * slot + 3.0,
+        ));
         drag(&mut handler, ox + 10.0, oy + 7.0 * slot + 3.0);
         let commands = drag_end(&mut handler);
         assert_eq!(field_value(&commands, Field::Start), "10:15");
@@ -4077,11 +4114,13 @@ mod tests {
     fn tapping_the_header_does_not_open_a_form() {
         let (mut handler, _) = drag_fixture();
         let (ox, oy) = grid_origin();
-        handler.process_element(
-            &element_event(EventType::PointerDown, Target::Surface.to_dom(), ox + 10.0, oy - 5.0),
-            &Pointer::NONE,
-        );
-        let (_, commands) = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None);
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::Surface.to_dom(),
+            ox + 10.0,
+            oy - 5.0,
+        ));
+        let (_, commands) = process_gesture(&mut handler, Gesture::Tap);
         assert!(commands.is_empty());
     }
 
@@ -4163,7 +4202,7 @@ mod tests {
 
     fn modal_closed<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
         let event = element_event(EventType::Close, Target::Dialog.to_dom(), 0.0, 0.0);
-        handler.process_element(&event, &Pointer::NONE).1
+        handler.process_element(&event).1
     }
 
     #[test]
@@ -4243,7 +4282,7 @@ mod tests {
                     (0, 0) => {
                         let event =
                             element_event(EventType::Change, Target::Unlock.to_dom(), 0.0, 0.0);
-                        let commands = handler.process_element(&event, &Pointer::NONE).1;
+                        let commands = handler.process_element(&event).1;
                         let shown = matches!(commands.last(), Some(Command::ShowModal { .. }));
                         assert_eq!(shown, !unlocked, "{seed} {step}");
                         if unlocked {
@@ -4478,7 +4517,7 @@ mod tests {
     }
 
     fn import_saved<S: Mount>(handler: &mut Handler<S>) {
-        handler.process_response(&sample_response(1, 200));
+        read_sample(handler);
         save_pressed(handler);
     }
 
@@ -4489,7 +4528,7 @@ mod tests {
             10.0,
             10.0,
         );
-        handler.process_element(&event, &Pointer::NONE)
+        handler.process_element(&event)
     }
 
     #[test]
@@ -4695,15 +4734,12 @@ mod tests {
         let mut handler =
             month_fixture(vec![appointment(1, &[(base, 101), (after(base, 1), 102)], 600, 660)]);
         let (x, y) = month_point(4, Some(0));
-        handler.process_element(
-            &element_event(
-                EventType::PointerDown,
-                Target::CardPart(1, CardPart::Title).to_dom(),
-                x,
-                y,
-            ),
-            &Pointer::NONE,
-        );
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::CardPart(1, CardPart::Title).to_dom(),
+            x,
+            y,
+        ));
         let (x, y) = month_point(13, Some(2));
         drag(&mut handler, x, y);
         drag_end(&mut handler);
@@ -4724,11 +4760,8 @@ mod tests {
     fn tapping_an_empty_month_cell_opens_a_new_form_on_that_day() {
         let mut handler = month_fixture(vec![]);
         let (x, y) = month_point(10, Some(2));
-        handler.process_element(
-            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
-            &Pointer::NONE,
-        );
-        let commands = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None).1;
+        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
+        let commands = process_gesture(&mut handler, Gesture::Tap).1;
         let value = |field| field_value(&commands, field);
         assert_eq!(value(Field::Date), "2026-10-08");
         assert_eq!(value(Field::Spatial), "1");
@@ -4740,11 +4773,8 @@ mod tests {
     fn tapping_a_month_date_opens_its_day_and_restores_the_time_axis() {
         let mut handler = month_fixture(vec![]);
         let (x, y) = month_point(9, None);
-        handler.process_element(
-            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
-            &Pointer::NONE,
-        );
-        let commands = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None).1;
+        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
+        let commands = process_gesture(&mut handler, Gesture::Tap).1;
         assert_eq!(handler.axis(), Axis::Day(Day::Day));
         assert_eq!(handler.base(), after(month_first(), 9));
         assert_eq!(text_of(&commands, &Target::AxisLabel(1, 2).to_dom()).unwrap(), "09:00");
@@ -4779,11 +4809,8 @@ mod tests {
         let (ox, oy) = grid_origin();
         let x = ox + (bx.base()[0].get() + 0.5) * column_in_px(VIEWPORT, Day::Week.days(), REM);
         let y = oy + (bx.base()[1].get() + 0.5) * 3.0 * REM;
-        handler.process_element(
-            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
-            &Pointer::NONE,
-        );
-        let commands = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None).1;
+        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
+        let commands = process_gesture(&mut handler, Gesture::Tap).1;
         assert_eq!(field_value(&commands, Field::Date), "2026-10-08");
     }
 
@@ -4857,7 +4884,7 @@ mod tests {
     #[test]
     fn options_follow_the_loaded_statuses_and_locations() {
         let (mut handler, _) = with_store();
-        let commands = handler.process_response(&sample_response(1, 200)).1;
+        let commands = read_sample(&mut handler).1;
         assert_eq!(text_of(&commands, &Target::StatusOption(2).to_dom()).unwrap(), "Checked in");
         assert_eq!(text_of(&commands, &Target::SpatialOption(4).to_dom()).unwrap(), "Studio 4");
         assert_eq!(text_of(&commands, &Target::TypeOption(2).to_dom()).unwrap(), "Follow-up");
@@ -4930,14 +4957,14 @@ mod tests {
                     2..5 => {
                         let count = handler.placed.borrow().len();
                         if count > 0 {
-                            let (x, y) = press(&mut handler, 1 + rng.below(count) as u16);
+                            let (x, y) = press(1 + rng.below(count) as u16);
                             let dx = rng.below(801) as f64 - 400.0;
                             let dy = rng.below(801) as f64 - 400.0;
                             drag(&mut handler, x + dx, y + dy);
                             if rng.chance(70) {
                                 drag_end(&mut handler);
                             } else {
-                                handler.process_gesture(&Gesture::DragCancel, &Pointer::NONE, None);
+                                process_gesture(&mut handler, Gesture::DragCancel);
                             }
                         }
                     }
@@ -4954,10 +4981,12 @@ mod tests {
                             )
                         };
                         let (x, y) = at(&mut rng);
-                        handler.process_element(
-                            &element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y),
-                            &Pointer::NONE,
-                        );
+                        press_on(element_event(
+                            EventType::PointerDown,
+                            Target::Surface.to_dom(),
+                            x,
+                            y,
+                        ));
                         let (x, y) = at(&mut rng);
                         drag(&mut handler, x, y);
                         drag_end(&mut handler);
@@ -5010,18 +5039,15 @@ mod tests {
                         let count = handler.placed.borrow().len();
                         if count > 0 {
                             press_at(
-                                &mut handler,
                                 1 + rng.below(count) as u16,
                                 rng.below(160) as f64,
                                 rng.below(120) as f64,
                             );
-                            if handler.drag.is_some() {
-                                drag_by(
-                                    &mut handler,
-                                    rng.below(201) as f64 - 100.0,
-                                    rng.below(201) as f64 - 100.0,
-                                );
-                            }
+                            drag_by(
+                                &mut handler,
+                                rng.below(201) as f64 - 100.0,
+                                rng.below(201) as f64 - 100.0,
+                            );
                             drag_end(&mut handler);
                         }
                     }
@@ -5047,16 +5073,13 @@ mod tests {
             (placed[0].id, placed[0].base)
         };
         let (ox, oy) = grid_origin();
-        handler.process_element(
-            &element_event(
-                EventType::PointerDown,
-                Target::CardPart(1, CardPart::Title).to_dom(),
-                ox + base[0] + 40.0,
-                oy + base[1] + 20.0,
-            ),
-            &Pointer::NONE,
-        );
-        let commands = handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None).1;
+        press_on(element_event(
+            EventType::PointerDown,
+            Target::CardPart(1, CardPart::Title).to_dom(),
+            ox + base[0] + 40.0,
+            oy + base[1] + 20.0,
+        ));
+        let commands = process_gesture(handler, Gesture::Tap).1;
         (id, commands)
     }
 
@@ -5069,10 +5092,12 @@ mod tests {
             states(&commands, &Target::Delete.to_dom(), Attribute::Hidden).first().copied(),
             Some(false)
         );
-        handler.process_element(
-            &element_event(EventType::Close, Target::Dialog.to_dom(), 0.0, 0.0),
-            &Pointer::NONE,
-        );
+        handler.process_element(&element_event(
+            EventType::Close,
+            Target::Dialog.to_dom(),
+            0.0,
+            0.0,
+        ));
         let commands = tap_empty(&mut handler, 0.0, 0.0);
         assert_eq!(
             states(&commands, &Target::Delete.to_dom(), Attribute::Hidden).first().copied(),
@@ -5155,8 +5180,8 @@ mod tests {
         let (mut handler, _) = drag_fixture();
         let shown = handler.placed.borrow().len();
         assert_eq!(shown, 2);
-        press(&mut handler, 1);
-        handler.process_gesture(&Gesture::Tap, &Pointer::NONE, None);
+        press(1);
+        process_gesture(&mut handler, Gesture::Tap);
         let commands =
             process_element(&mut handler, EventType::Click, Target::Delete.to_dom(), "").1;
         assert_eq!(

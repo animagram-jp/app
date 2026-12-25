@@ -11,9 +11,9 @@ use app::{
     file_store::FsStore,
     server::{
         account::parse_allowlist,
-        app::App,
         handler::{self, Handler},
         host::{self, now, serve},
+        queue::Queue,
         session::{CookieName, CookiePath},
     },
 };
@@ -345,7 +345,7 @@ fn main() -> ExitCode {
             session_lifetime_seconds,
             write_timeout_seconds,
         },
-        Arc::new(Mutex::new(App::new(handler))),
+        Arc::new(Mutex::new(Queue::new(handler))),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
