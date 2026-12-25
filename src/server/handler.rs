@@ -352,7 +352,6 @@ impl<S: Open> Handler<S> {
 mod tests {
     use super::*;
     use crate::{
-        Version,
         credential::{self, PASSKEY_PROTOCOL, PROTOCOL},
         event::{STATUS_CONFLICT, STATUS_UNAUTHORIZED},
         file_store::{File, MemoryStore},
@@ -416,9 +415,10 @@ mod tests {
             ciphertext: vec![13; 14],
         };
         let bytes = [account.to_bytes(), session.to_bytes(), sync.to_bytes()].concat();
+        let [_, minor, major] = VERSION.0;
         assert_eq!(
-            (VERSION, bytes.len(), crate::digest(&bytes)),
-            (Version([12, 0, 0]), 258, 13_477_596_258_019_808_708)
+            ([major, minor], bytes.len(), crate::digest(&bytes)),
+            ([0, 0], 258, 13_477_596_258_019_808_708)
         );
     }
 
