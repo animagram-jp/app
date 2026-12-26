@@ -8,14 +8,15 @@ use core::{
     fmt::{self, Display, Formatter},
     iter::Iterator,
     option::Option::{self, None, Some},
-    primitive::{i16, i64, str, u8, u16, u64},
+    primitive::{str, u8, u64},
     result::Result::{self, Err, Ok},
+    slice::from_ref,
 };
 
 use serde_json::Value;
 
 use crate::{
-    En, Language,
+    En, Input, Language,
     bit::Zero,
     coc7th::investigator::{
         ArtAndCraft, Backstory, Characteristic, Fighting, Firearms, Investigator, MEMO_SLOTS, Memo,
@@ -62,49 +63,39 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     let investigator = &mut record.body;
 
     if let Some(profile) = root.get("Profile") {
-        profile_into(investigator, profile);
+        profile_into(investigator, profile, &mut skipped);
     }
     if let Some(characteristics) = root.get("Characteristics").and_then(Value::as_object) {
         for (key, value) in characteristics {
             match Characteristic::list().iter().find(|c| c.display(EN) == key.as_str()) {
-                Some(characteristic) => {
-                    let n = numbers::<3>(value);
-                    investigator.characteristics[characteristic.index()] = Score {
-                        initial:  n[0] as u16,
-                        change:   n[1] as i16,
-                        modifier: n[2] as i16,
-                    };
-                }
+                Some(characteristic) => match Score::decode(&mut numbers::<3>(value).as_slice()) {
+                    Some(score) => {
+                        investigator.characteristics[characteristic.index()] = score;
+                    }
+                    None => skipped.push(key.clone()),
+                },
                 None => skipped.push(key.clone()),
             }
         }
     }
     if let Some(secondary) = root.get("Secondary Attributes") {
-        let number = |key: &str| secondary.get(key).and_then(Value::as_i64);
-        if let Some(v) = number("Hit Points") {
-            investigator.hit_points = v as u8;
+        for (key, field) in [
+            ("Hit Points", &mut investigator.hit_points),
+            ("Magic Points", &mut investigator.magic_points),
+            ("Luck", &mut investigator.luck),
+            ("Sanity", &mut investigator.sanity),
+            ("Move Rate", &mut investigator.move_rate),
+        ] {
+            read(secondary, key, field, &mut skipped);
         }
-        if let Some(v) = number("Magic Points") {
-            investigator.magic_points = v as u8;
-        }
-        if let Some(v) = number("Luck") {
-            investigator.luck = v as u8;
-        }
-        if let Some(v) = number("Sanity") {
-            investigator.sanity = v as u8;
-        }
-        if let Some(v) = number("Build") {
-            investigator.build = v as i8;
-        }
-        if let Some(v) = number("Move Rate") {
-            investigator.move_rate = v as u8;
-        }
+        read(secondary, "Build", &mut investigator.build, &mut skipped);
     }
     if let Some(skills) = root.get("Skills").and_then(Value::as_object) {
         for (key, value) in skills {
-            let n = numbers::<5>(value);
-            let points = (n[0] as u16, n[1] as u16, n[2] as u16, n[3] as i16, n[4] as i16);
-            if !skill_into(investigator, key, points) {
+            let numbers = numbers::<5>(value);
+            let mut input = numbers.as_slice();
+            let decoded = u8::decode(&mut input).zip(Points::decode(&mut input));
+            if !decoded.is_some_and(|value| skill_into(investigator, key, value)) {
                 skipped.push(key.clone());
             }
         }
@@ -148,7 +139,7 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     Ok(Imported { investigator: record, skipped })
 }
 
-fn profile_into(investigator: &mut Investigator, profile: &Value) {
+fn profile_into(investigator: &mut Investigator, profile: &Value, skipped: &mut Vec<String>) {
     let text = |key: &str| profile.get(key).and_then(Value::as_str).map(String::from);
     investigator.name = text("Name").unwrap_or_default();
     investigator.pronunciation = text("Pronunciation").unwrap_or_default();
@@ -166,16 +157,10 @@ fn profile_into(investigator: &mut Investigator, profile: &Value) {
     investigator.birthplace = text("Birthplace").unwrap_or_default();
     investigator.pronoun = text("Pronoun").unwrap_or_default();
     investigator.residence = text("Residence").unwrap_or_default();
-    if let Some(age) = profile.get("Age").and_then(Value::as_u64) {
-        investigator.age = age as u16;
-    }
+    read(profile, "Age", &mut investigator.age, skipped);
 }
 
-fn skill_into(
-    investigator: &mut Investigator,
-    key: &str,
-    (base, occupation, interest, change, modifier): (u16, u16, u16, i16, i16),
-) -> bool {
+fn skill_into(investigator: &mut Investigator, key: &str, (base, points): (u8, Points)) -> bool {
     let (name, specialization) = split_name(key);
     let skill = match name {
         "Art/Craft" => Some(Skill::ArtAndCraft),
@@ -188,10 +173,8 @@ fn skill_into(
     let Some(skill) = skill else {
         return false;
     };
-    let blank =
-        specialization.is_none() && (occupation, interest, change, modifier) == (0, 0, 0, 0);
+    let blank = specialization.is_none() && points == Points::ZERO;
     let spec = specialization.unwrap_or("");
-    let points = Points::from((occupation, interest, change, modifier));
     let known = |candidates: &[Specialty]| {
         candidates.iter().find(|candidate| candidate.display(EN) == spec).copied()
     };
@@ -235,7 +218,7 @@ fn skill_into(
     investigator.specializations.push(Specialization {
         specialty,
         name: if specialty.known() { String::new() } else { String::from(spec) },
-        base: if specialty.known() { specialty.base_percent() as u8 } else { base as u8 },
+        base: if specialty.known() { specialty.base_percent() as u8 } else { base },
         points,
     });
     true
@@ -272,11 +255,27 @@ fn scenario_line(item: &Value) -> String {
     }
 }
 
-fn numbers<const N: usize>(value: &Value) -> [i64; N] {
-    match value.as_array() {
-        Some(items) => from_fn(|i| items.get(i).and_then(Value::as_i64).unwrap_or(0)),
-        None => from_fn(|i| if i == 0 { value.as_i64().unwrap_or(0) } else { 0 }),
+fn read<'a, T: Input<'a, Value>>(
+    object: &'a Value,
+    key: &str,
+    field: &mut T,
+    skipped: &mut Vec<String>,
+) {
+    let Some(value) = object.get(key).filter(|value| !value.is_null()) else {
+        return;
+    };
+    match T::decode(&mut from_ref(value)) {
+        Some(value) => *field = value,
+        None => skipped.push(String::from(key)),
     }
+}
+
+fn numbers<const N: usize>(value: &Value) -> [Value; N] {
+    let items = value.as_array().map_or(from_ref(value), Vec::as_slice);
+    from_fn(|i| match items.get(i) {
+        None | Some(Value::Null) => Value::from(0),
+        Some(item) => item.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -284,6 +283,7 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
+    use crate::{Output, parse};
 
     const SAMPLE: &str = r#"{
         "Profile": {
@@ -381,6 +381,72 @@ mod tests {
         assert!(art[0].specialization.is_none());
         let origami = art[1].specialization.unwrap();
         assert_eq!((origami.name.as_str(), art[1].points.interest), ("Origami", 10));
+    }
+
+    #[test]
+    fn a_number_outside_the_stored_range_is_reported_and_not_read() {
+        let read = |text: &str| import(text.as_bytes(), 0).unwrap();
+        let outside = read(
+            r#"{
+            "Profile": { "Age": 65536 },
+            "Characteristics": { "STR": [-1, 0, 0], "CON": [50, 0, 32768], "SIZ": ["a", 0, 0] },
+            "Secondary Attributes": {
+                "Hit Points": -1, "Magic Points": 256, "Luck": 0.5, "Sanity": "a",
+                "Build": 128, "Move Rate": 1e30
+            },
+            "Skills": {
+                "Accounting": [5, 512, 0, 0, 0], "Climb": [20, 0, -1, 0, 0],
+                "Dodge": [0, 0, 0, 512, 0], "Jump": [20, 0, 0, 0, -513],
+                "Language (Own)": [256, 0, 0, 0, 0]
+            }
+        }"#,
+        );
+        assert_eq!(outside.investigator.body, Investigator::ZERO);
+        let mut skipped = outside.skipped;
+        skipped.sort();
+        assert_eq!(
+            skipped,
+            [
+                "Accounting",
+                "Age",
+                "Build",
+                "CON",
+                "Climb",
+                "Dodge",
+                "Hit Points",
+                "Jump",
+                "Language (Own)",
+                "Luck",
+                "Magic Points",
+                "Move Rate",
+                "SIZ",
+                "STR",
+                "Sanity",
+            ]
+        );
+        let edge = read(
+            r#"{
+            "Profile": { "Age": 65535 },
+            "Characteristics": { "STR": [65535, -32768, 32767], "CON": 50, "SIZ": [40, null] },
+            "Secondary Attributes": { "Hit Points": 255, "Luck": null, "Build": -128 },
+            "Skills": { "Accounting": [5, 511, 511, -512, 511] }
+        }"#,
+        );
+        assert!(edge.skipped.is_empty());
+        let sheet = edge.investigator;
+        assert_eq!((sheet.age, sheet.hit_points, sheet.luck, sheet.build), (65535, 255, 0, -128));
+        for (characteristic, score) in [
+            (Characteristic::Strength, Score { initial: 65535, change: -32768, modifier: 32767 }),
+            (Characteristic::Constitution, Score { initial: 50, ..Score::ZERO }),
+            (Characteristic::Size, Score { initial: 40, ..Score::ZERO }),
+        ] {
+            assert_eq!(characteristic.score(&sheet), score);
+        }
+        assert_eq!(
+            Skill::Accounting.project(&sheet)[0].points,
+            Points::from((511, 511, -512, 511))
+        );
+        assert_eq!(parse::<Investigator>(&sheet.body.to_bytes()), Some(sheet.body));
     }
 
     #[test]

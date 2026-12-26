@@ -29,6 +29,11 @@ use core::future::Future;
 #[cfg(all(target_arch = "wasm32", not(test)))]
 use core::panic::PanicInfo;
 
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+use arbitrary_int::traits::Integer;
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+use serde_json::Value;
+
 #[cfg(feature = "credential")]
 use crate::credential::CredentialError;
 #[cfg(feature = "meet")]
@@ -236,10 +241,13 @@ impl Output for Error {
     }
 }
 
-pub trait Input<'a>: Sized {
-    fn decode(input: &mut &'a [u8]) -> Option<Self>;
+pub trait Input<'a, E: 'a = u8>: Sized {
+    fn decode(input: &mut &'a [E]) -> Option<Self>;
 
-    fn from_bytes(bytes: &'a [u8]) -> Result<Self, FrameError> {
+    fn from_bytes(bytes: &'a [u8]) -> Result<Self, FrameError>
+    where
+        Self: Input<'a>,
+    {
         parse(bytes).ok_or(FrameError::Decode)
     }
 }
@@ -277,6 +285,16 @@ macro_rules! scalar {
 }
 
 scalar!(u8, u16, u32, u64, u128, i8, i16, i32, f32, f64);
+
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+impl<T: Integer> Input<'_, Value> for T {
+    fn decode(input: &mut &[Value]) -> Option<Self> {
+        let (head, tail) = input.split_first()?;
+        let number = head.as_number()?.as_i128()?;
+        *input = tail;
+        (T::MIN.as_i128()..=T::MAX.as_i128()).contains(&number).then(|| T::masked_new(number))
+    }
+}
 
 macro_rules! wire_enum {
     ($($repr:ty: $($type:ty),+);+ $(;)?) => {$($(

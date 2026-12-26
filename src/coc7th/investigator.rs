@@ -409,8 +409,12 @@ impl Score {
     }
 }
 
-impl Input<'_> for Score {
-    fn decode(input: &mut &[u8]) -> Option<Self> {
+impl<'a, E: 'a> Input<'a, E> for Score
+where
+    u16: Input<'a, E>,
+    i16: Input<'a, E>,
+{
+    fn decode(input: &mut &'a [E]) -> Option<Self> {
         Some(Self {
             initial:  u16::decode(input)?,
             change:   i16::decode(input)?,
@@ -950,9 +954,29 @@ impl From<(u16, u16, i16, i16)> for Points {
     }
 }
 
-impl Input<'_> for Points {
+impl Input<'_> for SkillValue {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        let value = SkillValue::from_le_bytes(take(input, SkillValue::BYTES)?.try_into().ok()?);
+        Some(Self::from_le_bytes(take(input, Self::BYTES)?.try_into().ok()?))
+    }
+}
+
+impl Input<'_, serde_json::Value> for SkillValue {
+    fn decode(input: &mut &[serde_json::Value]) -> Option<Self> {
+        let mut value = Self::ZERO;
+        value.set(OccupationPoints(u9::decode(input)?));
+        value.set(InterestPoints(u9::decode(input)?));
+        value.set(Change(i10::decode(input)?));
+        value.set(Modifier(i10::decode(input)?));
+        Some(value)
+    }
+}
+
+impl<'a, E: 'a> Input<'a, E> for Points
+where
+    SkillValue: Input<'a, E>,
+{
+    fn decode(input: &mut &'a [E]) -> Option<Self> {
+        let value = SkillValue::decode(input)?;
         Some(Self {
             occupation: value.get::<OccupationPoints>().0.value(),
             interest:   value.get::<InterestPoints>().0.value(),

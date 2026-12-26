@@ -9,12 +9,13 @@ use core::{
     iter::Iterator,
     primitive::{str, u8, u16, u64},
     result::Result::{self, Err, Ok},
+    slice::from_ref,
 };
 
 use serde_json::{Value, json};
 
 use crate::{
-    Language,
+    Input, Language,
     calendar::{
         YEAR_DAY,
         appointment::{Appointment, Cell, Parent, Spatial, Tag},
@@ -64,9 +65,7 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
                 return Err(format_error("identifier", &identifier.to_string()));
             }
             let position = field(item, "position")?;
-            let position = position
-                .as_u64()
-                .and_then(|position| u8::try_from(position).ok())
+            let position = u8::decode(&mut from_ref(position))
                 .ok_or_else(|| format_error("position", &position.to_string()))?;
             let mut record = Record::new(Tag::new(parent, position, title));
             record.head.stamp(now_in_ms);
