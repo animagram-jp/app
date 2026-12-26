@@ -23,7 +23,9 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, Command, ElementEvent, EventType, dom::Id},
-    object::{self, Created, Form, List, Modified, Preservation, Record, Toast, ToastPart},
+    object::{
+        self, Created, Form, Identifier, List, Modified, Preservation, Record, Toast, ToastPart,
+    },
     time::{Format, Stamp, Unit, display},
 };
 
@@ -113,7 +115,14 @@ impl<S: FileStore> Handler<S> {
         };
         self.investigator = imported.investigator;
         if let Some(store) = self.investigators.as_mut() {
-            let id = store.issue_id();
+            let identifier = self.investigator.head.get::<Identifier>();
+            let id = match store::find::<Investigator>(store, identifier) {
+                Some((id, existing)) => {
+                    self.investigator.head.set(existing.head.get::<Created>());
+                    id
+                }
+                None => store.issue_id(),
+            };
             store.encode(id, &self.investigator);
         }
         let mut commands = sheet_commands(&self.investigator, self.language);
@@ -634,6 +643,7 @@ mod handler_tests {
         file_store::{FileStoreError, MemoryStore, Mount, cases::mount},
         host::{Flags, FnName, KeyName, Method, dom, states},
         object::Authentication,
+        time::{Zone, from_unix_timestamp_in_ms},
         vault,
     };
 
@@ -979,6 +989,34 @@ mod handler_tests {
 
         handler.process_file(request, part(tail));
         assert_eq!(handler.investigator.name, "鏖");
+    }
+
+    #[test]
+    fn a_sheet_imported_again_overwrites_its_record_and_keeps_the_creation_time() {
+        let read = |handler: &mut Handler<MemoryStore>, now_in_ms: u64, text: &str| {
+            handler.now_in_ms = now_in_ms;
+            let request = start(handler);
+            let bytes = text.as_bytes().to_vec();
+            handler.process_file(request, FileEvent::Part { size: bytes.len() as u32, bytes });
+        };
+        let sheet = |name: &str| {
+            format!(
+                r#"{{ "identifier": "01a225ea48597af5aa3b601e309f1071", "Profile": {{ "Name": "{name}" }} }}"#
+            )
+        };
+        let at = |now_in_ms: i64| from_unix_timestamp_in_ms(now_in_ms, Zone::ZERO);
+        let mut handler = ready();
+        read(&mut handler, 946684800000, &sheet("a"));
+        read(&mut handler, 946771200000, &sheet("b"));
+        let saved = handler.saved_investigators();
+        assert_eq!(saved.iter().map(|record| record.name.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(
+            (saved[0].head.get::<Created>().0, saved[0].head.get::<Modified>().0),
+            (at(946684800000), at(946771200000))
+        );
+        assert_eq!(handler.investigator, saved[0]);
+        read(&mut handler, 946771200000, SAMPLE);
+        assert_eq!(handler.saved_investigators().len(), 2);
     }
 
     #[test]

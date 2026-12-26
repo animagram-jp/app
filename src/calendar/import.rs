@@ -5,30 +5,54 @@ use alloc::{
     vec::Vec,
 };
 use core::{
+    fmt::{self, Display, Formatter},
     iter::Iterator,
-    primitive::{str, u8, u16, u32},
+    primitive::{str, u8, u16, u64},
     result::Result::{self, Err, Ok},
 };
 
 use serde_json::{Value, json};
 
 use crate::{
-    Language, Output,
+    Language,
     bit::Zero,
     calendar::{
-        Appointment, CalendarError, Cell, HOUR_MINUTE, Parent, Spatial, Tag, YEAR_DAY,
-        format_error, parse_date, parse_time, tags,
+        Appointment, Cell, HOUR_MINUTE, Parent, Spatial, Tag, YEAR_DAY, parse_date, parse_time,
+        tags,
     },
     event::store,
     file_store::FileStore,
-    object::{Identifier, Record},
-    time::{Format, Stamp, add, display},
+    object::{Identifier, ObjectError, Record},
+    time::{Format, Length, Stamp, add, display},
 };
 
-pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarError> {
-    let root: Value = serde_json::from_slice(body).map_err(CalendarError::Json)?;
+#[derive(Debug)]
+pub enum ImportError {
+    Json(serde_json::Error),
+    Root,
+    Missing(String),
+    Shape(String),
+    Value { kind: String, text: String },
+}
+
+impl Display for ImportError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self)
+    }
+}
+
+pub struct Imported {
+    pub tags:         Vec<Record<Tag>>,
+    pub appointments: Vec<Record<Appointment>>,
+}
+
+pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
+    let root: Value = serde_json::from_slice(body).map_err(ImportError::Json)?;
+    if !root.is_object() {
+        return Err(ImportError::Root);
+    }
     let page = |name: &str| field(&root, name)?.as_array().ok_or_else(|| shape(name));
-    let mut staged: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut tags = Vec::new();
 
     let mut identifiers: BTreeSet<Identifier> = BTreeSet::new();
     for (name, parent) in
@@ -44,14 +68,16 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
                 .as_u64()
                 .and_then(|position| u8::try_from(position).ok())
                 .ok_or_else(|| format_error("position", &position.to_string()))?;
-            let id = store.issue_id();
             let mut record = Record::new(Tag::new(parent, position, title));
+            record.head.stamp(now_in_ms);
             record.head.set(identifier);
-            staged.push((id, record.to_bytes()));
+            tags.push(record);
         }
     }
 
-    for item in page("appointments")? {
+    let items = page("appointments")?;
+    let mut appointments = Vec::with_capacity(items.len());
+    for item in items {
         let identifier = identifier(item, "identifier")?;
         if !identifiers.insert(identifier) {
             return Err(format_error("identifier", &identifier.to_string()));
@@ -62,11 +88,11 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
             .iter()
             .map(|cell| {
                 Ok(Cell {
-                    day:     parse_date(text(cell, "day")?)?,
+                    day:     day(cell, "day")?,
                     spatial: Spatial(self::identifier(cell, "spatial")?),
                 })
             })
-            .collect::<Result<Vec<_>, CalendarError>>()?;
+            .collect::<Result<Vec<_>, ImportError>>()?;
         u16::try_from(cells.len())
             .map_err(|_| format_error("cells", &format!("{}", cells.len())))?;
         if cells.is_empty() {
@@ -80,31 +106,28 @@ pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarErr
                 let text = value.as_str().ok_or_else(|| shape("type"))?;
                 text.parse().map_err(|_| format_error("type", text))
             })
-            .collect::<Result<Vec<Identifier>, CalendarError>>()?;
+            .collect::<Result<Vec<Identifier>, ImportError>>()?;
         u16::try_from(types.len())
             .map_err(|_| format_error("type", &format!("{}", types.len())))?;
         let appointment = Appointment::new(
             &cells,
-            parse_time(text(item, "start")?)?,
-            parse_time(text(item, "end")?)?,
+            time(item, "start")?,
+            time(item, "end")?,
             text(item, "title")?,
             &types,
             self::identifier(item, "status")?,
             text(item, "note")?,
         );
-        let id = store.issue_id();
         let mut record = Record::new(appointment);
+        record.head.stamp(now_in_ms);
         record.head.set(identifier);
-        staged.push((id, record.to_bytes()));
+        appointments.push(record);
     }
 
-    for (id, bytes) in staged {
-        store.set(id, bytes);
-    }
-    Ok(())
+    Ok(Imported { tags, appointments })
 }
 
-pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
+pub fn export(store: &impl FileStore) -> Result<Vec<u8>, ObjectError> {
     let date = |day: Stamp| display(day, Language::Ja, YEAR_DAY, Format::Iso);
     let page = |parent: Parent| {
         tags(store, parent)
@@ -164,23 +187,37 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
     Ok(serde_json::to_vec_pretty(&root).unwrap_or_default())
 }
 
-fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, CalendarError> {
-    value.get(key).ok_or_else(|| CalendarError::Missing(String::from(key)))
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, ImportError> {
+    value.get(key).ok_or_else(|| ImportError::Missing(String::from(key)))
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, CalendarError> {
+fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, ImportError> {
     let text = field(value, key)?.as_str().ok_or_else(|| shape(key))?;
     u16::try_from(text.len()).map_err(|_| format_error(key, &format!("{}", text.len())))?;
     Ok(text)
 }
 
-fn identifier(value: &Value, key: &str) -> Result<Identifier, CalendarError> {
+fn identifier(value: &Value, key: &str) -> Result<Identifier, ImportError> {
     let text = text(value, key)?;
     text.parse().map_err(|_| format_error(key, text))
 }
 
-fn shape(key: &str) -> CalendarError {
-    CalendarError::Shape(String::from(key))
+fn day(value: &Value, key: &str) -> Result<Stamp, ImportError> {
+    let text = text(value, key)?;
+    parse_date(text).ok_or_else(|| format_error("day", text))
+}
+
+fn time(value: &Value, key: &str) -> Result<Length, ImportError> {
+    let text = text(value, key)?;
+    parse_time(text).ok_or_else(|| format_error("time", text))
+}
+
+fn shape(key: &str) -> ImportError {
+    ImportError::Shape(String::from(key))
+}
+
+fn format_error(kind: &str, text: &str) -> ImportError {
+    ImportError::Value { kind: String::from(kind), text: String::from(text) }
 }
 
 #[cfg(test)]
@@ -189,9 +226,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        calendar::tests::{at, imported, sample},
+        calendar::tests::{at, imported, sample, stored},
         event::store::{ids, list},
-        file_store::{MemoryHandles, MemoryStore},
+        object::{Created, Modified},
+        time::{Zone, from_unix_timestamp_in_ms},
     };
 
     fn value(bytes: &[u8]) -> serde_json::Value {
@@ -199,13 +237,7 @@ mod tests {
     }
 
     fn rejected(text: &str) -> bool {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        let result = import(&mut store, text.as_bytes());
-        assert!(
-            store.range(0, u32::MAX).next().is_none(),
-            "a rejected document left records behind"
-        );
-        result.is_err()
+        import(text.as_bytes(), 0).is_err()
     }
 
     #[test]
@@ -231,6 +263,24 @@ mod tests {
                 .iter()
                 .all(|t| t.head.get::<Identifier>() != Identifier::ZERO)
         );
+    }
+
+    #[test]
+    fn an_imported_record_is_created_now_and_keeps_its_identifier() {
+        let now_in_ms = 946684800000;
+        let imported = import(&sample(), now_in_ms).unwrap();
+        let now = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
+        let heads = imported
+            .tags
+            .iter()
+            .map(|tag| tag.head)
+            .chain(imported.appointments.iter().map(|appointment| appointment.head));
+        for head in heads {
+            assert_eq!((head.get::<Created>().0, head.get::<Modified>().0), (now, now));
+        }
+        let text = String::from_utf8(sample()).unwrap();
+        let first = text.split("\"identifier\": \"").nth(1).unwrap().split('"').next().unwrap();
+        assert_eq!(imported.tags[0].head.get::<Identifier>(), first.parse().unwrap());
     }
 
     #[test]
@@ -268,21 +318,15 @@ mod tests {
         };
         let bad = gone(&text, "\"status\": \"", "e");
         let bad = gone(&bad, "\"spatial\": \"", "f");
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        import(&mut store, bad.as_bytes()).unwrap();
+        let store = stored(bad.as_bytes());
         assert_eq!(value(&export(&store).unwrap()), value(bad.as_bytes()));
     }
 
     #[test]
     fn import_rejects_malformed_documents() {
-        assert!(matches!(
-            import(&mut MemoryStore::new(MemoryHandles::new()).unwrap(), b"{"),
-            Err(CalendarError::Json(_))
-        ));
-        assert!(matches!(
-            import(&mut MemoryStore::new(MemoryHandles::new()).unwrap(), b"{}"),
-            Err(CalendarError::Missing(_))
-        ));
+        assert!(matches!(import(b"{", 0), Err(ImportError::Json(_))));
+        assert!(matches!(import(b"[]", 0), Err(ImportError::Root)));
+        assert!(matches!(import(b"{}", 0), Err(ImportError::Missing(_))));
         let text = String::from_utf8(sample()).unwrap();
         assert!(rejected(&text.replacen("\"start\": \"", "\"start\": \"x", 1)));
         assert!(rejected(&text.replacen("\"identifier\": \"", "\"identifier\": \"0x", 1)));
@@ -308,9 +352,7 @@ mod tests {
             text.replacen("\"note\": \"\"", &format!("\"note\": \"{}\"", "a".repeat(length)), 1)
         };
         let fits = note(usize::from(u16::MAX));
-        assert!(
-            import(&mut MemoryStore::new(MemoryHandles::new()).unwrap(), fits.as_bytes()).is_ok()
-        );
+        assert!(import(fits.as_bytes(), 0).is_ok());
         assert!(rejected(&note(usize::from(u16::MAX) + 1)));
     }
 }

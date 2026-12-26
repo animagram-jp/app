@@ -657,7 +657,7 @@ pub mod store {
         event::{Event, Opened},
         file_store::{FileStore, FileStoreError, Mount, StoreId},
         host::Command,
-        object::{Body, ObjectError, Record},
+        object::{Body, Identifier, ObjectError, Record},
     };
 
     crate::enumerate! {
@@ -752,6 +752,16 @@ pub mod store {
 
     pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
         ids::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
+    }
+
+    pub fn find<B: Body>(
+        store: &impl FileStore,
+        identifier: Identifier,
+    ) -> Option<(u32, Record<B>)> {
+        ids::<B>(store).find_map(|id| {
+            let record: Record<B> = store.decode(id)?;
+            (record.head.get::<Identifier>() == identifier).then_some((id, record))
+        })
     }
     #[cfg(test)]
     mod tests {

@@ -22,7 +22,7 @@ use crate::{
         Occupation, OccupationKind, Pilot, Points, Science, Score, Skill, Specialization,
         Specialty, Survival,
     },
-    object::{Identifier, Record},
+    object::{Identifier, Record, new_identifier},
 };
 
 const EN: Language = Language::En(En::Gb);
@@ -52,12 +52,14 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     let mut record = Record::new(Investigator::ZERO);
     record.head.stamp(now_in_ms);
     let mut skipped = Vec::new();
-    if let Some(identifier) = root.get("identifier") {
-        match identifier.as_str().and_then(|text| text.parse::<Identifier>().ok()) {
-            Some(identifier) => record.head.set(identifier),
-            None => skipped.push(String::from("identifier")),
+    let identifier = root.get("identifier").and_then(|identifier| {
+        let identifier = identifier.as_str().and_then(|text| text.parse::<Identifier>().ok());
+        if identifier.is_none() {
+            skipped.push(String::from("identifier"));
         }
-    }
+        identifier
+    });
+    record.head.set(identifier.unwrap_or_else(|| new_identifier(now_in_ms)));
     let investigator = &mut record.body;
 
     if let Some(profile) = root.get("Profile") {
