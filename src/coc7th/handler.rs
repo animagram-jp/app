@@ -13,7 +13,7 @@ use crate::{
         investigator::{
             Backstory, Characteristic, DamageBonus, InterestSkillPoints, Investigator, MEMO_SLOTS,
             Management, Memo, Occupation, OccupationSkillPoints, Possession, Profile,
-            SecondaryAttribute, Section, Skill, WealthField,
+            SecondaryAttribute, Section, Skill, SpecializationCell, WealthField,
         },
         page::{self, Dialog, Header, INVESTIGATOR_OPTIONS, Page},
     },
@@ -303,12 +303,6 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Language.number()[1] },
         >::draw_options());
         commands.extend(label_commands(self.language));
-        commands.extend(
-            Skill::list()
-                .iter()
-                .filter(|skill| !skill.specialized())
-                .flat_map(Skill::conceal_specialization),
-        );
         commands.extend(object::Appearance::<
             { Header::Appearance.number()[0] },
             { Header::Appearance.number()[1] },
@@ -404,7 +398,9 @@ fn skill_commands(investigator: &Investigator, language: Language) -> Vec<Comman
         }
         for (row, name, points) in rows_values {
             let cells = Skill::cells(row);
-            commands.push(value(cells.specialization, name));
+            if let SpecializationCell::Input(id) = cells.specialization {
+                commands.push(value(id, name));
+            }
             commands.push(text(cells.base, format!("{base}")));
             commands.push(value(cells.occupation, format!("{}", points.0)));
             commands.push(value(cells.interest, format!("{}", points.1)));
@@ -435,7 +431,20 @@ fn label_commands(language: Language) -> Vec<Command> {
     );
     for skill in Skill::list() {
         for row in skill.rows() {
-            commands.push(text(Skill::cells(row).name, skill.display(language)));
+            let cells = Skill::cells(row);
+            commands.push(text(cells.name.clone(), skill.display(language)));
+            if let SpecializationCell::Hidden(id) = cells.specialization {
+                commands.push(Command::SetAttribute {
+                    id:        cells.name,
+                    attribute: Attribute::Colspan,
+                    value:     String::from("2"),
+                });
+                commands.push(Command::SetAttribute {
+                    id,
+                    attribute: Attribute::Hidden,
+                    value: String::new(),
+                });
+            }
         }
         commands.extend(skill.options(language).into_iter().map(|(id, name)| text(id, name)));
     }
@@ -640,6 +649,31 @@ mod handler_tests {
         assert_eq!(shown(&investigator, Management::Modified), Some(String::from("2000-01-02")));
     }
 
+    #[test]
+    fn a_skill_name_takes_the_column_of_a_hidden_specialization() {
+        let commands = label_commands(Language::Ja);
+        for row in Skill::list().iter().flat_map(Skill::rows) {
+            let cells = Skill::cells(row);
+            let columns: Vec<_> = commands
+                .iter()
+                .filter_map(|command| match command {
+                    Command::SetAttribute { id, attribute: Attribute::Colspan, value }
+                        if *id == cells.name =>
+                    {
+                        Some(value.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let (id, expected): (_, (&[_], &[_])) = match cells.specialization {
+                SpecializationCell::Input(id) => (id, (&[], &[])),
+                SpecializationCell::Hidden(id) => (id, (&["2"], &[true])),
+            };
+            assert_eq!(columns, expected.0, "{row}");
+            assert_eq!(states(&commands, &id, Attribute::Hidden), expected.1, "{row}");
+        }
+    }
+
     fn hidden_change(command: &Command) -> (bool, dom::Id) {
         match command {
             Command::SetAttribute { id, attribute: Attribute::Hidden, .. } => (true, id.clone()),
@@ -739,18 +773,11 @@ mod handler_tests {
         assert_eq!(texts[..expected.len()].iter().map(written).collect::<Vec<_>>(), expected);
         let (labels, appearance) =
             texts[expected.len()..].split_at(label_commands(Language::Ja).len());
-        assert!(labels.iter().all(|command| matches!(command, Command::SetText { .. })));
+        assert_eq!(labels, label_commands(Language::Ja));
         assert!(labels.iter().any(|command| matches!(
             command,
             Command::SetText { value, .. } if value == Section::Skill.display(Language::Ja)
         )));
-        let concealed: Vec<_> = Skill::list()
-            .iter()
-            .filter(|skill| !skill.specialized())
-            .flat_map(Skill::conceal_specialization)
-            .collect();
-        let (specializations, appearance) = appearance.split_at(concealed.len());
-        assert_eq!(specializations, concealed);
         let (appearance, store) = appearance.split_at(2);
         assert_eq!(
             appearance.iter().map(written).collect::<Vec<_>>(),

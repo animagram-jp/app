@@ -20,10 +20,7 @@ use crate::{
     Input, Language, Output,
     bit::{self, Zero},
     coc7th::{Dice, Kind, dice, page::MainSection},
-    host::{
-        Attribute, Command,
-        dom::{Id, Tag},
-    },
+    host::dom::{Id, Tag},
     object::Body,
     take,
 };
@@ -2433,16 +2430,20 @@ impl SecondaryAttribute {
     }
 }
 
+pub enum SpecializationCell {
+    Input(Id),
+    Hidden(Id),
+}
+
 pub struct SkillCells {
-    pub name:                Id,
-    pub specialization_cell: Id,
-    pub specialization:      Id,
-    pub base:                Id,
-    pub occupation:          Id,
-    pub interest:            Id,
-    pub change:              Id,
-    pub modifier:            Id,
-    pub sum:                 Id,
+    pub name:           Id,
+    pub specialization: SpecializationCell,
+    pub base:           Id,
+    pub occupation:     Id,
+    pub interest:       Id,
+    pub change:         Id,
+    pub modifier:       Id,
+    pub sum:            Id,
 }
 
 impl Skill {
@@ -2457,10 +2458,6 @@ impl Skill {
             Self::Survival => Some(self.row() + Survival::Custom.number()),
             _ => None,
         }
-    }
-
-    pub fn specialized(&self) -> bool {
-        self.free_row().is_some() || matches!(self, Self::LanguageOwn | Self::Custom)
     }
 
     pub fn rows(&self) -> Vec<u16> {
@@ -2489,8 +2486,6 @@ impl Skill {
 
     pub fn cells(row: u16) -> SkillCells {
         let path = Self::row_path(row);
-        let listbox =
-            matches!(Self::from_row(row), Some((skill, false)) if skill.free_row().is_some());
         let cell = |column, input: bool| {
             let mut tail = Vec::from([(Tag::Td, column)]);
             if input {
@@ -2498,14 +2493,18 @@ impl Skill {
             }
             join(path.clone(), &tail)
         };
-        let specialization = if listbox {
-            join(path.clone(), &[(Tag::Td, 1), (Tag::Label, 0), (Tag::Input, 0)])
-        } else {
-            cell(1, true)
+        let specialization = match Self::from_row(row) {
+            Some((Self::LanguageOwn | Self::Custom, _) | (_, true)) => {
+                SpecializationCell::Input(cell(1, true))
+            }
+            Some((skill, false)) if skill.free_row().is_some() => SpecializationCell::Input(join(
+                path.clone(),
+                &[(Tag::Td, 1), (Tag::Label, 0), (Tag::Input, 0)],
+            )),
+            _ => SpecializationCell::Hidden(cell(1, false)),
         };
         SkillCells {
             name: join(path.clone(), &[(Tag::Th, 0)]),
-            specialization_cell: cell(1, false),
             specialization,
             base: cell(2, false),
             occupation: cell(3, true),
@@ -2514,27 +2513,6 @@ impl Skill {
             modifier: cell(6, true),
             sum: cell(7, false),
         }
-    }
-
-    pub fn conceal_specialization(&self) -> Vec<Command> {
-        self.rows()
-            .into_iter()
-            .flat_map(|row| {
-                let cells = Self::cells(row);
-                [
-                    Command::SetAttribute {
-                        id:        cells.name,
-                        attribute: Attribute::Colspan,
-                        value:     String::from("2"),
-                    },
-                    Command::SetAttribute {
-                        id:        cells.specialization_cell,
-                        attribute: Attribute::Hidden,
-                        value:     String::new(),
-                    },
-                ]
-            })
-            .collect()
     }
 
     pub fn option(row: u16, n: u16) -> Id {
@@ -2753,10 +2731,11 @@ pub fn every_dom() -> Vec<Id> {
     for skill in Skill::list() {
         for row in skill.rows() {
             let cells = Skill::cells(row);
+            let (SpecializationCell::Input(specialization)
+            | SpecializationCell::Hidden(specialization)) = cells.specialization;
             ids.extend([
                 cells.name,
-                cells.specialization_cell,
-                cells.specialization,
+                specialization,
                 cells.base,
                 cells.occupation,
                 cells.interest,
@@ -2835,39 +2814,22 @@ mod dom_tests {
     }
 
     #[test]
-    fn a_skill_is_specialized_unless_its_specialization_is_disabled_in_the_html() {
+    fn a_specialization_cell_is_hidden_where_the_html_disables_its_input() {
         let html = fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/distribution/coc7th/index.html"
         ))
         .unwrap();
-        for skill in Skill::list() {
-            for row in skill.rows() {
-                let disabled =
-                    opening_tag(&html, &Skill::cells(row).specialization).ends_with(" disabled");
-                assert_eq!(skill.specialized(), !disabled, "{row}");
-            }
+        for row in Skill::list().iter().flat_map(Skill::rows) {
+            let (input, hidden) = match Skill::cells(row).specialization {
+                SpecializationCell::Input(input) => (input, false),
+                SpecializationCell::Hidden(cell) => {
+                    let path = cell.0.iter().map(|segment| (segment.tag, segment.n)).collect();
+                    (join(path, &[(Tag::Input, 0)]), true)
+                }
+            };
+            assert_eq!(opening_tag(&html, &input).ends_with(" disabled"), hidden, "{row}");
         }
-    }
-
-    #[test]
-    fn a_concealed_specialization_yields_its_column_to_the_name() {
-        let cells = Skill::cells(Skill::Dodge.row());
-        assert_eq!(
-            Skill::Dodge.conceal_specialization(),
-            [
-                Command::SetAttribute {
-                    id:        cells.name,
-                    attribute: Attribute::Colspan,
-                    value:     String::from("2"),
-                },
-                Command::SetAttribute {
-                    id:        cells.specialization_cell,
-                    attribute: Attribute::Hidden,
-                    value:     String::new(),
-                },
-            ]
-        );
     }
 
     #[test]
