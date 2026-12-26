@@ -405,7 +405,7 @@ impl Zero for Score {
 
 impl Score {
     pub fn sum(&self) -> i32 {
-        (self.initial as i32 + self.change as i32 + self.modifier as i32).max(1)
+        self.initial as i32 + self.change as i32 + self.modifier as i32
     }
 }
 
@@ -473,7 +473,7 @@ impl HitPoints {
     pub fn derive(investigator: &Investigator) -> u8 {
         let constitution = Characteristic::Constitution.sum(investigator);
         let size = Characteristic::Size.sum(investigator);
-        ((constitution + size) / 10) as u8
+        ((constitution + size) / 10).max(0) as u8
     }
 }
 
@@ -481,7 +481,7 @@ pub struct MagicPoints;
 
 impl MagicPoints {
     pub fn derive(investigator: &Investigator) -> u8 {
-        (Characteristic::Power.sum(investigator) / 5) as u8
+        (Characteristic::Power.sum(investigator) / 5).max(0) as u8
     }
 }
 
@@ -508,7 +508,7 @@ impl Build {
         let strength = Characteristic::Strength.sum(investigator);
         let size = Characteristic::Size.sum(investigator);
         match strength + size {
-            2..=64 => -2,
+            ..=64 => -2,
             65..=84 => -1,
             85..=124 => 0,
             125..=164 => 1,
@@ -3334,6 +3334,36 @@ mod dom_tests {
             assert_eq!(shown(&cells.occupation), Some(occupation), "{skill:?}");
             assert_eq!(shown(&cells.sum), Some(sum), "{skill:?}");
         }
+    }
+
+    #[test]
+    fn a_score_sums_to_zero_and_below_without_a_floor() {
+        assert_eq!(Score::ZERO.sum(), 0);
+        assert_eq!(Score { initial: 50, change: -60, modifier: 5 }.sum(), -5);
+        let investigator = Investigator::ZERO;
+        let [.., Command::SetText { value, .. }] =
+            Characteristic::Strength.draw::<SHEET>(&investigator)
+        else {
+            panic!("the sum is the last");
+        };
+        assert_eq!(value, "0");
+    }
+
+    #[test]
+    fn the_derived_attributes_accept_a_sum_of_zero_and_below() {
+        let derived = |initial, change| {
+            let mut investigator = Investigator::ZERO;
+            investigator.characteristics = [Score { initial, change, modifier: 0 }; 8];
+            (
+                HitPoints::derive(&investigator),
+                MagicPoints::derive(&investigator),
+                Build::derive(&investigator),
+            )
+        };
+        assert_eq!(derived(0, 0), (0, 0, -2));
+        assert_eq!(derived(10, -40), (0, 0, -2));
+        assert_eq!(derived(32, 0), (6, 6, -2));
+        assert_eq!(derived(50, 0), (10, 10, 0));
     }
 
     #[test]
