@@ -9,7 +9,7 @@ use core::{
 
 use crate::{
     ColorScheme, Language,
-    coc7th::{Entry, MainSection},
+    coc7th::Entry,
     host::{
         Attribute, Command,
         dom::{Id, Tag},
@@ -67,6 +67,26 @@ impl Dialog {
     }
 }
 
+crate::enumerate! {
+    pub MainSection(u8) {
+        Other,
+        Sheet,
+        ChatLog,
+        ChatBox,
+    }
+}
+
+impl MainSection {
+    pub const fn number(self) -> [u16; 1] {
+        match self {
+            Self::Other => [0],
+            Self::Sheet => [1],
+            Self::ChatLog => [2],
+            Self::ChatBox => [3],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Label {
     ChatLog,
@@ -88,7 +108,7 @@ impl Label {
             Self::ChatLog => MainSection::ChatLog,
             Self::ChatBox => MainSection::ChatBox,
         };
-        Id::new(&[(Tag::Main, 0), (Tag::Section, section.number().into()), (Tag::H2, 0)])
+        Id::new(&[(Tag::Main, 0), (Tag::Section, section.number()[0]), (Tag::H2, 0)])
     }
 
     pub fn list() -> &'static [Label] {
@@ -194,13 +214,13 @@ impl Page {
                 { Header::Language.number()[1] },
             >::to_dom(l),
             Self::Unlock => header(&[(Tag::Input, Header::Unlock.number()[0])]),
-            Self::Sheet => main(&[(Tag::Section, MainSection::Sheet.number().into())]),
-            Self::ChatLog => main(&[(Tag::Section, MainSection::ChatLog.number().into())]),
+            Self::Sheet => main(&[(Tag::Section, MainSection::Sheet.number()[0])]),
+            Self::ChatLog => main(&[(Tag::Section, MainSection::ChatLog.number()[0])]),
             Self::ChatInput => {
-                main(&[(Tag::Section, MainSection::ChatBox.number().into()), (Tag::Textarea, 0)])
+                main(&[(Tag::Section, MainSection::ChatBox.number()[0]), (Tag::Textarea, 0)])
             }
             Self::ChatSend => {
-                main(&[(Tag::Section, MainSection::ChatBox.number().into()), (Tag::Button, 0)])
+                main(&[(Tag::Section, MainSection::ChatBox.number()[0]), (Tag::Button, 0)])
             }
             Self::Dialog => dialog(&[]),
             Self::Heading => dialog(&[(Tag::H3, Dialog::Heading.number()[0])]),
@@ -267,14 +287,21 @@ impl Page {
             {
                 Self::InvestigatorOption(*n)
             }
-            [(Tag::Main, 0), (Tag::Section, n @ 1..), rest @ ..] => {
-                match (MainSection::from(u8::try_from(*n).unwrap()), rest) {
-                    (MainSection::Sheet, _) => Self::Sheet,
-                    (MainSection::ChatLog, _) => Self::ChatLog,
-                    (MainSection::ChatBox, [(Tag::Textarea, 0)]) => Self::ChatInput,
-                    (MainSection::ChatBox, [(Tag::Button, 0)]) => Self::ChatSend,
-                    _ => return None,
-                }
+            [(Tag::Main, 0), (Tag::Section, n), ..] if *n == MainSection::Sheet.number()[0] => {
+                Self::Sheet
+            }
+            [(Tag::Main, 0), (Tag::Section, n), ..] if *n == MainSection::ChatLog.number()[0] => {
+                Self::ChatLog
+            }
+            [(Tag::Main, 0), (Tag::Section, n), (Tag::Textarea, 0)]
+                if *n == MainSection::ChatBox.number()[0] =>
+            {
+                Self::ChatInput
+            }
+            [(Tag::Main, 0), (Tag::Section, n), (Tag::Button, 0)]
+                if *n == MainSection::ChatBox.number()[0] =>
+            {
+                Self::ChatSend
             }
             [(Tag::Dialog, 0), (Tag::H3, n)] if *n == Dialog::Heading.number()[0] => Self::Heading,
             [(Tag::Dialog, 0), (Tag::Div, n)] if *n == Dialog::Options.number()[0] => Self::Options,

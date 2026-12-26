@@ -11,14 +11,14 @@ use crate::{
         Entry,
         import::{self, ImportError},
         investigator::Investigator,
-        page::{Dialog, Header, INVESTIGATOR_OPTIONS, Page},
+        page::{Dialog, Header, INVESTIGATOR_OPTIONS, MainSection, Page},
     },
     event::{
         self, Event, FileEvent, Handler as _, Keyring, Opened, file,
         store::{self, Persistence},
     },
     file_store::{FileStore, Mount, StoreId},
-    host::{Attribute, Command, ElementEvent, EventType, dom::Id},
+    host::{Attribute, Command, ElementEvent, EventType},
     object::{self, Form, List, Preservation, Record, Toast, ToastPart},
 };
 
@@ -77,20 +77,13 @@ impl<S: FileStore> Handler<S> {
         let saved = self.saved_investigators();
         let mut commands: Vec<Command> = (1..=INVESTIGATOR_OPTIONS)
             .map(|n| {
-                let found = saved.get(n as usize - 1);
-                text(
-                    INVESTIGATOR_LIST.to_dom(n),
-                    found.map(|record| record.name.clone()).unwrap_or_default(),
+                Investigator::draw_option::<{ Header::Investigator.number()[1] }>(
+                    n,
+                    saved.get(n as usize - 1),
                 )
             })
             .collect();
         commands.extend(INVESTIGATOR_LIST.show(saved.len() as u16));
-        commands
-    }
-
-    fn draw_sheet(&self) -> Vec<Command> {
-        let mut commands = vec![text(Page::Investigator.to_dom(), self.investigator.name.clone())];
-        commands.extend(Investigator::draw(&self.investigator, self.language));
         commands
     }
 
@@ -99,7 +92,10 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         };
         self.investigator = record;
-        self.draw_sheet()
+        Investigator::draw::<{ Header::Investigator.number()[0] }, { MainSection::Sheet.number()[0] }>(
+            &self.investigator,
+            self.language,
+        )
     }
 
     fn import(&mut self, body: &[u8]) -> Vec<Command> {
@@ -117,7 +113,10 @@ impl<S: FileStore> Handler<S> {
             let id = store.issue_id();
             store.encode(id, &self.investigator);
         }
-        let mut commands = self.draw_sheet();
+        let mut commands = Investigator::draw::<
+            { Header::Investigator.number()[0] },
+            { MainSection::Sheet.number()[0] },
+        >(&self.investigator, self.language);
         commands.extend(self.preservation.mark(Persistence::Unsaved));
         if !imported.skipped.is_empty() {
             let message = format!(
@@ -245,8 +244,11 @@ impl<S: Mount> event::Handler for Handler<S> {
                     { Header::Language.number()[1] },
                 >::draw(l)];
                 commands.extend(Page::draw_label(l));
-                commands.extend(Investigator::draw_label(l));
-                commands.extend(self.draw_sheet());
+                commands.extend(Investigator::draw_label::<{ MainSection::Sheet.number()[0] }>(l));
+                commands.extend(Investigator::draw::<
+                    { Header::Investigator.number()[0] },
+                    { MainSection::Sheet.number()[0] },
+                >(&self.investigator, self.language));
                 (vec![], commands)
             }
             (EventType::Click, Some(Page::InvestigatorOption(n))) => (vec![], self.choose(n)),
@@ -305,7 +307,8 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Language.number()[1] },
         >::draw_options());
         commands.extend(Page::draw_label(self.language));
-        commands.extend(Investigator::draw_label(self.language));
+        commands
+            .extend(Investigator::draw_label::<{ MainSection::Sheet.number()[0] }>(self.language));
         commands.extend(object::Appearance::<
             { Header::Appearance.number()[0] },
             { Header::Appearance.number()[1] },
@@ -339,10 +342,6 @@ impl Notice {
             (Self::Skipped, Language::Ja) => "取り込めなかった項目",
         }
     }
-}
-
-fn text(id: Id, value: impl Into<String>) -> Command {
-    Command::SetText { id, value: value.into() }
 }
 
 #[cfg(all(test, target_arch = "wasm32"))]
@@ -525,7 +524,7 @@ mod handler_tests {
             .collect();
         assert_eq!(texts[..expected.len()].iter().map(written).collect::<Vec<_>>(), expected);
         let mut drawn = Page::draw_label(Language::Ja);
-        drawn.extend(Investigator::draw_label(Language::Ja));
+        drawn.extend(Investigator::draw_label::<{ MainSection::Sheet.number()[0] }>(Language::Ja));
         let (labels, appearance) = texts[expected.len()..].split_at(drawn.len());
         assert_eq!(labels, drawn);
         assert!(labels.iter().any(|command| matches!(
@@ -763,7 +762,7 @@ mod handler_tests {
                 _ => None,
             })
             .collect();
-        let name_input = Profile::Name.dom()[1].clone();
+        let name_input = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
         assert!(written.contains(&(name_input, String::from("鏖"))));
 
         let (events, commands) = process_element(

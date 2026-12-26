@@ -20,7 +20,7 @@ use arbitrary_int::{i10, traits::Integer, u9};
 use crate::{
     Input, Language, Output,
     bit::{self, Zero},
-    coc7th::{Dice, Kind, MainSection, dice},
+    coc7th::{Dice, Kind, dice},
     host::{
         Attribute, Command,
         dom::{Id, Tag},
@@ -2261,12 +2261,8 @@ pub const EQUIPMENT_DETAILS: u16 = 3;
 const EQUIPMENT_LIST: u16 = 1;
 const WEALTH_LIST: u16 = 2;
 
-fn sheet(part: u16) -> Vec<(Tag, u16)> {
-    Vec::from([
-        (Tag::Main, 0),
-        (Tag::Section, MainSection::Sheet.number().into()),
-        (Tag::Section, part),
-    ])
+fn sheet<const SECTION_NUMBER: u16>(part: u16) -> Vec<(Tag, u16)> {
+    Vec::from([(Tag::Main, 0), (Tag::Section, SECTION_NUMBER), (Tag::Section, part)])
 }
 
 fn join(mut path: Vec<(Tag, u16)>, tail: &[(Tag, u16)]) -> Id {
@@ -2274,15 +2270,15 @@ fn join(mut path: Vec<(Tag, u16)>, tail: &[(Tag, u16)]) -> Id {
     Id::new(&path)
 }
 
-fn entry(part: u16, tag: Tag, id: u16, tail: &[(Tag, u16)]) -> Id {
-    let mut path = sheet(part);
+fn entry<const SECTION_NUMBER: u16>(part: u16, tag: Tag, id: u16, tail: &[(Tag, u16)]) -> Id {
+    let mut path = sheet::<SECTION_NUMBER>(part);
     path.extend([(Tag::Dl, 0), (tag, id)]);
     join(path, tail)
 }
 
-fn head(section: Section, table: u16, column: u16) -> Id {
+fn head<const SECTION_NUMBER: u16>(section: Section, table: u16, column: u16) -> Id {
     join(
-        sheet(section.number()),
+        sheet::<SECTION_NUMBER>(section.number()),
         &[(Tag::Table, table), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, column)],
     )
 }
@@ -2357,18 +2353,19 @@ impl Label {
         }
     }
 
-    pub fn dom(&self) -> Vec<Id> {
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
         const CHARACTERISTIC: Section = Section::Characteristic;
         const SKILL: Section = Section::Skill;
         const POSSESSION: Section = Section::Possession;
         const PROFILE: u16 = Section::Profile.number();
+        let (entry, head) = (entry::<SECTION_NUMBER>, head::<SECTION_NUMBER>);
         match self {
-            Self::InvestigatorSheet => vec![Id::new(&[
-                (Tag::Main, 0),
-                (Tag::Section, MainSection::Sheet.number().into()),
-                (Tag::H2, 0),
-            ])],
-            Self::ManagementData => vec![join(sheet(MANAGEMENT_SECTION), &[(Tag::H3, 0)])],
+            Self::InvestigatorSheet => {
+                vec![Id::new(&[(Tag::Main, 0), (Tag::Section, SECTION_NUMBER), (Tag::H2, 0)])]
+            }
+            Self::ManagementData => {
+                vec![join(sheet::<SECTION_NUMBER>(MANAGEMENT_SECTION), &[(Tag::H3, 0)])]
+            }
             Self::Pronunciation => vec![entry(PROFILE, Tag::Dt, Profile::Name.numbers()[1], &[])],
             Self::Title => vec![entry(PROFILE, Tag::Dt, Profile::Occupation.numbers()[2], &[])],
             Self::Initial => vec![head(CHARACTERISTIC, 0, 2)],
@@ -2444,54 +2441,113 @@ impl Value<'_> {
 }
 
 impl Investigator {
-    pub fn draw(record: &Record<Self>, language: Language) -> Vec<Command> {
-        let mut commands: Vec<Command> = Management::list()
-            .iter()
-            .map(|management| management.draw(record, language))
-            .chain(Profile::list().iter().flat_map(|field| field.draw(record, language)))
-            .chain(Characteristic::list().iter().flat_map(|c| c.draw(record)))
-            .chain(SecondaryAttribute::list().iter().map(|a| a.draw(record, language)))
+    pub fn draw_option<const DIV_NUMBER: u16>(n: u16, record: Option<&Record<Self>>) -> Command {
+        Command::SetText {
+            id:    Id::new(&[(Tag::Header, 0), (Tag::Div, DIV_NUMBER), (Tag::Button, n)]),
+            value: record.map(|record| record.name.clone()).unwrap_or_default(),
+        }
+    }
+
+    pub fn draw<const BUTTON_NUMBER: u16, const SECTION_NUMBER: u16>(
+        record: &Record<Self>,
+        language: Language,
+    ) -> Vec<Command> {
+        let button = Id::new(&[(Tag::Header, 0), (Tag::Button, BUTTON_NUMBER)]);
+        let name = Command::SetText { id: button, value: record.name.clone() };
+        let mut commands: Vec<Command> = once(name)
+            .chain(Management::list().iter().map(|m| m.draw::<SECTION_NUMBER>(record, language)))
+            .chain(
+                Profile::list()
+                    .iter()
+                    .flat_map(|field| field.draw::<SECTION_NUMBER>(record, language)),
+            )
+            .chain(Characteristic::list().iter().flat_map(|c| c.draw::<SECTION_NUMBER>(record)))
+            .chain(
+                SecondaryAttribute::list()
+                    .iter()
+                    .map(|a| a.draw::<SECTION_NUMBER>(record, language)),
+            )
             .collect();
         commands.extend(
             Skill::list()
                 .iter()
                 .filter(|skill| **skill != Skill::Custom)
-                .flat_map(|skill| skill.draw(record, language)),
+                .flat_map(|skill| skill.draw::<SECTION_NUMBER>(record, language)),
         );
-        commands.extend(Backstory::list().iter().flat_map(|entry| entry.draw(record)));
-        commands.extend((0..MEMO_SLOTS).flat_map(|slot| Memo::draw(slot, record)));
+        commands.extend(
+            Backstory::list().iter().flat_map(|entry| entry.draw::<SECTION_NUMBER>(record)),
+        );
+        commands
+            .extend((0..MEMO_SLOTS).flat_map(|slot| Memo::draw::<SECTION_NUMBER>(slot, record)));
         commands
     }
 
-    pub fn draw_label(language: Language) -> Vec<Command> {
+    pub fn draw_label<const SECTION_NUMBER: u16>(language: Language) -> Vec<Command> {
         let mut labels: Vec<(Id, &'static str)> = Label::list()
             .iter()
-            .flat_map(|label| label.dom().into_iter().map(|id| (id, label.display(language))))
+            .flat_map(|label| {
+                label.dom::<SECTION_NUMBER>().into_iter().map(|id| (id, label.display(language)))
+            })
             .collect();
         labels.extend([
-            (head(Section::Skill, 0, 1), Section::Skill.display(language)),
-            (head(Section::Possession, 1, 2), Possession::Weapon.display(language)),
-            (head(Section::Possession, 1, 3), Section::Skill.display(language)),
-            (head(Section::Possession, 2, 2), Possession::Armor.display(language)),
+            (head::<SECTION_NUMBER>(Section::Skill, 0, 1), Section::Skill.display(language)),
+            (
+                head::<SECTION_NUMBER>(Section::Possession, 1, 2),
+                Possession::Weapon.display(language),
+            ),
+            (head::<SECTION_NUMBER>(Section::Possession, 1, 3), Section::Skill.display(language)),
+            (
+                head::<SECTION_NUMBER>(Section::Possession, 2, 2),
+                Possession::Armor.display(language),
+            ),
         ]);
-        labels.extend(Management::list().iter().map(|m| (m.dom()[0].clone(), m.display(language))));
-        labels.extend(Section::list().iter().map(|s| (s.dom()[0].clone(), s.display(language))));
-        labels.extend(Profile::list().iter().map(|p| (p.dom()[0].clone(), p.display(language))));
         labels.extend(
-            Characteristic::list().iter().map(|c| (c.dom()[0].clone(), c.display(language))),
+            Management::list()
+                .iter()
+                .map(|m| (m.dom::<SECTION_NUMBER>()[0].clone(), m.display(language))),
         );
         labels.extend(
-            SecondaryAttribute::list().iter().map(|a| (a.dom()[0].clone(), a.display(language))),
+            Section::list()
+                .iter()
+                .map(|s| (s.dom::<SECTION_NUMBER>()[0].clone(), s.display(language))),
         );
-        labels.extend(Possession::list().iter().map(|p| (p.dom()[0].clone(), p.display(language))));
-        labels
-            .extend(WealthField::list().iter().map(|w| (w.dom()[0].clone(), w.display(language))));
-        labels.extend(Backstory::list().iter().map(|b| (b.dom()[0].clone(), b.display(language))));
+        labels.extend(
+            Profile::list()
+                .iter()
+                .map(|p| (p.dom::<SECTION_NUMBER>()[0].clone(), p.display(language))),
+        );
+        labels.extend(
+            Characteristic::list()
+                .iter()
+                .map(|c| (c.dom::<SECTION_NUMBER>()[0].clone(), c.display(language))),
+        );
+        labels.extend(
+            SecondaryAttribute::list()
+                .iter()
+                .map(|a| (a.dom::<SECTION_NUMBER>()[0].clone(), a.display(language))),
+        );
+        labels.extend(
+            Possession::list()
+                .iter()
+                .map(|p| (p.dom::<SECTION_NUMBER>()[0].clone(), p.display(language))),
+        );
+        labels.extend(
+            WealthField::list()
+                .iter()
+                .map(|w| (w.dom::<SECTION_NUMBER>()[0].clone(), w.display(language))),
+        );
+        labels.extend(
+            Backstory::list()
+                .iter()
+                .map(|b| (b.dom::<SECTION_NUMBER>()[0].clone(), b.display(language))),
+        );
         let mut commands: Vec<Command> = labels
             .into_iter()
             .map(|(id, label)| Command::SetText { id, value: String::from(label) })
             .collect();
-        commands.extend(Skill::list().iter().flat_map(|skill| skill.draw_label(language)));
+        commands.extend(
+            Skill::list().iter().flat_map(|skill| skill.draw_label::<SECTION_NUMBER>(language)),
+        );
         commands
     }
 }
@@ -2527,14 +2583,14 @@ impl Management {
         }
     }
 
-    pub fn section() -> Id {
-        Id::new(&sheet(MANAGEMENT_SECTION))
+    pub fn section<const SECTION_NUMBER: u16>() -> Id {
+        Id::new(&sheet::<SECTION_NUMBER>(MANAGEMENT_SECTION))
     }
 
-    pub fn dom(&self) -> [Id; 2] {
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
         [
-            entry(MANAGEMENT_SECTION, Tag::Dt, self.number(), &[]),
-            entry(MANAGEMENT_SECTION, Tag::Dd, self.number(), &[]),
+            entry::<SECTION_NUMBER>(MANAGEMENT_SECTION, Tag::Dt, self.number(), &[]),
+            entry::<SECTION_NUMBER>(MANAGEMENT_SECTION, Tag::Dd, self.number(), &[]),
         ]
     }
 
@@ -2545,8 +2601,12 @@ impl Management {
         })
     }
 
-    pub fn draw(&self, record: &Record<Investigator>, language: Language) -> Command {
-        let [_, id] = self.dom();
+    pub fn draw<const SECTION_NUMBER: u16>(
+        &self,
+        record: &Record<Investigator>,
+        language: Language,
+    ) -> Command {
+        let [_, id] = self.dom::<SECTION_NUMBER>();
         Command::SetText { id, value: self.project(record).display(language) }
     }
 }
@@ -2556,8 +2616,11 @@ impl Section {
         Self::list().iter().find(|part| part.number() == number).copied()
     }
 
-    pub fn dom(&self) -> [Id; 2] {
-        [join(sheet(self.number()), &[(Tag::H3, 0)]), Id::new(&sheet(self.number()))]
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
+        [
+            join(sheet::<SECTION_NUMBER>(self.number()), &[(Tag::H3, 0)]),
+            Id::new(&sheet::<SECTION_NUMBER>(self.number())),
+        ]
     }
 }
 
@@ -2570,18 +2633,28 @@ impl Profile {
         Self::list().iter().find(|field| field.numbers().contains(&number)).copied()
     }
 
-    pub fn dom(&self) -> Vec<Id> {
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
         const PART: u16 = Section::Profile.number();
-        let input = |id| entry(PART, Tag::Dd, id, &[(Tag::Input, 0)]);
+        let input = |id| entry::<SECTION_NUMBER>(PART, Tag::Dd, id, &[(Tag::Input, 0)]);
         let ids = self.numbers();
-        let mut dom = Vec::from([entry(PART, Tag::Dt, ids[0], &[])]);
+        let mut dom = Vec::from([entry::<SECTION_NUMBER>(PART, Tag::Dt, ids[0], &[])]);
         match self {
             Self::Name => dom.extend([input(ids[0]), input(ids[1])]),
             Self::Occupation => dom.extend([input(ids[0]), input(ids[2])]),
             Self::Age => dom.extend([
-                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Input, 0)]),
-                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Button, 1)]),
-                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Button, 2)]),
+                entry::<SECTION_NUMBER>(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Input, 0)]),
+                entry::<SECTION_NUMBER>(
+                    PART,
+                    Tag::Dd,
+                    ids[0],
+                    &[(Tag::Label, 0), (Tag::Button, 1)],
+                ),
+                entry::<SECTION_NUMBER>(
+                    PART,
+                    Tag::Dd,
+                    ids[0],
+                    &[(Tag::Label, 0), (Tag::Button, 2)],
+                ),
             ]),
             _ => dom.push(input(ids[0])),
         }
@@ -2604,8 +2677,12 @@ impl Profile {
         }
     }
 
-    pub fn draw(&self, investigator: &Investigator, language: Language) -> Vec<Command> {
-        self.dom()
+    pub fn draw<const SECTION_NUMBER: u16>(
+        &self,
+        investigator: &Investigator,
+        language: Language,
+    ) -> Vec<Command> {
+        self.dom::<SECTION_NUMBER>()
             .into_iter()
             .skip(1)
             .zip(self.project(investigator))
@@ -2615,8 +2692,8 @@ impl Profile {
 }
 
 impl Characteristic {
-    pub fn dom(&self) -> [Id; 5] {
-        let mut path = sheet(Section::Characteristic.number());
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 5] {
+        let mut path = sheet::<SECTION_NUMBER>(Section::Characteristic.number());
         path.extend([(Tag::Table, 0), (Tag::Tbody, 0), (Tag::Tr, self.number())]);
         let cell = |column, input: bool| {
             let mut tail = Vec::from([(Tag::Td, column)]);
@@ -2634,9 +2711,9 @@ impl Characteristic {
         ]
     }
 
-    pub fn draw(&self, investigator: &Investigator) -> [Command; 4] {
+    pub fn draw<const SECTION_NUMBER: u16>(&self, investigator: &Investigator) -> [Command; 4] {
         let score = self.score(investigator);
-        let [_, initial, change, modifier, sum] = self.dom();
+        let [_, initial, change, modifier, sum] = self.dom::<SECTION_NUMBER>();
         [
             Command::SetValue { id: initial, value: format!("{}", score.initial) },
             Command::SetValue { id: change, value: format!("{}", score.change) },
@@ -2669,10 +2746,13 @@ impl SecondaryAttribute {
         matches!(self, Self::Luck | Self::Sanity)
     }
 
-    pub fn dom(&self) -> [Id; 2] {
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
         const PART: u16 = Section::SecondaryAttribute.number();
         let tail: &[(Tag, u16)] = if self.editable() { &[(Tag::Input, 0)] } else { &[] };
-        [entry(PART, Tag::Dt, self.number(), &[]), entry(PART, Tag::Dd, self.number(), tail)]
+        [
+            entry::<SECTION_NUMBER>(PART, Tag::Dt, self.number(), &[]),
+            entry::<SECTION_NUMBER>(PART, Tag::Dd, self.number(), tail),
+        ]
     }
 
     pub fn project(&self, investigator: &Investigator) -> Value<'static> {
@@ -2689,8 +2769,12 @@ impl SecondaryAttribute {
         })
     }
 
-    pub fn draw(&self, investigator: &Investigator, language: Language) -> Command {
-        let [_, id] = self.dom();
+    pub fn draw<const SECTION_NUMBER: u16>(
+        &self,
+        investigator: &Investigator,
+        language: Language,
+    ) -> Command {
+        let [_, id] = self.dom::<SECTION_NUMBER>();
         let value = self.project(investigator).display(language);
         if self.editable() {
             Command::SetValue { id, value }
@@ -2756,14 +2840,14 @@ impl Skill {
         })
     }
 
-    fn row_path(row: u16) -> Vec<(Tag, u16)> {
-        let mut path = sheet(Section::Skill.number());
+    fn row_path<const SECTION_NUMBER: u16>(row: u16) -> Vec<(Tag, u16)> {
+        let mut path = sheet::<SECTION_NUMBER>(Section::Skill.number());
         path.extend([(Tag::Table, 0), (Tag::Tbody, 0), (Tag::Tr, row)]);
         path
     }
 
-    fn cells(row: u16) -> SkillCells {
-        let path = Self::row_path(row);
+    fn cells<const SECTION_NUMBER: u16>(row: u16) -> SkillCells {
+        let path = Self::row_path::<SECTION_NUMBER>(row);
         let cell = |column, input: bool| {
             let mut tail = Vec::from([(Tag::Td, column)]);
             if input {
@@ -2793,8 +2877,11 @@ impl Skill {
         }
     }
 
-    fn option(row: u16, n: u16) -> Id {
-        join(Self::row_path(row), &[(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)])
+    fn option<const SECTION_NUMBER: u16>(row: u16, n: u16) -> Id {
+        join(
+            Self::row_path::<SECTION_NUMBER>(row),
+            &[(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)],
+        )
     }
 
     fn derive(&self, investigator: &Investigator) -> u16 {
@@ -2833,10 +2920,14 @@ impl Skill {
             .collect()
     }
 
-    pub fn draw(&self, investigator: &Investigator, language: Language) -> Vec<Command> {
+    pub fn draw<const SECTION_NUMBER: u16>(
+        &self,
+        investigator: &Investigator,
+        language: Language,
+    ) -> Vec<Command> {
         let mut commands = Vec::new();
         for SkillRow { row, specialization, base, points } in self.project(investigator) {
-            let cells = Self::cells(row);
+            let cells = Self::cells::<SECTION_NUMBER>(row);
             if let SpecializationCell::Input(id) = cells.specialization {
                 let value = specialization.map_or("", |found| found.display(language));
                 commands.push(Command::SetValue { id, value: String::from(value) });
@@ -2856,10 +2947,10 @@ impl Skill {
         commands
     }
 
-    pub fn draw_label(&self, language: Language) -> Vec<Command> {
+    pub fn draw_label<const SECTION_NUMBER: u16>(&self, language: Language) -> Vec<Command> {
         let mut commands = Vec::new();
         for row in self.rows() {
-            let cells = Self::cells(row);
+            let cells = Self::cells::<SECTION_NUMBER>(row);
             commands.push(Command::SetText {
                 id:    cells.name.clone(),
                 value: String::from(self.display(language)),
@@ -2880,14 +2971,17 @@ impl Skill {
             }
         }
         commands.extend(
-            self.options(language).into_iter().map(|(id, value)| Command::SetText { id, value }),
+            self.options::<SECTION_NUMBER>(language)
+                .into_iter()
+                .map(|(id, value)| Command::SetText { id, value }),
         );
         commands
     }
 
-    fn options(&self, language: Language) -> Vec<(Id, String)> {
+    fn options<const SECTION_NUMBER: u16>(&self, language: Language) -> Vec<(Id, String)> {
         let row = self.row();
-        let named = |n: u16, name: &str| (Self::option(row, n), String::from(name));
+        let named =
+            |n: u16, name: &str| (Self::option::<SECTION_NUMBER>(row, n), String::from(name));
         match self {
             Self::ArtAndCraft => ArtAndCraft::list()
                 .iter()
@@ -2933,7 +3027,7 @@ impl Possession {
         &[Self::Weapon, Self::Armor, Self::Equipment, Self::Wealth]
     }
 
-    pub fn dom(&self) -> [Id; 2] {
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
         const PART: u16 = Section::Possession.number();
         let tail: &[(Tag, u16)] = match self {
             Self::Weapon => &[(Tag::Table, 1)],
@@ -2941,15 +3035,18 @@ impl Possession {
             Self::Equipment => &[(Tag::Dl, EQUIPMENT_LIST)],
             Self::Wealth => &[(Tag::Dl, WEALTH_LIST)],
         };
-        [join(sheet(PART), &[(Tag::P, self.number())]), join(sheet(PART), tail)]
+        [
+            join(sheet::<SECTION_NUMBER>(PART), &[(Tag::P, self.number())]),
+            join(sheet::<SECTION_NUMBER>(PART), tail),
+        ]
     }
 
-    pub fn cells(&self) -> Vec<Id> {
+    pub fn cells<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
         let (rows, columns) = match self {
             Self::Weapon => (WEAPON_ROWS, WEAPON_COLUMNS),
             Self::Armor => (ARMOR_ROWS, ARMOR_COLUMNS),
             Self::Equipment => {
-                let [_, list] = self.dom();
+                let [_, list] = self.dom::<SECTION_NUMBER>();
                 return (1..=EQUIPMENT_ROWS)
                     .flat_map(|row| {
                         let list = list.clone();
@@ -2965,10 +3062,13 @@ impl Possession {
                     .collect();
             }
             Self::Wealth => {
-                return WealthField::list().iter().flat_map(WealthField::dom).collect();
+                return WealthField::list()
+                    .iter()
+                    .flat_map(WealthField::dom::<SECTION_NUMBER>)
+                    .collect();
             }
         };
-        let [_, table] = self.dom();
+        let [_, table] = self.dom::<SECTION_NUMBER>();
         (1..=rows)
             .flat_map(|row| {
                 let table = table.clone();
@@ -2986,13 +3086,13 @@ impl Possession {
             .collect()
     }
 
-    pub fn heads(&self) -> Vec<Id> {
+    pub fn heads<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
         let columns = match self {
             Self::Weapon => WEAPON_COLUMNS,
             Self::Armor => ARMOR_COLUMNS,
             _ => return Vec::new(),
         };
-        let [_, table] = self.dom();
+        let [_, table] = self.dom::<SECTION_NUMBER>();
         (1..=columns)
             .map(|column| {
                 let mut path: Vec<_> = table.0.iter().map(|s| (s.tag, s.n)).collect();
@@ -3020,8 +3120,8 @@ impl WealthField {
         &[Self::SpendingLevel, Self::Cash, Self::Assets]
     }
 
-    pub fn dom(&self) -> [Id; 2] {
-        let mut path = sheet(Section::Possession.number());
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
+        let mut path = sheet::<SECTION_NUMBER>(Section::Possession.number());
         path.push((Tag::Dl, WEALTH_LIST));
         [
             join(path.clone(), &[(Tag::Dt, self.number())]),
@@ -3050,15 +3150,18 @@ impl Backstory {
         ]
     }
 
-    pub fn dom(&self) -> Vec<Id> {
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
         const PART: u16 = Section::Backstory.number();
         match self {
-            Self::KeyConnection(target) => {
-                Vec::from([entry(PART, Tag::Dt, target.number(), &[(Tag::Input, 0)])])
-            }
+            Self::KeyConnection(target) => Vec::from([entry::<SECTION_NUMBER>(
+                PART,
+                Tag::Dt,
+                target.number(),
+                &[(Tag::Input, 0)],
+            )]),
             entry_ => Vec::from([
-                entry(PART, Tag::Dt, entry_.number(), &[(Tag::Label, 0)]),
-                entry(PART, Tag::Dd, entry_.number(), &[(Tag::Textarea, 0)]),
+                entry::<SECTION_NUMBER>(PART, Tag::Dt, entry_.number(), &[(Tag::Label, 0)]),
+                entry::<SECTION_NUMBER>(PART, Tag::Dd, entry_.number(), &[(Tag::Textarea, 0)]),
             ]),
         }
     }
@@ -3070,11 +3173,15 @@ impl Backstory {
         )
     }
 
-    pub fn draw(&self, investigator: &Investigator) -> [Command; 2] {
+    pub fn draw<const SECTION_NUMBER: u16>(&self, investigator: &Investigator) -> [Command; 2] {
         let (text, key) = self.project(investigator);
-        let checkbox = Self::KeyConnection(Box::new(self.clone())).dom().swap_remove(0);
+        let checkbox =
+            Self::KeyConnection(Box::new(self.clone())).dom::<SECTION_NUMBER>().swap_remove(0);
         [
-            Command::SetValue { id: self.dom().swap_remove(1), value: String::from(text) },
+            Command::SetValue {
+                id:    self.dom::<SECTION_NUMBER>().swap_remove(1),
+                value: String::from(text),
+            },
             if key {
                 Command::SetAttribute {
                     id:        checkbox,
@@ -3089,12 +3196,12 @@ impl Backstory {
 }
 
 impl Memo {
-    pub fn dom(slot: usize) -> [Id; 2] {
+    pub fn dom<const SECTION_NUMBER: u16>(slot: usize) -> [Id; 2] {
         const PART: u16 = Section::Memo.number();
         let number = PART + slot as u16;
         [
-            entry(PART, Tag::Dt, number, &[(Tag::Input, 0)]),
-            entry(PART, Tag::Dd, number, &[(Tag::Textarea, 0)]),
+            entry::<SECTION_NUMBER>(PART, Tag::Dt, number, &[(Tag::Input, 0)]),
+            entry::<SECTION_NUMBER>(PART, Tag::Dd, number, &[(Tag::Textarea, 0)]),
         ]
     }
 
@@ -3102,10 +3209,13 @@ impl Memo {
         investigator.memos.get(slot)
     }
 
-    pub fn draw(slot: usize, investigator: &Investigator) -> [Command; 2] {
+    pub fn draw<const SECTION_NUMBER: u16>(
+        slot: usize,
+        investigator: &Investigator,
+    ) -> [Command; 2] {
         let (title, body) = Self::project(slot, investigator)
             .map_or(("", ""), |memo| (memo.title.as_str(), memo.body.as_str()));
-        let [title_dom, body_dom] = Self::dom(slot);
+        let [title_dom, body_dom] = Self::dom::<SECTION_NUMBER>(slot);
         [
             Command::SetValue { id: title_dom, value: String::from(title) },
             Command::SetValue { id: body_dom, value: String::from(body) },
@@ -3125,16 +3235,18 @@ impl Skill {
     }
 }
 
-pub fn every_dom() -> Vec<Id> {
-    let mut ids = Vec::from([Management::section()]);
-    ids.extend(Management::list().iter().flat_map(Management::dom));
-    ids.extend(Section::list().iter().flat_map(Section::dom));
-    ids.extend(Profile::list().iter().flat_map(Profile::dom));
-    ids.extend(Characteristic::list().iter().flat_map(Characteristic::dom));
-    ids.extend(SecondaryAttribute::list().iter().flat_map(SecondaryAttribute::dom));
+pub fn every_dom<const SECTION_NUMBER: u16>() -> Vec<Id> {
+    let mut ids = Vec::from([Management::section::<SECTION_NUMBER>()]);
+    ids.extend(Management::list().iter().flat_map(Management::dom::<SECTION_NUMBER>));
+    ids.extend(Section::list().iter().flat_map(Section::dom::<SECTION_NUMBER>));
+    ids.extend(Profile::list().iter().flat_map(Profile::dom::<SECTION_NUMBER>));
+    ids.extend(Characteristic::list().iter().flat_map(Characteristic::dom::<SECTION_NUMBER>));
+    ids.extend(
+        SecondaryAttribute::list().iter().flat_map(SecondaryAttribute::dom::<SECTION_NUMBER>),
+    );
     for skill in Skill::list() {
         for row in skill.rows() {
-            let cells = Skill::cells(row);
+            let cells = Skill::cells::<SECTION_NUMBER>(row);
             let (SpecializationCell::Input(specialization)
             | SpecializationCell::Hidden(specialization)) = cells.specialization;
             ids.extend([
@@ -3148,18 +3260,18 @@ pub fn every_dom() -> Vec<Id> {
                 cells.sum,
             ]);
         }
-        ids.extend(skill.options(Language::Ja).into_iter().map(|(id, _)| id));
+        ids.extend(skill.options::<SECTION_NUMBER>(Language::Ja).into_iter().map(|(id, _)| id));
     }
     for possession in Possession::list() {
-        ids.extend(possession.dom());
-        ids.extend(possession.heads());
-        ids.extend(possession.cells());
+        ids.extend(possession.dom::<SECTION_NUMBER>());
+        ids.extend(possession.heads::<SECTION_NUMBER>());
+        ids.extend(possession.cells::<SECTION_NUMBER>());
     }
     for entry in Backstory::list() {
-        ids.extend(Backstory::KeyConnection(Box::new(entry.clone())).dom());
-        ids.extend(entry.dom());
+        ids.extend(Backstory::KeyConnection(Box::new(entry.clone())).dom::<SECTION_NUMBER>());
+        ids.extend(entry.dom::<SECTION_NUMBER>());
     }
-    ids.extend((0..MEMO_SLOTS).flat_map(Memo::dom));
+    ids.extend((0..MEMO_SLOTS).flat_map(Memo::dom::<SECTION_NUMBER>));
     ids
 }
 
@@ -3174,6 +3286,9 @@ mod dom_tests {
         states,
     };
 
+    const BUTTON: u16 = 1;
+    const SHEET: u16 = 1;
+
     #[test]
     fn every_item_has_a_home_in_the_html() {
         let html = fs::read_to_string(concat!(
@@ -3181,7 +3296,7 @@ mod dom_tests {
             "/distribution/coc7th/index.html"
         ))
         .unwrap();
-        for id in every_dom() {
+        for id in every_dom::<SHEET>() {
             let id = html_id(&id);
             assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
         }
@@ -3189,7 +3304,7 @@ mod dom_tests {
 
     #[test]
     fn every_item_has_a_distinct_home() {
-        let ids = every_dom();
+        let ids = every_dom::<SHEET>();
         for (i, a) in ids.iter().enumerate() {
             for b in &ids[i + 1..] {
                 assert_ne!(a, b, "{a:?}");
@@ -3228,7 +3343,7 @@ mod dom_tests {
         ))
         .unwrap();
         for row in Skill::list().iter().flat_map(Skill::rows) {
-            let (input, hidden) = match Skill::cells(row).specialization {
+            let (input, hidden) = match Skill::cells::<SHEET>(row).specialization {
                 SpecializationCell::Input(input) => (input, false),
                 SpecializationCell::Hidden(cell) => {
                     let path = cell.0.iter().map(|segment| (segment.tag, segment.n)).collect();
@@ -3242,9 +3357,9 @@ mod dom_tests {
     #[test]
     fn a_skill_name_takes_the_column_of_a_hidden_specialization() {
         for skill in Skill::list() {
-            let commands = skill.draw_label(Language::Ja);
+            let commands = skill.draw_label::<SHEET>(Language::Ja);
             for row in skill.rows() {
-                let cells = Skill::cells(row);
+                let cells = Skill::cells::<SHEET>(row);
                 let columns: Vec<_> = commands
                     .iter()
                     .filter_map(|command| match command {
@@ -3285,7 +3400,7 @@ mod dom_tests {
             (Skill::LanguageOwn, Some(""), "80", "0", "80"),
             (Skill::Accounting, None, "5", "0", "5"),
         ] {
-            let commands = skill.draw(&investigator, Language::Ja);
+            let commands = skill.draw::<SHEET>(&investigator, Language::Ja);
             let shown = |id: &Id| {
                 commands.iter().find_map(|command| match command {
                     Command::SetText { id: target, value }
@@ -3297,7 +3412,7 @@ mod dom_tests {
                     _ => None,
                 })
             };
-            let cells = Skill::cells(skill.row());
+            let cells = Skill::cells::<SHEET>(skill.row());
             let (SpecializationCell::Input(id) | SpecializationCell::Hidden(id)) =
                 &cells.specialization;
             assert_eq!(shown(id), specialization, "{skill:?}");
@@ -3310,12 +3425,14 @@ mod dom_tests {
     #[test]
     fn the_management_data_shows_the_head_dates_and_nothing_before_a_stamp() {
         let shown = |investigator: &Record<Investigator>, management: Management| {
-            Investigator::draw(investigator, Language::Ja).into_iter().find_map(|command| {
-                match command {
-                    Command::SetText { id, value } if id == management.dom()[1] => Some(value),
+            Investigator::draw::<BUTTON, SHEET>(investigator, Language::Ja).into_iter().find_map(
+                |command| match command {
+                    Command::SetText { id, value } if id == management.dom::<SHEET>()[1] => {
+                        Some(value)
+                    }
                     _ => None,
-                }
-            })
+                },
+            )
         };
         let mut investigator = Record::new(Investigator::ZERO);
         assert_eq!(shown(&investigator, Management::Created), Some(String::new()));
@@ -3333,8 +3450,11 @@ mod dom_tests {
             "/distribution/coc7th/index.html"
         ))
         .unwrap();
-        let mut commands = Investigator::draw_label(Language::Ja);
-        commands.extend(Investigator::draw(&Record::new(Investigator::ZERO), Language::Ja));
+        let mut commands = Investigator::draw_label::<SHEET>(Language::Ja);
+        commands.extend(Investigator::draw::<BUTTON, SHEET>(
+            &Record::new(Investigator::ZERO),
+            Language::Ja,
+        ));
         for command in commands {
             let (Command::SetText { id, .. }
             | Command::SetValue { id, .. }
@@ -3345,6 +3465,32 @@ mod dom_tests {
             };
             let id = html_id(id);
             assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+        }
+    }
+
+    #[test]
+    fn every_drawn_element_is_placed_by_the_given_numbers() {
+        let mut commands = Investigator::draw_label::<7>(Language::Ja);
+        commands.extend(Investigator::draw::<5, 7>(&Record::new(Investigator::ZERO), Language::Ja));
+        commands.push(Investigator::draw_option::<6>(2, None));
+        for command in commands {
+            let (Command::SetText { id, .. }
+            | Command::SetValue { id, .. }
+            | Command::SetAttribute { id, .. }
+            | Command::RemoveAttribute { id, .. }) = &command
+            else {
+                panic!("{command:?}");
+            };
+            let path: Vec<_> = id.0.iter().map(|segment| (&segment.tag, segment.n)).collect();
+            assert!(
+                matches!(
+                    path.as_slice(),
+                    [(Tag::Main, 0), (Tag::Section, 7), ..]
+                        | [(Tag::Header, 0), (Tag::Button, 5)]
+                        | [(Tag::Header, 0), (Tag::Div, 6), (Tag::Button, 2)]
+                ),
+                "{path:?}"
+            );
         }
     }
 
