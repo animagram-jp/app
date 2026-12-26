@@ -303,6 +303,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Language.number()[1] },
         >::draw_options());
         commands.extend(label_commands(self.language));
+        commands.extend(span_commands());
         commands.extend(object::Appearance::<
             { Header::Appearance.number()[0] },
             { Header::Appearance.number()[1] },
@@ -405,6 +406,26 @@ fn skill_commands(investigator: &Investigator, language: Language) -> Vec<Comman
             commands.push(value(cells.change, format!("{}", points.2)));
             commands.push(value(cells.modifier, format!("{}", points.3)));
             commands.push(text(cells.sum, format!("{}", skill_sum(base, points))));
+        }
+    }
+    commands
+}
+
+fn span_commands() -> Vec<Command> {
+    let mut commands = Vec::new();
+    for skill in Skill::list().iter().filter(|skill| !skill.specialized()) {
+        for row in skill.rows() {
+            let cells = Skill::cells(row);
+            commands.push(Command::SetAttribute {
+                id:        cells.name,
+                attribute: Attribute::Colspan,
+                value:     String::from("2"),
+            });
+            commands.push(Command::SetAttribute {
+                id:        cells.specialization_cell,
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            });
         }
     }
     commands
@@ -634,6 +655,34 @@ mod handler_tests {
         assert_eq!(shown(&investigator, Management::Modified), Some(String::from("2000-01-02")));
     }
 
+    #[test]
+    fn a_skill_with_a_disabled_specialization_spans_its_name_over_the_hidden_cell() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        let commands = span_commands();
+        for skill in Skill::list() {
+            for row in skill.rows() {
+                let cells = Skill::cells(row);
+                let disabled =
+                    dom::opening_tag(&html, &cells.specialization).ends_with(" disabled");
+                let expected = Vec::from_iter(disabled.then_some(true));
+                assert_eq!(states(&commands, &cells.name, Attribute::Colspan), expected, "{row}");
+                assert_eq!(
+                    states(&commands, &cells.specialization_cell, Attribute::Hidden),
+                    expected,
+                    "{row}"
+                );
+            }
+        }
+        assert!(commands.iter().all(|command| !matches!(
+            command,
+            Command::SetAttribute { attribute: Attribute::Colspan, value, .. } if value != "2"
+        )));
+    }
+
     fn hidden_change(command: &Command) -> (bool, dom::Id) {
         match command {
             Command::SetAttribute { id, attribute: Attribute::Hidden, .. } => (true, id.clone()),
@@ -738,6 +787,8 @@ mod handler_tests {
             command,
             Command::SetText { value, .. } if value == Section::Skill.display(Language::Ja)
         )));
+        let (span, appearance) = appearance.split_at(span_commands().len());
+        assert_eq!(span, span_commands());
         let (appearance, store) = appearance.split_at(2);
         assert_eq!(
             appearance.iter().map(written).collect::<Vec<_>>(),

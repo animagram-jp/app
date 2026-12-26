@@ -160,6 +160,18 @@ html {
     anchor-scope: --main_section-1_section-40_td;
 }
 
+#main_section-1_section-40 td:has(> label > input[data-surround="transparent"]) {
+    padding: 0;
+}
+
+#main_section-1_section-40 tbody th:not([colspan]) {
+    border-inline-end-style: none;
+}
+
+#main_section-1_section-40 tbody td:nth-child(2) {
+    border-inline-end: var(--border-width) solid var(--color-ink);
+}
+
 #main_section-1_section-40 td > label {
     display: flex;
     width: 100%;

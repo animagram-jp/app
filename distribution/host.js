@@ -544,6 +544,7 @@ const ATTRIBUTE = [
     null,
     "aria-current",
     "checked",
+    "colspan",
     "content",
     "data-color-scheme",
     "data-inline-align",

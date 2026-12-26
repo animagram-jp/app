@@ -569,6 +569,7 @@ crate::enumerate! {
 /// let variants = [
 ///     (Attribute::AriaCurrent as usize, "aria-current"),
 ///     (Attribute::Checked as usize, "checked"),
+///     (Attribute::Colspan as usize, "colspan"),
 ///     (Attribute::Content as usize, "content"),
 ///     (Attribute::DataColorScheme as usize, "data-color-scheme"),
 ///     (Attribute::DataInlineAlign as usize, "data-inline-align"),
@@ -593,6 +594,7 @@ crate::enumerate! {
 pub enum Attribute {
     AriaCurrent = 1,
     Checked,
+    Colspan,
     Content,
     DataColorScheme,
     DataInlineAlign,
@@ -2315,7 +2317,7 @@ mod wire_tests {
                 attribute: Attribute::Hidden,
                 value:     String::from("x"),
             }),
-            with_id("SET_ATTRIBUTE", &[8, 0, 1, 0, b'x'])
+            with_id("SET_ATTRIBUTE", &[9, 0, 1, 0, b'x'])
         );
         assert_eq!(
             encode(Command::AddClass { id: id.clone(), value: ClassName::Show }),
