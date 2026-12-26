@@ -2,6 +2,7 @@ use alloc::{
     boxed::Box,
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 use core::{
@@ -19,13 +20,14 @@ use arbitrary_int::{i10, traits::Integer, u9};
 use crate::{
     Input, Language, Output,
     bit::{self, Zero},
-    coc7th::{Dice, Kind, dice, page::MainSection},
+    coc7th::{Dice, Kind, MainSection, dice},
     host::{
         Attribute, Command,
         dom::{Id, Tag},
     },
-    object::Body,
+    object::{Body, Created, Modified, Record},
     take,
+    time::{self, Format, Stamp, Unit},
 };
 
 pub const SKILL_COUNT: usize = 47;
@@ -525,10 +527,6 @@ impl Build {
 pub struct DamageBonus;
 
 impl DamageBonus {
-    pub fn display(investigator: &Investigator) -> String {
-        dice::display(&[Self::derive(investigator)])
-    }
-
     pub fn derive(investigator: &Investigator) -> Dice {
         match investigator.build {
             i8::MIN..=-2 => (0, 0, -2),
@@ -1227,10 +1225,6 @@ impl Zero for Investigator {
 impl Investigator {
     pub fn points_mut(&mut self, skill: &Skill) -> &mut Points {
         &mut self.skills[skill.index()]
-    }
-
-    pub fn text(&self, entry: &Backstory) -> &str {
-        entry.index().map_or("", |index| self.backstory[index].as_str())
     }
 }
 
@@ -2267,7 +2261,7 @@ pub const EQUIPMENT_DETAILS: u16 = 3;
 const EQUIPMENT_LIST: u16 = 1;
 const WEALTH_LIST: u16 = 2;
 
-pub fn sheet(part: u16) -> Vec<(Tag, u16)> {
+fn sheet(part: u16) -> Vec<(Tag, u16)> {
     Vec::from([
         (Tag::Main, 0),
         (Tag::Section, MainSection::Sheet.number().into()),
@@ -2275,7 +2269,7 @@ pub fn sheet(part: u16) -> Vec<(Tag, u16)> {
     ])
 }
 
-pub fn join(mut path: Vec<(Tag, u16)>, tail: &[(Tag, u16)]) -> Id {
+fn join(mut path: Vec<(Tag, u16)>, tail: &[(Tag, u16)]) -> Id {
     path.extend_from_slice(tail);
     Id::new(&path)
 }
@@ -2284,6 +2278,222 @@ fn entry(part: u16, tag: Tag, id: u16, tail: &[(Tag, u16)]) -> Id {
     let mut path = sheet(part);
     path.extend([(Tag::Dl, 0), (tag, id)]);
     join(path, tail)
+}
+
+fn head(section: Section, table: u16, column: u16) -> Id {
+    join(
+        sheet(section.number()),
+        &[(Tag::Table, table), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, column)],
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Label {
+    InvestigatorSheet,
+    ManagementData,
+    Pronunciation,
+    Title,
+    Initial,
+    Change,
+    Modifier,
+    Sum,
+    Specialization,
+    BasePercent,
+    OccupationPoints,
+    InterestPoints,
+    Name,
+    Damage,
+    UsesPerRound,
+    Range,
+    Ammunition,
+    Malfunction,
+    ArmorPoints,
+    Notes,
+}
+
+impl Label {
+    pub fn display(&self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::InvestigatorSheet, Language::En(_)) => "Investigator Sheet",
+            (Self::InvestigatorSheet, Language::Ja) => "探索者シート",
+            (Self::ManagementData, Language::En(_)) => "Management Data",
+            (Self::ManagementData, Language::Ja) => "管理データ",
+            (Self::Pronunciation, Language::En(_)) => "Pronunciation",
+            (Self::Pronunciation, Language::Ja) => "読み",
+            (Self::Title, Language::En(_)) => "Title",
+            (Self::Title, Language::Ja) => "肩書",
+            (Self::Initial, Language::En(_)) => "Initial",
+            (Self::Initial, Language::Ja) => "初期値",
+            (Self::Change, Language::En(_)) => "Change",
+            (Self::Change, Language::Ja) => "変動値",
+            (Self::Modifier, Language::En(_)) => "Modifier",
+            (Self::Modifier, Language::Ja) => "修正値",
+            (Self::Sum, Language::En(_)) => "Sum",
+            (Self::Sum, Language::Ja) => "合計",
+            (Self::Specialization, Language::En(_)) => "Specialization",
+            (Self::Specialization, Language::Ja) => "専門分野",
+            (Self::BasePercent, Language::En(_)) => "Base",
+            (Self::BasePercent, Language::Ja) => "基本値",
+            (Self::OccupationPoints, Language::En(_)) => "Occupation",
+            (Self::OccupationPoints, Language::Ja) => "職業PT",
+            (Self::InterestPoints, Language::En(_)) => "Interest",
+            (Self::InterestPoints, Language::Ja) => "興味PT",
+            (Self::Name, Language::En(_)) => "Name",
+            (Self::Name, Language::Ja) => "名称",
+            (Self::Damage, Language::En(_)) => "Damage",
+            (Self::Damage, Language::Ja) => "ダメージ",
+            (Self::UsesPerRound, Language::En(_)) => "Uses per Round",
+            (Self::UsesPerRound, Language::Ja) => "回数",
+            (Self::Range, Language::En(_)) => "Range",
+            (Self::Range, Language::Ja) => "射程",
+            (Self::Ammunition, Language::En(_)) => "Ammo",
+            (Self::Ammunition, Language::Ja) => "装弾数",
+            (Self::Malfunction, Language::En(_)) => "Malf.",
+            (Self::Malfunction, Language::Ja) => "故障",
+            (Self::ArmorPoints, Language::En(_)) => "Armor Points",
+            (Self::ArmorPoints, Language::Ja) => "装甲値",
+            (Self::Notes, Language::En(_)) => "Notes",
+            (Self::Notes, Language::Ja) => "備考",
+        }
+    }
+
+    pub fn dom(&self) -> Vec<Id> {
+        const CHARACTERISTIC: Section = Section::Characteristic;
+        const SKILL: Section = Section::Skill;
+        const POSSESSION: Section = Section::Possession;
+        const PROFILE: u16 = Section::Profile.number();
+        match self {
+            Self::InvestigatorSheet => vec![Id::new(&[
+                (Tag::Main, 0),
+                (Tag::Section, MainSection::Sheet.number().into()),
+                (Tag::H2, 0),
+            ])],
+            Self::ManagementData => vec![join(sheet(MANAGEMENT_SECTION), &[(Tag::H3, 0)])],
+            Self::Pronunciation => vec![entry(PROFILE, Tag::Dt, Profile::Name.numbers()[1], &[])],
+            Self::Title => vec![entry(PROFILE, Tag::Dt, Profile::Occupation.numbers()[2], &[])],
+            Self::Initial => vec![head(CHARACTERISTIC, 0, 2)],
+            Self::Change => vec![head(CHARACTERISTIC, 0, 3), head(SKILL, 0, 6)],
+            Self::Modifier => vec![head(CHARACTERISTIC, 0, 4), head(SKILL, 0, 7)],
+            Self::Sum => vec![head(CHARACTERISTIC, 0, 5), head(SKILL, 0, 8)],
+            Self::Specialization => vec![head(SKILL, 0, 2)],
+            Self::BasePercent => vec![head(SKILL, 0, 3)],
+            Self::OccupationPoints => vec![head(SKILL, 0, 4)],
+            Self::InterestPoints => vec![head(SKILL, 0, 5)],
+            Self::Name => vec![head(POSSESSION, 1, 1), head(POSSESSION, 2, 1)],
+            Self::Damage => vec![head(POSSESSION, 1, 4)],
+            Self::UsesPerRound => vec![head(POSSESSION, 1, 5)],
+            Self::Range => vec![head(POSSESSION, 1, 6)],
+            Self::Ammunition => vec![head(POSSESSION, 1, 7)],
+            Self::Malfunction => vec![head(POSSESSION, 1, 8)],
+            Self::ArmorPoints => vec![head(POSSESSION, 2, 3)],
+            Self::Notes => vec![head(POSSESSION, 2, 4)],
+        }
+    }
+
+    pub fn list() -> &'static [Label] {
+        &[
+            Self::InvestigatorSheet,
+            Self::ManagementData,
+            Self::Pronunciation,
+            Self::Title,
+            Self::Initial,
+            Self::Change,
+            Self::Modifier,
+            Self::Sum,
+            Self::Specialization,
+            Self::BasePercent,
+            Self::OccupationPoints,
+            Self::InterestPoints,
+            Self::Name,
+            Self::Damage,
+            Self::UsesPerRound,
+            Self::Range,
+            Self::Ammunition,
+            Self::Malfunction,
+            Self::ArmorPoints,
+            Self::Notes,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Value<'a> {
+    Text(&'a str),
+    Number(i32),
+    Dice(Dice),
+    Date(Stamp),
+    Occupation(&'a OccupationKind, &'a str),
+}
+
+impl Value<'_> {
+    pub fn display(&self, language: Language) -> String {
+        match *self {
+            Self::Text(text) => String::from(text),
+            Self::Number(number) => format!("{number}"),
+            Self::Dice(dice) => dice::display(&[dice]),
+            Self::Date(Stamp::ZERO) => String::new(),
+            Self::Date(stamp) => {
+                time::display(stamp, language, (Unit::Year, Unit::Day), Format::Iso)
+            }
+            Self::Occupation(kind, custom) => {
+                let custom = (!custom.is_empty()).then_some(custom);
+                Occupation::display(kind, custom, None, language)
+            }
+        }
+    }
+}
+
+impl Investigator {
+    pub fn draw(record: &Record<Self>, language: Language) -> Vec<Command> {
+        let mut commands: Vec<Command> = Management::list()
+            .iter()
+            .map(|management| management.draw(record, language))
+            .chain(Profile::list().iter().flat_map(|field| field.draw(record, language)))
+            .chain(Characteristic::list().iter().flat_map(|c| c.draw(record)))
+            .chain(SecondaryAttribute::list().iter().map(|a| a.draw(record, language)))
+            .collect();
+        commands.extend(
+            Skill::list()
+                .iter()
+                .filter(|skill| **skill != Skill::Custom)
+                .flat_map(|skill| skill.draw(record, language)),
+        );
+        commands.extend(Backstory::list().iter().flat_map(|entry| entry.draw(record)));
+        commands.extend((0..MEMO_SLOTS).flat_map(|slot| Memo::draw(slot, record)));
+        commands
+    }
+
+    pub fn draw_label(language: Language) -> Vec<Command> {
+        let mut labels: Vec<(Id, &'static str)> = Label::list()
+            .iter()
+            .flat_map(|label| label.dom().into_iter().map(|id| (id, label.display(language))))
+            .collect();
+        labels.extend([
+            (head(Section::Skill, 0, 1), Section::Skill.display(language)),
+            (head(Section::Possession, 1, 2), Possession::Weapon.display(language)),
+            (head(Section::Possession, 1, 3), Section::Skill.display(language)),
+            (head(Section::Possession, 2, 2), Possession::Armor.display(language)),
+        ]);
+        labels.extend(Management::list().iter().map(|m| (m.dom()[0].clone(), m.display(language))));
+        labels.extend(Section::list().iter().map(|s| (s.dom()[0].clone(), s.display(language))));
+        labels.extend(Profile::list().iter().map(|p| (p.dom()[0].clone(), p.display(language))));
+        labels.extend(
+            Characteristic::list().iter().map(|c| (c.dom()[0].clone(), c.display(language))),
+        );
+        labels.extend(
+            SecondaryAttribute::list().iter().map(|a| (a.dom()[0].clone(), a.display(language))),
+        );
+        labels.extend(Possession::list().iter().map(|p| (p.dom()[0].clone(), p.display(language))));
+        labels
+            .extend(WealthField::list().iter().map(|w| (w.dom()[0].clone(), w.display(language))));
+        labels.extend(Backstory::list().iter().map(|b| (b.dom()[0].clone(), b.display(language))));
+        let mut commands: Vec<Command> = labels
+            .into_iter()
+            .map(|(id, label)| Command::SetText { id, value: String::from(label) })
+            .collect();
+        commands.extend(Skill::list().iter().flat_map(|skill| skill.draw_label(language)));
+        commands
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2327,6 +2537,18 @@ impl Management {
             entry(MANAGEMENT_SECTION, Tag::Dd, self.number(), &[]),
         ]
     }
+
+    pub fn project(&self, record: &Record<Investigator>) -> Value<'static> {
+        Value::Date(match self {
+            Self::Created => record.head.get::<Created>().0,
+            Self::Modified => record.head.get::<Modified>().0,
+        })
+    }
+
+    pub fn draw(&self, record: &Record<Investigator>, language: Language) -> Command {
+        let [_, id] = self.dom();
+        Command::SetText { id, value: self.project(record).display(language) }
+    }
 }
 
 impl Section {
@@ -2365,6 +2587,31 @@ impl Profile {
         }
         dom
     }
+
+    pub fn project<'a>(&self, investigator: &'a Investigator) -> Vec<Value<'a>> {
+        match self {
+            Self::Name => {
+                vec![Value::Text(&investigator.name), Value::Text(&investigator.pronunciation)]
+            }
+            Self::Birthplace => vec![Value::Text(&investigator.birthplace)],
+            Self::Pronoun => vec![Value::Text(&investigator.pronoun)],
+            Self::Occupation => vec![
+                Value::Occupation(&investigator.occupation, &investigator.occupation_name),
+                Value::Text(&investigator.title),
+            ],
+            Self::Residence => vec![Value::Text(&investigator.residence)],
+            Self::Age => vec![Value::Number(investigator.age.into())],
+        }
+    }
+
+    pub fn draw(&self, investigator: &Investigator, language: Language) -> Vec<Command> {
+        self.dom()
+            .into_iter()
+            .skip(1)
+            .zip(self.project(investigator))
+            .map(|(id, value)| Command::SetValue { id, value: value.display(language) })
+            .collect()
+    }
 }
 
 impl Characteristic {
@@ -2384,6 +2631,17 @@ impl Characteristic {
             cell(2, true),
             cell(3, true),
             cell(4, false),
+        ]
+    }
+
+    pub fn draw(&self, investigator: &Investigator) -> [Command; 4] {
+        let score = self.score(investigator);
+        let [_, initial, change, modifier, sum] = self.dom();
+        [
+            Command::SetValue { id: initial, value: format!("{}", score.initial) },
+            Command::SetValue { id: change, value: format!("{}", score.change) },
+            Command::SetValue { id: modifier, value: format!("{}", score.modifier) },
+            Command::SetText { id: sum, value: format!("{}", score.sum()) },
         ]
     }
 }
@@ -2415,6 +2673,30 @@ impl SecondaryAttribute {
         const PART: u16 = Section::SecondaryAttribute.number();
         let tail: &[(Tag, u16)] = if self.editable() { &[(Tag::Input, 0)] } else { &[] };
         [entry(PART, Tag::Dt, self.number(), &[]), entry(PART, Tag::Dd, self.number(), tail)]
+    }
+
+    pub fn project(&self, investigator: &Investigator) -> Value<'static> {
+        Value::Number(match self {
+            Self::HitPoints => investigator.hit_points.into(),
+            Self::MagicPoints => investigator.magic_points.into(),
+            Self::Luck => investigator.luck.into(),
+            Self::Sanity => investigator.sanity.into(),
+            Self::Build => investigator.build.into(),
+            Self::DamageBonus => return Value::Dice(DamageBonus::derive(investigator)),
+            Self::MoveRate => investigator.move_rate.into(),
+            Self::OccupationSkillPoints => OccupationSkillPoints::derive(investigator).1.into(),
+            Self::InterestSkillPoints => InterestSkillPoints::derive(investigator).1.into(),
+        })
+    }
+
+    pub fn draw(&self, investigator: &Investigator, language: Language) -> Command {
+        let [_, id] = self.dom();
+        let value = self.project(investigator).display(language);
+        if self.editable() {
+            Command::SetValue { id, value }
+        } else {
+            Command::SetText { id, value }
+        }
     }
 }
 
@@ -2780,6 +3062,30 @@ impl Backstory {
             ]),
         }
     }
+
+    pub fn project<'a>(&self, investigator: &'a Investigator) -> (&'a str, bool) {
+        (
+            self.index().map_or("", |index| investigator.backstory[index].as_str()),
+            investigator.key_connection.as_ref() == Some(self),
+        )
+    }
+
+    pub fn draw(&self, investigator: &Investigator) -> [Command; 2] {
+        let (text, key) = self.project(investigator);
+        let checkbox = Self::KeyConnection(Box::new(self.clone())).dom().swap_remove(0);
+        [
+            Command::SetValue { id: self.dom().swap_remove(1), value: String::from(text) },
+            if key {
+                Command::SetAttribute {
+                    id:        checkbox,
+                    attribute: Attribute::Checked,
+                    value:     String::new(),
+                }
+            } else {
+                Command::RemoveAttribute { id: checkbox, attribute: Attribute::Checked }
+            },
+        ]
+    }
 }
 
 impl Memo {
@@ -2789,6 +3095,20 @@ impl Memo {
         [
             entry(PART, Tag::Dt, number, &[(Tag::Input, 0)]),
             entry(PART, Tag::Dd, number, &[(Tag::Textarea, 0)]),
+        ]
+    }
+
+    pub fn project(slot: usize, investigator: &Investigator) -> Option<&Self> {
+        investigator.memos.get(slot)
+    }
+
+    pub fn draw(slot: usize, investigator: &Investigator) -> [Command; 2] {
+        let (title, body) = Self::project(slot, investigator)
+            .map_or(("", ""), |memo| (memo.title.as_str(), memo.body.as_str()));
+        let [title_dom, body_dom] = Self::dom(slot);
+        [
+            Command::SetValue { id: title_dom, value: String::from(title) },
+            Command::SetValue { id: body_dom, value: String::from(body) },
         ]
     }
 }
@@ -2984,6 +3304,47 @@ mod dom_tests {
             assert_eq!(shown(&cells.base), Some(base), "{skill:?}");
             assert_eq!(shown(&cells.occupation), Some(occupation), "{skill:?}");
             assert_eq!(shown(&cells.sum), Some(sum), "{skill:?}");
+        }
+    }
+
+    #[test]
+    fn the_management_data_shows_the_head_dates_and_nothing_before_a_stamp() {
+        let shown = |investigator: &Record<Investigator>, management: Management| {
+            Investigator::draw(investigator, Language::Ja).into_iter().find_map(|command| {
+                match command {
+                    Command::SetText { id, value } if id == management.dom()[1] => Some(value),
+                    _ => None,
+                }
+            })
+        };
+        let mut investigator = Record::new(Investigator::ZERO);
+        assert_eq!(shown(&investigator, Management::Created), Some(String::new()));
+        assert_eq!(shown(&investigator, Management::Modified), Some(String::new()));
+        investigator.head.stamp(946684800000);
+        investigator.head.touch(946771200000);
+        assert_eq!(shown(&investigator, Management::Created), Some(String::from("2000-01-01")));
+        assert_eq!(shown(&investigator, Management::Modified), Some(String::from("2000-01-02")));
+    }
+
+    #[test]
+    fn every_drawn_element_exists_in_the_html() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        let mut commands = Investigator::draw_label(Language::Ja);
+        commands.extend(Investigator::draw(&Record::new(Investigator::ZERO), Language::Ja));
+        for command in commands {
+            let (Command::SetText { id, .. }
+            | Command::SetValue { id, .. }
+            | Command::SetAttribute { id, .. }
+            | Command::RemoveAttribute { id, .. }) = &command
+            else {
+                panic!("{command:?}");
+            };
+            let id = html_id(id);
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
         }
     }
 

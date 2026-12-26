@@ -394,9 +394,8 @@ mod tests {
     #[test]
     fn backstory_and_notes_are_read() {
         let sheet = imported().investigator;
-        assert_eq!(sheet.text(&Backstory::IdeologyAndBeliefs), "後悔無きように");
-        assert_eq!(sheet.text(&Backstory::Trait), "低音声");
-        assert_eq!(sheet.key_connection, Some(Backstory::IdeologyAndBeliefs));
+        assert_eq!(Backstory::IdeologyAndBeliefs.project(&sheet), ("後悔無きように", true));
+        assert_eq!(Backstory::Trait.project(&sheet), ("低音声", false));
         assert_eq!(
             sheet.memos,
             [

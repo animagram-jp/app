@@ -87,3 +87,18 @@ crate::enumerate! {
         Investigator,
     }
 }
+
+crate::enumerate! {
+    pub MainSection(u8) {
+        Other,
+        Sheet,
+        ChatLog,
+        ChatBox,
+    }
+}
+
+impl MainSection {
+    pub const fn number(self) -> u8 {
+        self as u8
+    }
+}
