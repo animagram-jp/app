@@ -1,6 +1,5 @@
-body > * {
-    max-width: 60rem;
-    margin-inline: auto;
+html {
+    scroll-padding-block-start: calc(var(--box-height) + 0.75rem);
 }
 
 #header_button-1 { anchor-name: --header_button-1; }
