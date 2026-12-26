@@ -372,14 +372,17 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | メソッド | 事後条件(RAM / disk) | 全探索 | シナリオ | 記録 |
 |-|-|-|-|-|
 | `open` | 存在しないstoreを`create = false`で開く、version違いのstoreを分ける(host)。存在しないstoreを開く(OPFS)。存在しないstoreを開く、入れ子の名前を受け付けて不正な名前を拒む(Fs) | 対象外(排他ロックの失敗のみ) | | |
-| `new`(replay) | logレコード・replayの純関数テスト、未保存の差分をreopenしたstoreに積み直す。tornな尾を持つlogのreplayと、次のsaveによる切除(Fs) | 空欄(読むだけでdiskを変えない。`read_all`を`discard`と共有) | ○(torn注入) | |
+| `new`(replay) | logレコード・replayの純関数テスト。tornな尾を持つlogのreplayと、次のsaveによる切除(Fs) | 空欄(読むだけでdiskを変えない。`read_all`を`discard`と共有) | ○(torn注入) | |
+| `pending` / `replay` | 未保存の差分を、reopenしたstoreに積み直す(host。closeしたstoreからの引き継ぎはOPFS) | 対象外(I/Oなし) | | |
 | I/Oヘルパー(`read_all` / `append`) | 1回を3バイトに制限したread / write(trickle)、進捗0のread / write(stall) | 全探索の中で通る | | |
 | 単一writer前提の破れ(logが`log_end`より縮む) | logを縮める(shrink)。`save` / `discard` / `compact`が対象 | | | |
-| `issue_id` / `get` / `decode` / `range` / `set` / `encode` / `delete` | 空欄(RAMのみ。個別テストは持たない) | 対象外(I/Oなし) | ○ | |
+| `issue_id` / `range` / `set` / `delete` | 空欄(RAMのみ。個別テストは持たない) | 対象外(I/Oなし) | ○ | |
+| `get` / `decode` / `encode` | 空欄(RAMのみ。個別テストは持たない) | 対象外(I/Oなし) | | |
 | `save` | 空欄(全探索とシナリオで足りる) | ○(`save`へのsweep) | ○(logのwrite / flush失敗) | |
 | `discard` | 空欄(全探索とシナリオで足りる) | ○(`discard`へのsweep) | ○ | |
 | `compact` | 空欄 | ○(`compact`へのsweep) | ○(snapshotのwrite失敗を含む) | compactが触れていないsnapshotを書き直すこと(pin) |
-| `close` | 閉じたhandleの操作と、再オープンしたstoreへの差分の引き継ぎ(OPFS) | 空欄(use-after-closeを全メソッドで確認していない) | | |
+| `close` | 閉じたhandleの操作と、再オープンしたstoreへの差分の引き継ぎ(OPFS) | 空欄(use-after-closeを全メソッドで確認していない) | ○(close→reopen) | |
+| `names` / `versions` / `version_in` | 開いたままのstoreを含む版の列挙(host、OPFS、Fs)、ファイル名から版を読む条件(host) | 対象外(diskを変えない) | | |
 
 空欄は未検査であることを意味する。埋めるかどうかは、そのメソッドがdiskを変えるかで決める。
 
@@ -414,6 +417,9 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | `derive` | 名前と番号からstoreのidを作る |
 | `separate` | snapshotとlogを重ねず別々に読む |
 | `count` | 確定済み/未保存のレコード数を数える |
+| `assert` | 呼び出し記録が順序の条件を満たすことを確かめる |
+| `reopen` | 開き直した後のモデルを作る |
+| `sync` | モデルの未保存の記録を消す |
 | `tear` | 閉じたstoreのlog末尾にtornな断片を足す |
 | `apply` / `replay` | レコード列をstoreに/モデルの状態に適用する |
 | `encode` | レコード列をバイト列にする |

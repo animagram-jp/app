@@ -228,8 +228,9 @@ pub fn roll_combined(target: (u8, u8), level: i8) -> (u8, (Difficulty, Difficult
     (rolled, (Difficulty::get(target.0, rolled), Difficulty::get(target.1, rolled)))
 }
 
-/// https://cthulhuwiki.chaosium.com/rules/sanity.html#bouts-of-madness-table
-/// Ja p.153
+/// <https://cthulhuwiki.chaosium.com/rules/sanity.html#bouts-of-madness-table>
+///
+/// [Rulebook](super#rulebook) p.153
 #[derive(Clone, Copy)]
 pub enum MadnessRealTime {
     Amnesia,

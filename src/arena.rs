@@ -22,8 +22,6 @@ use crate::{
     host::{FETCH_SIZE_MAX, RESPONSE_SIZE_MAX},
 };
 
-// === ring ===
-
 #[derive(Clone, Copy)]
 pub struct Ring {
     start:     usize,
@@ -69,8 +67,6 @@ const _: () = {
     assert!(Ring::EVENT.record_size(Ring::EVENT.frame_max) * 2 <= Ring::EVENT.data_size);
     assert!(Ring::COMMAND.record_size(Ring::COMMAND.frame_max) * 2 <= Ring::COMMAND.data_size);
 };
-
-// === arena ===
 
 #[repr(C, align(64))]
 pub struct Arena {
@@ -244,8 +240,6 @@ impl Arena {
     }
 }
 
-// === public api ===
-
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn arena_offset() -> u32 {
     ARENA.bytes.get() as u32
@@ -255,8 +249,6 @@ pub fn arena_offset() -> u32 {
 pub fn initialize() {
     ARENA.initialize();
 }
-
-// === error ===
 
 #[derive(Debug, PartialEq)]
 pub enum ArenaError {

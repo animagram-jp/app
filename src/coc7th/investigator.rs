@@ -130,9 +130,9 @@ impl Profile {
     }
 }
 
+/// [Rulebook](super#rulebook) p.38
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OccupationKind {
-    // p.38
     Activist = 1,
     Antiquarian,
     Artist,
@@ -313,9 +313,10 @@ impl Occupation {
     }
 }
 
+/// [Rulebook](super#rulebook) p.28
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Characteristic {
-    // Characteristic {initial: u16, change: i16, modifier: i16} // p.28
+    // Characteristic {initial: u16, change: i16, modifier: i16}
     Strength = 1,
     Constitution,
     Size,
@@ -2115,7 +2116,7 @@ impl Weapon {
     }
 }
 
-// p.108
+/// [Rulebook](super#rulebook) p.108
 pub enum Armor {
     ThickLeatherJacket, // Thick Leather Jacket    1pt
     WwiHelmet,          // WWI Helmet              2pt
@@ -2430,14 +2431,15 @@ impl SecondaryAttribute {
 }
 
 pub struct SkillCells {
-    pub name:           Id,
-    pub specialization: Id,
-    pub base:           Id,
-    pub occupation:     Id,
-    pub interest:       Id,
-    pub change:         Id,
-    pub modifier:       Id,
-    pub sum:            Id,
+    pub name:                Id,
+    pub specialization_cell: Id,
+    pub specialization:      Id,
+    pub base:                Id,
+    pub occupation:          Id,
+    pub interest:            Id,
+    pub change:              Id,
+    pub modifier:            Id,
+    pub sum:                 Id,
 }
 
 impl Skill {
@@ -2452,6 +2454,10 @@ impl Skill {
             Self::Survival => Some(self.row() + Survival::Custom.number()),
             _ => None,
         }
+    }
+
+    pub fn specialized(&self) -> bool {
+        self.free_row().is_some() || matches!(self, Self::LanguageOwn | Self::Custom)
     }
 
     pub fn rows(&self) -> Vec<u16> {
@@ -2496,6 +2502,7 @@ impl Skill {
         };
         SkillCells {
             name: join(path.clone(), &[(Tag::Th, 0)]),
+            specialization_cell: cell(1, false),
             specialization,
             base: cell(2, false),
             occupation: cell(3, true),
@@ -2724,6 +2731,7 @@ pub fn every_dom() -> Vec<Id> {
             let cells = Skill::cells(row);
             ids.extend([
                 cells.name,
+                cells.specialization_cell,
                 cells.specialization,
                 cells.base,
                 cells.occupation,

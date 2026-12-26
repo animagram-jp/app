@@ -22,37 +22,6 @@ use crate::{
 
 pub const INVESTIGATOR_OPTIONS: u16 = 4;
 
-impl Content for Entry {
-    fn display(&self, _: Language) -> &'static str {
-        ""
-    }
-
-    fn reveal(&self) -> Vec<Command> {
-        Vec::new()
-    }
-
-    fn conceal() -> Vec<Command> {
-        Vec::from([
-            Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
-            Command::SetAttribute {
-                id:        Page::Options.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            },
-            Command::SetAttribute {
-                id:        Page::Number.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            },
-            Command::SetAttribute {
-                id:        Page::NumberInput.to_dom(),
-                attribute: Attribute::Disabled,
-                value:     String::new(),
-            },
-        ])
-    }
-}
-
 crate::enumerate! {
     pub Header(u8) {
         Other,
@@ -145,8 +114,8 @@ pub enum Label {
 impl Label {
     pub fn display(&self, language: Language) -> &'static str {
         match (self, language) {
-            (Self::InvestigatorSheet, Language::En(_)) => "Modern Investigator",
-            (Self::InvestigatorSheet, Language::Ja) => "キャラクターシート",
+            (Self::InvestigatorSheet, Language::En(_)) => "Investigator Sheet",
+            (Self::InvestigatorSheet, Language::Ja) => "探索者シート",
             (Self::ManagementData, Language::En(_)) => "Management Data",
             (Self::ManagementData, Language::Ja) => "管理データ",
             (Self::ChatLog, Language::En(_)) => "Chat Log",
@@ -385,6 +354,38 @@ pub fn every_label(language: Language) -> Vec<(Id, &'static str)> {
         }))
         .collect()
 }
+
+impl Content for Entry {
+    fn display(&self, _: Language) -> &'static str {
+        ""
+    }
+
+    fn reveal(&self) -> Vec<Command> {
+        Vec::new()
+    }
+
+    fn conceal() -> Vec<Command> {
+        Vec::from([
+            Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
+            Command::SetAttribute {
+                id:        Page::Options.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            },
+            Command::SetAttribute {
+                id:        Page::Number.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            },
+            Command::SetAttribute {
+                id:        Page::NumberInput.to_dom(),
+                attribute: Attribute::Disabled,
+                value:     String::new(),
+            },
+        ])
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Page {
     Html,
@@ -540,43 +541,40 @@ impl Page {
 }
 
 #[cfg(test)]
-impl Page {
-    pub fn every() -> Vec<Self> {
-        let mut pages = Vec::from([
-            Self::Html,
-            Self::Body,
-            Self::Investigator,
-            Self::Dice,
-            Self::Import,
-            Self::Appearance,
-            Self::Unlock,
-            Self::Sheet,
-            Self::ChatLog,
-            Self::ChatInput,
-            Self::ChatSend,
-            Self::Dialog,
-            Self::Heading,
-            Self::Options,
-            Self::Number,
-            Self::NumberInput,
-            Self::Submit,
-            Self::Form,
-        ]);
-        pages.extend((1..=INVESTIGATOR_OPTIONS).map(Self::InvestigatorOption));
-        pages.extend(Toast::parts().map(Self::Toast));
-        pages.extend(Language::list().iter().map(|&l| Self::LanguageOption(l)));
-        pages.extend(ColorScheme::list().iter().map(|&c| Self::AppearanceOption(c)));
-        pages
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use alloc::{format, string::String, vec::Vec};
     use std::fs;
 
     use super::*;
     use crate::host::dom::{html_id, opening_tag};
+
+    fn every_page() -> Vec<Page> {
+        let mut pages = Vec::from([
+            Page::Html,
+            Page::Body,
+            Page::Investigator,
+            Page::Dice,
+            Page::Import,
+            Page::Appearance,
+            Page::Unlock,
+            Page::Sheet,
+            Page::ChatLog,
+            Page::ChatInput,
+            Page::ChatSend,
+            Page::Dialog,
+            Page::Heading,
+            Page::Options,
+            Page::Number,
+            Page::NumberInput,
+            Page::Submit,
+            Page::Form,
+        ]);
+        pages.extend((1..=INVESTIGATOR_OPTIONS).map(Page::InvestigatorOption));
+        pages.extend(Toast::parts().map(Page::Toast));
+        pages.extend(Language::list().iter().map(|&l| Page::LanguageOption(l)));
+        pages.extend(ColorScheme::list().iter().map(|&c| Page::AppearanceOption(c)));
+        pages
+    }
 
     #[test]
     fn every_positioned_page_carries_its_html_attribute() {
@@ -601,14 +599,14 @@ mod tests {
 
     #[test]
     fn every_page_survives_the_dom_round_trip() {
-        for page in Page::every() {
+        for page in every_page() {
             assert_eq!(Page::from_dom(&page.to_dom()), Some(page), "{page:?}");
         }
     }
 
     #[test]
     fn distinct_pages_have_distinct_dom_ids() {
-        let pages = Page::every();
+        let pages = every_page();
         for (i, a) in pages.iter().enumerate() {
             for b in &pages[i + 1..] {
                 assert_ne!(a.to_dom(), b.to_dom(), "{a:?} / {b:?}");
@@ -688,7 +686,7 @@ mod tests {
             "/distribution/coc7th/index.html"
         ))
         .unwrap();
-        for page in Page::every() {
+        for page in every_page() {
             let id = html_id(&page.to_dom());
             assert!(html.contains(&format!("id=\"{id}\"")), "{page:?} -> {id}");
         }

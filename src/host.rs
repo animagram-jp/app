@@ -41,8 +41,6 @@ pub const FETCH_SIZE_MAX: usize = size_of::<u8>()
 pub const RESPONSE_SIZE_MAX: usize =
     size_of::<u8>() + size_of::<u32>() + size_of::<u16>() + size_of::<u16>() + BODY_SIZE_MAX;
 
-// === send commands ===
-
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Error { error: Error },
@@ -450,8 +448,6 @@ fn parse_hex(digits: &[u8]) -> Option<u8> {
     Some((high << 4 | low) as u8)
 }
 
-// === receive (element event) ===
-
 #[derive(Clone, Debug)]
 pub struct ElementEvent {
     pub event_type: EventType,
@@ -573,6 +569,7 @@ crate::enumerate! {
 /// let variants = [
 ///     (Attribute::AriaCurrent as usize, "aria-current"),
 ///     (Attribute::Checked as usize, "checked"),
+///     (Attribute::Colspan as usize, "colspan"),
 ///     (Attribute::Content as usize, "content"),
 ///     (Attribute::DataColorScheme as usize, "data-color-scheme"),
 ///     (Attribute::DataInlineAlign as usize, "data-inline-align"),
@@ -597,6 +594,7 @@ crate::enumerate! {
 pub enum Attribute {
     AriaCurrent = 1,
     Checked,
+    Colspan,
     Content,
     DataColorScheme,
     DataInlineAlign,
@@ -1166,8 +1164,6 @@ crate::enumerate! {
         Answer,
     }
 }
-
-// === receive (event frame) ===
 
 /// host.js::Event.IDENTIFIER
 ///
@@ -2321,7 +2317,7 @@ mod wire_tests {
                 attribute: Attribute::Hidden,
                 value:     String::from("x"),
             }),
-            with_id("SET_ATTRIBUTE", &[8, 0, 1, 0, b'x'])
+            with_id("SET_ATTRIBUTE", &[9, 0, 1, 0, b'x'])
         );
         assert_eq!(
             encode(Command::AddClass { id: id.clone(), value: ClassName::Show }),
