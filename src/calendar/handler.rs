@@ -18,7 +18,7 @@ use crate::{
         self, CalendarError, Entry, HOUR_MINUTE, MONTH_DAY,
         appointment::{Appointment, Cell, Parent, Tag},
         grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, draw_box, lane_box, lanes, span},
-        import,
+        import::{self, ImportError},
         page::{Dialog, Header, Page, StepButton, SurfaceList},
     },
     event::{
@@ -33,7 +33,7 @@ use crate::{
     },
     object::{
         self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
-        ToastPart,
+        ToastPart, new_identifier,
     },
     parse, stringify,
     time::{
@@ -788,6 +788,7 @@ impl<S: FileStore> Handler<S> {
                 let id = store.issue_id();
                 let mut entry = Record::new(appointment);
                 entry.head.stamp(self.now_in_ms);
+                entry.head.set(new_identifier(self.now_in_ms));
                 Ok((id, entry))
             }
             Entry::Existing(id) => {
@@ -1199,14 +1200,22 @@ impl<S: FileStore> Handler<S> {
         }
     }
 
-    fn import_commands(&mut self, body: &[u8]) -> Result<Vec<Command>, CalendarError> {
+    fn import_commands(&mut self, body: &[u8]) -> Result<Vec<Command>, ImportError> {
         let Some(store) = self.store.as_mut() else {
             return Ok(vec![]);
         };
+        let imported = import::import(body, self.now_in_ms)?;
         let replaced: Vec<u32> = store.range(0, u32::MAX).map(|(id, _)| id).collect();
-        import::import(store, body)?;
         for id in replaced {
             store.delete(id);
+        }
+        for tag in imported.tags {
+            let id = store.issue_id();
+            store.encode(id, &tag);
+        }
+        for appointment in imported.appointments {
+            let id = store.issue_id();
+            store.encode(id, &appointment);
         }
         Ok(self.preservation.mark(Persistence::Unsaved))
     }
@@ -1660,7 +1669,16 @@ impl<S: Mount> event::Handler for Handler<S> {
         };
         let mut commands = match self.import_commands(&bytes) {
             Ok(commands) => commands,
-            Err(error) => return (vec![], self.toast.show(notice(&error))),
+            Err(error) => {
+                let notice = match error {
+                    ImportError::Json(_)
+                    | ImportError::Root
+                    | ImportError::Missing(_)
+                    | ImportError::Shape(_) => UNREADABLE,
+                    ImportError::Value { .. } => "データに不正な値があります",
+                };
+                return (vec![], self.toast.show(notice));
+            }
         };
         self.locations = self.count_locations();
         self.fit_rectgrid();
@@ -1717,17 +1735,11 @@ fn corner_cursor(corner: Corner) -> Option<Keyword> {
 impl<S: FileStore> Handler<S> {
     fn damaged_commands(&mut self) -> Vec<Command> {
         match self.damaged.take() {
-            Some(error) => self.toast.show(notice(&error)),
+            Some(CalendarError::Kind(_) | CalendarError::Object(_)) => {
+                self.toast.show("保存データが壊れています")
+            }
             None => vec![],
         }
-    }
-}
-
-fn notice(error: &CalendarError) -> &'static str {
-    match error {
-        CalendarError::Json(_) | CalendarError::Missing(_) | CalendarError::Shape(_) => UNREADABLE,
-        CalendarError::Value { .. } => "データに不正な値があります",
-        CalendarError::Kind(_) | CalendarError::Object(_) => "保存データが壊れています",
     }
 }
 

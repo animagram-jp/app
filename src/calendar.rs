@@ -4,7 +4,7 @@ pub mod handler;
 pub mod import;
 pub mod page;
 
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
@@ -34,18 +34,8 @@ pub const HOUR_MINUTE: (Unit, Unit) = (Unit::Hour, Unit::Minute);
 
 #[derive(Debug)]
 pub enum CalendarError {
-    Json(serde_json::Error),
-    Missing(String),
-    Shape(String),
-    Value { kind: String, text: String },
     Kind(u8),
     Object(ObjectError),
-}
-
-impl From<ObjectError> for CalendarError {
-    fn from(error: ObjectError) -> Self {
-        CalendarError::Object(error)
-    }
 }
 
 crate::enumerate! {
@@ -90,53 +80,49 @@ pub fn check(store: &impl FileStore) -> Result<(), CalendarError> {
 /// assert_eq!(parse_time("09:30").unwrap(), Length::new(Unit::Minute, 570));
 /// assert_eq!(parse_time("24:00").unwrap(), Length::new(Unit::Hour, 24));
 /// assert_eq!(parse_time("00:00").unwrap(), Length::ZERO);
-/// assert!(parse_time("9").is_err());
+/// assert!(parse_time("9").is_none());
 /// ```
-pub fn parse_time(text: &str) -> Result<Length, CalendarError> {
-    let (hour, minute) = text.split_once(':').ok_or_else(|| format_error("time", text))?;
-    let hour: u64 = hour.parse().map_err(|_| format_error("time", text))?;
-    let minute: u64 = minute.parse().map_err(|_| format_error("time", text))?;
+pub fn parse_time(text: &str) -> Option<Length> {
+    let (hour, minute) = text.split_once(':')?;
+    let hour: u64 = hour.parse().ok()?;
+    let minute: u64 = minute.parse().ok()?;
     if hour > 24 || minute > 59 {
-        return Err(format_error("time", text));
+        return None;
     }
-    Ok(Length::new(Unit::Hour, hour).with(Unit::Minute, minute))
+    Some(Length::new(Unit::Hour, hour).with(Unit::Minute, minute))
 }
 
 /// ```
 /// # use app::calendar::parse_date;
 /// # use app::time::pack;
 /// assert_eq!(parse_date("2026-10-02").unwrap(), pack(0, 0, 0, 0, 2, 10, 2026, 0, 0));
-/// assert!(parse_date("2026/10/02").is_err());
-/// assert!(parse_date("2026-02-29").is_err());
-/// assert!(parse_date("2028-02-29").is_ok());
-/// assert!(parse_date("8191-12-31").is_ok());
-/// assert!(parse_date("8192-01-01").is_err());
+/// assert!(parse_date("2026/10/02").is_none());
+/// assert!(parse_date("2026-02-29").is_none());
+/// assert!(parse_date("2028-02-29").is_some());
+/// assert!(parse_date("8191-12-31").is_some());
+/// assert!(parse_date("8192-01-01").is_none());
 /// ```
-pub fn parse_date(text: &str) -> Result<Stamp, CalendarError> {
+pub fn parse_date(text: &str) -> Option<Stamp> {
     let mut parts = text.split('-');
     let (Some(year), Some(month), Some(day), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        return Err(format_error("day", text));
+        return None;
     };
-    let year: i64 = year.parse().map_err(|_| format_error("day", text))?;
-    let month: i64 = month.parse().map_err(|_| format_error("day", text))?;
-    let day: i64 = day.parse().map_err(|_| format_error("day", text))?;
+    let year: i64 = year.parse().ok()?;
+    let month: i64 = month.parse().ok()?;
+    let day: i64 = day.parse().ok()?;
     if !YEARS.contains(&year)
         || !(1..=12).contains(&month)
         || !(1..=days_in_month(year, month)).contains(&day)
     {
-        return Err(format_error("day", text));
+        return None;
     }
     let mut stamp = Stamp::ZERO;
     stamp.set(Day(u5::masked_new(day as u64)));
     stamp.set(Month(u4::masked_new(month as u64)));
     stamp.set(Year(u13::masked_new(year as u64)));
-    Ok(stamp)
-}
-
-fn format_error(kind: &str, text: &str) -> CalendarError {
-    CalendarError::Value { kind: String::from(kind), text: String::from(text) }
+    Some(stamp)
 }
 
 #[cfg(test)]
@@ -196,10 +182,22 @@ mod tests {
         );
     }
 
-    pub(super) fn imported() -> MemoryStore {
+    pub(super) fn stored(body: &[u8]) -> MemoryStore {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        import(&mut store, &sample()).unwrap();
+        let imported = import(body, 0).unwrap();
+        for tag in imported.tags {
+            let id = store.issue_id();
+            store.encode(id, &tag);
+        }
+        for appointment in imported.appointments {
+            let id = store.issue_id();
+            store.encode(id, &appointment);
+        }
         store
+    }
+
+    pub(super) fn imported() -> MemoryStore {
+        stored(&sample())
     }
 
     #[test]

@@ -81,9 +81,11 @@ impl Display for Identifier {
 
 bit::composite! {
     /// ```
-    /// # use app::{bit::Zero, object::{Created, Head, Identifier, Modified}};
+    /// # use app::{bit::Zero, object::{Created, Head, Identifier, Modified, new_identifier}};
     /// let mut head = Head::ZERO;
     /// head.stamp(946684800000);
+    /// assert_eq!(head.get::<Identifier>(), Identifier::ZERO);
+    /// head.set(new_identifier(946684800000));
     /// let (identifier, created) = (head.get::<Identifier>(), head.get::<Created>());
     /// assert_ne!(identifier, Identifier::ZERO);
     /// head.touch(946684860000);
@@ -96,7 +98,6 @@ bit::composite! {
 impl Head {
     pub fn stamp(&mut self, now_in_ms: u64) {
         let now = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
-        self.set(new_identifier(now_in_ms));
         self.set(Created(now));
         self.set(Modified(now));
     }

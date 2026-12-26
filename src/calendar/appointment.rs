@@ -530,9 +530,9 @@ impl Appointment {
         .map(field);
         let (title, r#type, status, date) = (title?, r#type?, status?, date?);
         let (location, start, end, note) = (location?, start?, end?, note?);
-        let day = parse_date(&date).map_err(|_| "日付が不正です")?;
-        let start = parse_time(&start).map_err(|_| "開始時刻が不正です")?;
-        let end = parse_time(&end).map_err(|_| "終了時刻が不正です")?;
+        let day = parse_date(&date).ok_or("日付が不正です")?;
+        let start = parse_time(&start).ok_or("開始時刻が不正です")?;
+        let end = parse_time(&end).ok_or("終了時刻が不正です")?;
         if start >= end || start < clock.start() || end > clock.end() {
             return Err("時間帯が不正です");
         }
