@@ -25,16 +25,6 @@ html {
     align-items: start;
 }
 
-#main_section-1_section-1 > dl {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem 1rem;
-}
-
-#main_section-1_section-1 > dl > dd {
-    margin-inline-end: 1rem;
-}
-
 #main_section-1_section-10 {
     container-type: inline-size;
 }

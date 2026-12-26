@@ -86,6 +86,8 @@ impl Section {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Profile {
+    Created,
+    Modified,
     Name,
     Birthplace,
     Pronoun,
@@ -98,17 +100,23 @@ impl Profile {
     pub fn numbers(&self) -> &'static [u16] {
         const BASE: u16 = Section::Profile.number();
         match self {
-            Self::Name => &[BASE, BASE + 1],
-            Self::Birthplace => &[BASE + 2],
-            Self::Pronoun => &[BASE + 3],
-            Self::Occupation => &[BASE + 4, BASE + 5, BASE + 6],
-            Self::Residence => &[BASE + 7],
-            Self::Age => &[BASE + 8],
+            Self::Created => &[BASE],
+            Self::Modified => &[BASE + 1],
+            Self::Name => &[BASE + 2, BASE + 3],
+            Self::Birthplace => &[BASE + 4],
+            Self::Pronoun => &[BASE + 5],
+            Self::Occupation => &[BASE + 6, BASE + 7],
+            Self::Residence => &[BASE + 8],
+            Self::Age => &[BASE + 9],
         }
     }
 
     pub fn display(&self, language: Language) -> &'static str {
         match (self, language) {
+            (Self::Created, Language::En(_)) => "Created",
+            (Self::Created, Language::Ja) => "作成日",
+            (Self::Modified, Language::En(_)) => "Modified",
+            (Self::Modified, Language::Ja) => "更新日",
             (Self::Name, Language::En(_)) => "Name",
             (Self::Name, Language::Ja) => "名前",
             (Self::Birthplace, Language::En(_)) => "Birthplace",
@@ -125,7 +133,16 @@ impl Profile {
     }
 
     pub fn list() -> &'static [Self] {
-        &[Self::Name, Self::Birthplace, Self::Pronoun, Self::Occupation, Self::Residence, Self::Age]
+        &[
+            Self::Created,
+            Self::Modified,
+            Self::Name,
+            Self::Birthplace,
+            Self::Pronoun,
+            Self::Occupation,
+            Self::Residence,
+            Self::Age,
+        ]
     }
 }
 
@@ -2232,7 +2249,6 @@ impl Backstory {
     }
 }
 
-const MANAGEMENT_SECTION: u16 = 1;
 pub const WEAPON_ROWS: u16 = 4;
 pub const WEAPON_COLUMNS: u16 = 8;
 pub const ARMOR_ROWS: u16 = 2;
@@ -2267,7 +2283,6 @@ fn head<const SECTION_NUMBER: u16>(section: Section, table: u16, column: u16) ->
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Label {
     InvestigatorSheet,
-    ManagementData,
     Pronunciation,
     Title,
     Initial,
@@ -2293,8 +2308,6 @@ impl Label {
         match (self, language) {
             (Self::InvestigatorSheet, Language::En(_)) => "Investigator Sheet",
             (Self::InvestigatorSheet, Language::Ja) => "探索者シート",
-            (Self::ManagementData, Language::En(_)) => "Management Data",
-            (Self::ManagementData, Language::Ja) => "管理データ",
             (Self::Pronunciation, Language::En(_)) => "Pronunciation",
             (Self::Pronunciation, Language::Ja) => "読み",
             (Self::Title, Language::En(_)) => "Title",
@@ -2344,11 +2357,8 @@ impl Label {
             Self::InvestigatorSheet => {
                 vec![Id::new(&[(Tag::Main, 0), (Tag::Section, SECTION_NUMBER), (Tag::H2, 0)])]
             }
-            Self::ManagementData => {
-                vec![join(sheet::<SECTION_NUMBER>(MANAGEMENT_SECTION), &[(Tag::H3, 0)])]
-            }
             Self::Pronunciation => vec![entry(PROFILE, Tag::Dt, Profile::Name.numbers()[1], &[])],
-            Self::Title => vec![entry(PROFILE, Tag::Dt, Profile::Occupation.numbers()[2], &[])],
+            Self::Title => vec![entry(PROFILE, Tag::Dt, Profile::Occupation.numbers()[1], &[])],
             Self::Initial => vec![head(CHARACTERISTIC, 0, 2)],
             Self::Change => vec![head(CHARACTERISTIC, 0, 3), head(SKILL, 0, 6)],
             Self::Modifier => vec![head(CHARACTERISTIC, 0, 4), head(SKILL, 0, 7)],
@@ -2371,7 +2381,6 @@ impl Label {
     pub fn list() -> &'static [Label] {
         &[
             Self::InvestigatorSheet,
-            Self::ManagementData,
             Self::Pronunciation,
             Self::Title,
             Self::Initial,
@@ -2434,7 +2443,6 @@ impl Investigator {
         let button = Id::new(&[(Tag::Header, 0), (Tag::Button, BUTTON_NUMBER)]);
         let name = Command::SetText { id: button, value: record.name.clone() };
         let mut commands: Vec<Command> = once(name)
-            .chain(Management::list().iter().map(|m| m.draw::<SECTION_NUMBER>(record, language)))
             .chain(
                 Profile::list()
                     .iter()
@@ -2481,11 +2489,6 @@ impl Investigator {
             ),
         ]);
         labels.extend(
-            Management::list()
-                .iter()
-                .map(|m| (m.dom::<SECTION_NUMBER>()[0].clone(), m.display(language))),
-        );
-        labels.extend(
             Section::list()
                 .iter()
                 .map(|s| (s.dom::<SECTION_NUMBER>()[0].clone(), s.display(language))),
@@ -2531,65 +2534,6 @@ impl Investigator {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Management {
-    Created,
-    Modified,
-}
-
-impl Management {
-    pub const fn number(&self) -> u16 {
-        match self {
-            Self::Created => 1,
-            Self::Modified => 2,
-        }
-    }
-
-    pub fn from_number(number: u16) -> Option<Self> {
-        Self::list().iter().find(|m| m.number() == number).copied()
-    }
-
-    pub fn list() -> &'static [Self] {
-        &[Self::Created, Self::Modified]
-    }
-
-    pub fn display(&self, language: Language) -> &'static str {
-        match (self, language) {
-            (Self::Created, Language::En(_)) => "Created",
-            (Self::Created, Language::Ja) => "作成日",
-            (Self::Modified, Language::En(_)) => "Modified",
-            (Self::Modified, Language::Ja) => "更新日",
-        }
-    }
-
-    pub fn section<const SECTION_NUMBER: u16>() -> Id {
-        Id::new(&sheet::<SECTION_NUMBER>(MANAGEMENT_SECTION))
-    }
-
-    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
-        [
-            entry::<SECTION_NUMBER>(MANAGEMENT_SECTION, Tag::Dt, self.number(), &[]),
-            entry::<SECTION_NUMBER>(MANAGEMENT_SECTION, Tag::Dd, self.number(), &[]),
-        ]
-    }
-
-    pub fn project(&self, record: &Record<Investigator>) -> Value<'static> {
-        Value::Date(match self {
-            Self::Created => record.head.get::<Created>().0,
-            Self::Modified => record.head.get::<Modified>().0,
-        })
-    }
-
-    pub fn draw<const SECTION_NUMBER: u16>(
-        &self,
-        record: &Record<Investigator>,
-        language: Language,
-    ) -> Command {
-        let [_, id] = self.dom::<SECTION_NUMBER>();
-        Command::SetText { id, value: self.project(record).display(language) }
-    }
-}
-
 impl Section {
     pub fn from_number(number: u16) -> Option<Self> {
         Self::list().iter().find(|part| part.number() == number).copied()
@@ -2612,14 +2556,21 @@ impl Profile {
         Self::list().iter().find(|field| field.numbers().contains(&number)).copied()
     }
 
+    pub fn editable(&self) -> bool {
+        !matches!(self, Self::Created | Self::Modified)
+    }
+
     pub fn dom<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
         const PART: u16 = Section::Profile.number();
         let input = |id| entry::<SECTION_NUMBER>(PART, Tag::Dd, id, &[(Tag::Input, 0)]);
         let ids = self.numbers();
         let mut dom = Vec::from([entry::<SECTION_NUMBER>(PART, Tag::Dt, ids[0], &[])]);
         match self {
+            Self::Created | Self::Modified => {
+                dom.push(entry::<SECTION_NUMBER>(PART, Tag::Dd, ids[0], &[]))
+            }
             Self::Name => dom.extend([input(ids[0]), input(ids[1])]),
-            Self::Occupation => dom.extend([input(ids[0]), input(ids[2])]),
+            Self::Occupation => dom.extend([input(ids[0]), input(ids[1])]),
             Self::Age => dom.extend([
                 entry::<SECTION_NUMBER>(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Input, 0)]),
                 entry::<SECTION_NUMBER>(
@@ -2640,32 +2591,41 @@ impl Profile {
         dom
     }
 
-    pub fn project<'a>(&self, investigator: &'a Investigator) -> Vec<Value<'a>> {
+    pub fn project<'a>(&self, record: &'a Record<Investigator>) -> Vec<Value<'a>> {
         match self {
+            Self::Created => vec![Value::Date(record.head.get::<Created>().0)],
+            Self::Modified => vec![Value::Date(record.head.get::<Modified>().0)],
             Self::Name => {
-                vec![Value::Text(&investigator.name), Value::Text(&investigator.pronunciation)]
+                vec![Value::Text(&record.name), Value::Text(&record.pronunciation)]
             }
-            Self::Birthplace => vec![Value::Text(&investigator.birthplace)],
-            Self::Pronoun => vec![Value::Text(&investigator.pronoun)],
+            Self::Birthplace => vec![Value::Text(&record.birthplace)],
+            Self::Pronoun => vec![Value::Text(&record.pronoun)],
             Self::Occupation => vec![
-                Value::Occupation(&investigator.occupation, &investigator.occupation_name),
-                Value::Text(&investigator.title),
+                Value::Occupation(&record.occupation, &record.occupation_name),
+                Value::Text(&record.title),
             ],
-            Self::Residence => vec![Value::Text(&investigator.residence)],
-            Self::Age => vec![Value::Number(investigator.age.into())],
+            Self::Residence => vec![Value::Text(&record.residence)],
+            Self::Age => vec![Value::Number(record.age.into())],
         }
     }
 
     pub fn draw<const SECTION_NUMBER: u16>(
         &self,
-        investigator: &Investigator,
+        record: &Record<Investigator>,
         language: Language,
     ) -> Vec<Command> {
         self.dom::<SECTION_NUMBER>()
             .into_iter()
             .skip(1)
-            .zip(self.project(investigator))
-            .map(|(id, value)| Command::SetValue { id, value: value.display(language) })
+            .zip(self.project(record))
+            .map(|(id, value)| {
+                let value = value.display(language);
+                if self.editable() {
+                    Command::SetValue { id, value }
+                } else {
+                    Command::SetText { id, value }
+                }
+            })
             .collect()
     }
 }
@@ -3193,9 +3153,8 @@ impl Skill {
 }
 
 pub fn every_dom<const SECTION_NUMBER: u16>() -> Vec<Id> {
-    let mut ids = Vec::from([Management::section::<SECTION_NUMBER>()]);
-    ids.extend(Management::list().iter().flat_map(Management::dom::<SECTION_NUMBER>));
-    ids.extend(Section::list().iter().flat_map(Section::dom::<SECTION_NUMBER>));
+    let mut ids: Vec<Id> =
+        Section::list().iter().flat_map(Section::dom::<SECTION_NUMBER>).collect();
     ids.extend(Profile::list().iter().flat_map(Profile::dom::<SECTION_NUMBER>));
     ids.extend(Characteristic::list().iter().flat_map(Characteristic::dom::<SECTION_NUMBER>));
     ids.extend(
@@ -3286,7 +3245,6 @@ mod dom_tests {
         for entry in Backstory::list() {
             assert_eq!(Backstory::from_number(entry.number()), Some(entry));
         }
-        assert_eq!(Management::from_number(1), Some(Management::Created));
         assert_eq!(Section::from_number(40), Some(Section::Skill));
         assert_eq!(WealthField::from_number(2), Some(WealthField::Cash));
     }
@@ -3379,24 +3337,22 @@ mod dom_tests {
     }
 
     #[test]
-    fn the_management_data_shows_the_head_dates_and_nothing_before_a_stamp() {
-        let shown = |investigator: &Record<Investigator>, management: Management| {
+    fn the_profile_shows_the_head_dates_and_nothing_before_a_stamp() {
+        let shown = |investigator: &Record<Investigator>, field: Profile| {
             Investigator::draw::<BUTTON, SHEET>(investigator, Language::Ja).into_iter().find_map(
                 |command| match command {
-                    Command::SetText { id, value } if id == management.dom::<SHEET>()[1] => {
-                        Some(value)
-                    }
+                    Command::SetText { id, value } if id == field.dom::<SHEET>()[1] => Some(value),
                     _ => None,
                 },
             )
         };
         let mut investigator = Record::new(Investigator::ZERO);
-        assert_eq!(shown(&investigator, Management::Created), Some(String::new()));
-        assert_eq!(shown(&investigator, Management::Modified), Some(String::new()));
+        assert_eq!(shown(&investigator, Profile::Created), Some(String::new()));
+        assert_eq!(shown(&investigator, Profile::Modified), Some(String::new()));
         investigator.head.stamp(946684800000);
         investigator.head.touch(946771200000);
-        assert_eq!(shown(&investigator, Management::Created), Some(String::from("2000-01-01")));
-        assert_eq!(shown(&investigator, Management::Modified), Some(String::from("2000-01-02")));
+        assert_eq!(shown(&investigator, Profile::Created), Some(String::from("2000-01-01")));
+        assert_eq!(shown(&investigator, Profile::Modified), Some(String::from("2000-01-02")));
     }
 
     #[test]
