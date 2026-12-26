@@ -875,7 +875,7 @@ impl<S: FileStore> Handler<S> {
         if delta == 0 {
             return None;
         }
-        entry.body = entry.shift_days(delta)?;
+        entry.body = entry.shift((delta, 0), &self.tags(Parent::Location))?;
         Some(entry)
     }
 

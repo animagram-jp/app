@@ -544,7 +544,19 @@ impl Appointment {
     }
 
     pub fn edit(&mut self, draft: Self, locations: &[Record<Tag>]) -> Result<(), &'static str> {
-        self.cells = self.shift_cells(&draft, locations)?;
+        let target = *draft.cells.first().ok_or("入力を読み取れません")?;
+        let location = draft.derive(Parent::Location, locations)[0].ok_or("場所が不正です")?;
+        let first = self.cells.first().ok_or("予約がありません")?;
+        let positions = self.derive(Parent::Location, locations);
+        self.cells = match positions[0] {
+            None => vec![target],
+            Some(_) if positions.contains(&None) => return Err("場所が不正です"),
+            Some(origin) => {
+                let days = diff(first.day, target.day, Unit::Day);
+                let delta = location as i32 - origin as i32;
+                self.shift((days, delta), locations).ok_or("範囲外です")?.cells
+            }
+        };
         (self.start, self.end) = (draft.start, draft.end);
         self.title = draft.title;
         if let Some(&first) = draft.types.first() {
@@ -558,37 +570,19 @@ impl Appointment {
         Ok(())
     }
 
-    fn shift_cells(
-        &self,
-        draft: &Self,
-        locations: &[Record<Tag>],
-    ) -> Result<Vec<Cell>, &'static str> {
-        let target = *draft.cells.first().ok_or("入力を読み取れません")?;
-        let location = draft.derive(Parent::Location, locations)[0].ok_or("場所が不正です")?;
-        let first = self.cells.first().ok_or("予約がありません")?;
-        let positions = self.derive(Parent::Location, locations);
-        let Some(origin) = positions[0] else {
-            return Ok(vec![target]);
-        };
-        let days = diff(first.day, target.day, Unit::Day);
-        let delta = location as i32 - origin as i32;
-        self.cells
-            .iter()
-            .zip(positions)
-            .map(|(cell, position)| {
-                let position = position.ok_or("場所が不正です")? as i32 + delta;
-                let position = u16::try_from(position).map_err(|_| "範囲外です")?;
-                let day = shift(cell.day, Unit::Day, days).ok_or("範囲外です")?;
-                Cell::locate(day, (0, position), locations).ok_or("範囲外です")
-            })
-            .collect()
-    }
-
-    pub fn shift_days(&self, days: i64) -> Option<Self> {
+    pub fn shift(&self, (days, delta): (i64, i32), locations: &[Record<Tag>]) -> Option<Self> {
         let cells = self
             .cells
             .iter()
-            .map(|cell| Some(Cell { day: shift(cell.day, Unit::Day, days)?, ..*cell }))
+            .zip(self.derive(Parent::Location, locations))
+            .map(|(cell, position)| {
+                let day = shift(cell.day, Unit::Day, days)?;
+                if delta == 0 {
+                    return Some(Cell { day, ..*cell });
+                }
+                let position = u16::try_from(position? as i32 + delta).ok()?;
+                Cell::locate(day, (0, position), locations)
+            })
             .collect::<Option<_>>()?;
         Some(Self { cells, ..self.clone() })
     }
@@ -840,6 +834,31 @@ mod tests {
         let moved = move_to(1, 0, at(12)).unwrap();
         assert_eq!(moved.cells, appointment(&[(1, 1), (1, 2)]).cells);
         assert_eq!((moved.start, moved.end), (at(12), at(13)));
+    }
+
+    #[test]
+    fn a_shift_moves_every_cell_and_keeps_an_unknown_location_only_in_place() {
+        let entry = appointment(&[(0, 1), (1, 9)]);
+        let shifted = entry.shift((2, 0), &locations()).unwrap();
+        assert_eq!(shifted.cells, appointment(&[(2, 1), (3, 9)]).cells);
+        assert_eq!(entry.shift((0, 1), &locations()), None);
+        let entry = appointment(&[(0, 1), (0, 3)]);
+        let shifted = entry.shift((1, 1), &locations()).unwrap();
+        assert_eq!(shifted.cells, appointment(&[(1, 2), (1, 4)]).cells);
+        assert_eq!(entry.shift((0, 2), &locations()), None);
+    }
+
+    #[test]
+    fn an_edit_with_an_unknown_location_is_rejected_unless_it_is_the_first() {
+        let draft = appointment(&[(3, 2)]);
+        let edited = |cells: &[(i64, u128)]| {
+            let mut entry = appointment(cells);
+            entry.edit(draft.clone(), &locations()).map(|()| entry.cells)
+        };
+        assert_eq!(edited(&[(0, 9), (0, 1)]), Ok(draft.cells.clone()));
+        assert_eq!(edited(&[(0, 2), (0, 9)]), Err("場所が不正です"));
+        assert_eq!(edited(&[(0, 1), (0, 4)]), Err("範囲外です"));
+        assert_eq!(edited(&[(0, 1), (1, 3)]), Ok(appointment(&[(3, 2), (4, 4)]).cells));
     }
 
     #[test]

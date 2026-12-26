@@ -19,8 +19,7 @@ use crate::{
     bit::Zero,
     coc7th::investigator::{
         ArtAndCraft, Backstory, Characteristic, Fighting, Firearms, Investigator, MEMO_SLOTS, Memo,
-        Occupation, OccupationKind, Pilot, Points, Science, Score, Skill, Specialization,
-        Specialty, Survival,
+        Occupation, Pilot, Points, Science, Score, Skill, Specialization, Specialty, Survival,
     },
     object::{Identifier, Record},
 };
@@ -152,14 +151,11 @@ fn profile_into(investigator: &mut Investigator, profile: &Value) {
     investigator.name = text("Name").unwrap_or_default();
     investigator.pronunciation = text("Pronunciation").unwrap_or_default();
     if let Some(occupation) = text("Occupation") {
-        let kind = Occupation::list()
-            .iter()
-            .find(|kind| Occupation::display(kind, None, None, EN) == occupation)
-            .copied();
+        let kind = Occupation::list().iter().find(|kind| kind.display(EN) == occupation).copied();
         match kind {
             Some(kind) => investigator.occupation = kind,
             None => {
-                investigator.occupation = OccupationKind::Custom;
+                investigator.occupation = Occupation::Custom;
                 investigator.occupation_name = occupation;
             }
         }
@@ -341,7 +337,7 @@ mod tests {
     fn the_profile_is_read_into_the_sheet() {
         let sheet = imported().investigator;
         assert_eq!((sheet.name.as_str(), sheet.pronunciation.as_str()), ("鏖", "じん"));
-        assert_eq!(Occupation::display(&sheet.occupation, None, None, EN), "Soldier");
+        assert_eq!(sheet.occupation.display(EN), "Soldier");
         assert_eq!(sheet.birthplace, "日本");
         assert_eq!(sheet.pronoun, "he/him");
         assert_eq!(sheet.age, 39);

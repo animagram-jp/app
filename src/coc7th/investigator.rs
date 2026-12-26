@@ -1,10 +1,4 @@
-use alloc::{
-    boxed::Box,
-    format,
-    string::{String, ToString},
-    vec,
-    vec::Vec,
-};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
@@ -137,7 +131,7 @@ impl Profile {
 
 /// [Rulebook](super#rulebook) p.38
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OccupationKind {
+pub enum Occupation {
     Activist = 1,
     Antiquarian,
     Artist,
@@ -169,151 +163,138 @@ pub enum OccupationKind {
     Custom,
 }
 
-impl OccupationKind {
+impl Occupation {
     pub fn detect(kind_id: u8) -> Self {
         match kind_id {
-            1 => OccupationKind::Activist,
-            2 => OccupationKind::Antiquarian,
-            3 => OccupationKind::Artist,
-            4 => OccupationKind::Athlete,
-            5 => OccupationKind::Author,
-            6 => OccupationKind::Clergy,
-            7 => OccupationKind::Criminal,
-            8 => OccupationKind::Dilettante,
-            9 => OccupationKind::Doctor,
-            10 => OccupationKind::Drifter,
-            11 => OccupationKind::Engineer,
-            12 => OccupationKind::Entertainer,
-            13 => OccupationKind::Farmer,
-            14 => OccupationKind::Hacker,
-            15 => OccupationKind::Journalist,
-            16 => OccupationKind::Lawyer,
-            17 => OccupationKind::Librarian,
-            18 => OccupationKind::MilitaryOfficer,
-            19 => OccupationKind::Missionary,
-            20 => OccupationKind::Musician,
-            21 => OccupationKind::Parapsychologist,
-            22 => OccupationKind::Pilot,
-            23 => OccupationKind::Police,
-            24 => OccupationKind::PoliceDetective,
-            25 => OccupationKind::PrivateInvestigator,
-            26 => OccupationKind::Professor,
-            27 => OccupationKind::Soldier,
-            28 => OccupationKind::TribeMember,
-            _ => OccupationKind::Custom,
+            1 => Self::Activist,
+            2 => Self::Antiquarian,
+            3 => Self::Artist,
+            4 => Self::Athlete,
+            5 => Self::Author,
+            6 => Self::Clergy,
+            7 => Self::Criminal,
+            8 => Self::Dilettante,
+            9 => Self::Doctor,
+            10 => Self::Drifter,
+            11 => Self::Engineer,
+            12 => Self::Entertainer,
+            13 => Self::Farmer,
+            14 => Self::Hacker,
+            15 => Self::Journalist,
+            16 => Self::Lawyer,
+            17 => Self::Librarian,
+            18 => Self::MilitaryOfficer,
+            19 => Self::Missionary,
+            20 => Self::Musician,
+            21 => Self::Parapsychologist,
+            22 => Self::Pilot,
+            23 => Self::Police,
+            24 => Self::PoliceDetective,
+            25 => Self::PrivateInvestigator,
+            26 => Self::Professor,
+            27 => Self::Soldier,
+            28 => Self::TribeMember,
+            _ => Self::Custom,
         }
     }
 
     pub fn id(&self) -> u8 {
         *self as u8
     }
-}
 
-pub struct Occupation;
-
-impl Occupation {
-    pub fn display(
-        kind: &OccupationKind,
-        custom_name: Option<&str>,
-        title: Option<&str>,
-        language: Language,
-    ) -> String {
-        let name = match (kind, language) {
-            (OccupationKind::Activist, Language::En(_)) => "Activist",
-            (OccupationKind::Activist, Language::Ja) => "活動家",
-            (OccupationKind::Antiquarian, Language::En(_)) => "Antiquarian",
-            (OccupationKind::Antiquarian, Language::Ja) => "古物研究家",
-            (OccupationKind::Artist, Language::En(_)) => "Artist",
-            (OccupationKind::Artist, Language::Ja) => "芸術家",
-            (OccupationKind::Athlete, Language::En(_)) => "Athlete",
-            (OccupationKind::Athlete, Language::Ja) => "スポーツ選手",
-            (OccupationKind::Author, Language::En(_)) => "Author",
-            (OccupationKind::Author, Language::Ja) => "作家",
-            (OccupationKind::Clergy, Language::En(_)) => "Clergy",
-            (OccupationKind::Clergy, Language::Ja) => "聖職者",
-            (OccupationKind::Criminal, Language::En(_)) => "Criminal",
-            (OccupationKind::Criminal, Language::Ja) => "犯罪者",
-            (OccupationKind::PoliceDetective, Language::En(_)) => "Police Detective",
-            (OccupationKind::PoliceDetective, Language::Ja) => "刑事",
-            (OccupationKind::Dilettante, Language::En(_)) => "Dilettante",
-            (OccupationKind::Dilettante, Language::Ja) => "ディレッタント",
-            (OccupationKind::Doctor, Language::En(_)) => "Doctor",
-            (OccupationKind::Doctor, Language::Ja) => "医師",
-            (OccupationKind::Drifter, Language::En(_)) => "Drifter",
-            (OccupationKind::Drifter, Language::Ja) => "放浪者",
-            (OccupationKind::Engineer, Language::En(_)) => "Engineer",
-            (OccupationKind::Engineer, Language::Ja) => "技術者",
-            (OccupationKind::Entertainer, Language::En(_)) => "Entertainer",
-            (OccupationKind::Entertainer, Language::Ja) => "エンターテイナー",
-            (OccupationKind::Farmer, Language::En(_)) => "Farmer",
-            (OccupationKind::Farmer, Language::Ja) => "農民",
-            (OccupationKind::Hacker, Language::En(_)) => "Hacker",
-            (OccupationKind::Hacker, Language::Ja) => "ハッカー",
-            (OccupationKind::Journalist, Language::En(_)) => "Journalist",
-            (OccupationKind::Journalist, Language::Ja) => "ジャーナリスト",
-            (OccupationKind::Lawyer, Language::En(_)) => "Lawyer",
-            (OccupationKind::Lawyer, Language::Ja) => "弁護士",
-            (OccupationKind::Librarian, Language::En(_)) => "Librarian",
-            (OccupationKind::Librarian, Language::Ja) => "司書",
-            (OccupationKind::MilitaryOfficer, Language::En(_)) => "Military Officer",
-            (OccupationKind::MilitaryOfficer, Language::Ja) => "士官",
-            (OccupationKind::Missionary, Language::En(_)) => "Missionary",
-            (OccupationKind::Missionary, Language::Ja) => "伝道者",
-            (OccupationKind::Musician, Language::En(_)) => "Musician",
-            (OccupationKind::Musician, Language::Ja) => "ミュージシャン",
-            (OccupationKind::Parapsychologist, Language::En(_)) => "Parapsychologist",
-            (OccupationKind::Parapsychologist, Language::Ja) => "超心理学者",
-            (OccupationKind::Pilot, Language::En(_)) => "Pilot",
-            (OccupationKind::Pilot, Language::Ja) => "パイロット",
-            (OccupationKind::Police, Language::En(_)) => "Police",
-            (OccupationKind::Police, Language::Ja) => "警察官",
-            (OccupationKind::PrivateInvestigator, Language::En(_)) => "Private Investigator",
-            (OccupationKind::PrivateInvestigator, Language::Ja) => "私立探偵",
-            (OccupationKind::Professor, Language::En(_)) => "Professor",
-            (OccupationKind::Professor, Language::Ja) => "教授",
-            (OccupationKind::Soldier, Language::En(_)) => "Soldier",
-            (OccupationKind::Soldier, Language::Ja) => "兵士",
-            (OccupationKind::TribeMember, Language::En(_)) => "Tribe Member",
-            (OccupationKind::TribeMember, Language::Ja) => "トライブ・メンバー",
-            (OccupationKind::Custom, _) => custom_name.unwrap_or(""),
-        };
-        match title {
-            Some(t) if !t.is_empty() => format!("{name} ({t})"),
-            _ => name.to_string(),
+    pub fn display(&self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Activist, Language::En(_)) => "Activist",
+            (Self::Activist, Language::Ja) => "活動家",
+            (Self::Antiquarian, Language::En(_)) => "Antiquarian",
+            (Self::Antiquarian, Language::Ja) => "古物研究家",
+            (Self::Artist, Language::En(_)) => "Artist",
+            (Self::Artist, Language::Ja) => "芸術家",
+            (Self::Athlete, Language::En(_)) => "Athlete",
+            (Self::Athlete, Language::Ja) => "スポーツ選手",
+            (Self::Author, Language::En(_)) => "Author",
+            (Self::Author, Language::Ja) => "作家",
+            (Self::Clergy, Language::En(_)) => "Clergy",
+            (Self::Clergy, Language::Ja) => "聖職者",
+            (Self::Criminal, Language::En(_)) => "Criminal",
+            (Self::Criminal, Language::Ja) => "犯罪者",
+            (Self::PoliceDetective, Language::En(_)) => "Police Detective",
+            (Self::PoliceDetective, Language::Ja) => "刑事",
+            (Self::Dilettante, Language::En(_)) => "Dilettante",
+            (Self::Dilettante, Language::Ja) => "ディレッタント",
+            (Self::Doctor, Language::En(_)) => "Doctor",
+            (Self::Doctor, Language::Ja) => "医師",
+            (Self::Drifter, Language::En(_)) => "Drifter",
+            (Self::Drifter, Language::Ja) => "放浪者",
+            (Self::Engineer, Language::En(_)) => "Engineer",
+            (Self::Engineer, Language::Ja) => "技術者",
+            (Self::Entertainer, Language::En(_)) => "Entertainer",
+            (Self::Entertainer, Language::Ja) => "エンターテイナー",
+            (Self::Farmer, Language::En(_)) => "Farmer",
+            (Self::Farmer, Language::Ja) => "農民",
+            (Self::Hacker, Language::En(_)) => "Hacker",
+            (Self::Hacker, Language::Ja) => "ハッカー",
+            (Self::Journalist, Language::En(_)) => "Journalist",
+            (Self::Journalist, Language::Ja) => "ジャーナリスト",
+            (Self::Lawyer, Language::En(_)) => "Lawyer",
+            (Self::Lawyer, Language::Ja) => "弁護士",
+            (Self::Librarian, Language::En(_)) => "Librarian",
+            (Self::Librarian, Language::Ja) => "司書",
+            (Self::MilitaryOfficer, Language::En(_)) => "Military Officer",
+            (Self::MilitaryOfficer, Language::Ja) => "士官",
+            (Self::Missionary, Language::En(_)) => "Missionary",
+            (Self::Missionary, Language::Ja) => "伝道者",
+            (Self::Musician, Language::En(_)) => "Musician",
+            (Self::Musician, Language::Ja) => "ミュージシャン",
+            (Self::Parapsychologist, Language::En(_)) => "Parapsychologist",
+            (Self::Parapsychologist, Language::Ja) => "超心理学者",
+            (Self::Pilot, Language::En(_)) => "Pilot",
+            (Self::Pilot, Language::Ja) => "パイロット",
+            (Self::Police, Language::En(_)) => "Police",
+            (Self::Police, Language::Ja) => "警察官",
+            (Self::PrivateInvestigator, Language::En(_)) => "Private Investigator",
+            (Self::PrivateInvestigator, Language::Ja) => "私立探偵",
+            (Self::Professor, Language::En(_)) => "Professor",
+            (Self::Professor, Language::Ja) => "教授",
+            (Self::Soldier, Language::En(_)) => "Soldier",
+            (Self::Soldier, Language::Ja) => "兵士",
+            (Self::TribeMember, Language::En(_)) => "Tribe Member",
+            (Self::TribeMember, Language::Ja) => "トライブ・メンバー",
+            (Self::Custom, _) => "",
         }
     }
 
-    pub fn list() -> &'static [OccupationKind] {
+    pub fn list() -> &'static [Self] {
         &[
-            OccupationKind::Activist,
-            OccupationKind::Antiquarian,
-            OccupationKind::Artist,
-            OccupationKind::Athlete,
-            OccupationKind::Author,
-            OccupationKind::Clergy,
-            OccupationKind::Criminal,
-            OccupationKind::PoliceDetective,
-            OccupationKind::Dilettante,
-            OccupationKind::Doctor,
-            OccupationKind::Drifter,
-            OccupationKind::Engineer,
-            OccupationKind::Entertainer,
-            OccupationKind::Farmer,
-            OccupationKind::Hacker,
-            OccupationKind::Journalist,
-            OccupationKind::Lawyer,
-            OccupationKind::Librarian,
-            OccupationKind::MilitaryOfficer,
-            OccupationKind::Missionary,
-            OccupationKind::Musician,
-            OccupationKind::Parapsychologist,
-            OccupationKind::Pilot,
-            OccupationKind::Police,
-            OccupationKind::PrivateInvestigator,
-            OccupationKind::Professor,
-            OccupationKind::Soldier,
-            OccupationKind::TribeMember,
-            OccupationKind::Custom,
+            Self::Activist,
+            Self::Antiquarian,
+            Self::Artist,
+            Self::Athlete,
+            Self::Author,
+            Self::Clergy,
+            Self::Criminal,
+            Self::PoliceDetective,
+            Self::Dilettante,
+            Self::Doctor,
+            Self::Drifter,
+            Self::Engineer,
+            Self::Entertainer,
+            Self::Farmer,
+            Self::Hacker,
+            Self::Journalist,
+            Self::Lawyer,
+            Self::Librarian,
+            Self::MilitaryOfficer,
+            Self::Missionary,
+            Self::Musician,
+            Self::Parapsychologist,
+            Self::Pilot,
+            Self::Police,
+            Self::PrivateInvestigator,
+            Self::Professor,
+            Self::Soldier,
+            Self::TribeMember,
+            Self::Custom,
         ]
     }
 }
@@ -1173,7 +1154,7 @@ impl Output for Memo {
 pub struct Investigator {
     pub name:                    String,
     pub pronunciation:           String,
-    pub occupation:              OccupationKind,
+    pub occupation:              Occupation,
     pub occupation_name:         String,
     pub title:                   String,
     pub birthplace:              String,
@@ -1199,7 +1180,7 @@ impl Zero for Investigator {
     const ZERO: Self = Self {
         name:                    String::new(),
         pronunciation:           String::new(),
-        occupation:              OccupationKind::Custom,
+        occupation:              Occupation::Custom,
         occupation_name:         String::new(),
         title:                   String::new(),
         birthplace:              String::new(),
@@ -1238,7 +1219,7 @@ impl Input<'_> for Investigator {
         let mut investigator = Self {
             name: String::decode(input)?,
             pronunciation: String::decode(input)?,
-            occupation: OccupationKind::detect(u8::decode(input)?),
+            occupation: Occupation::detect(u8::decode(input)?),
             occupation_name: String::decode(input)?,
             title: String::decode(input)?,
             birthplace: String::decode(input)?,
@@ -2419,7 +2400,7 @@ pub enum Value<'a> {
     Number(i32),
     Dice(Dice),
     Date(Stamp),
-    Occupation(&'a OccupationKind, &'a str),
+    Occupation(&'a Occupation, &'a str),
 }
 
 impl Value<'_> {
@@ -2432,10 +2413,8 @@ impl Value<'_> {
             Self::Date(stamp) => {
                 time::display(stamp, language, (Unit::Year, Unit::Day), Format::Iso)
             }
-            Self::Occupation(kind, custom) => {
-                let custom = (!custom.is_empty()).then_some(custom);
-                Occupation::display(kind, custom, None, language)
-            }
+            Self::Occupation(Occupation::Custom, name) => String::from(name),
+            Self::Occupation(occupation, _) => String::from(occupation.display(language)),
         }
     }
 }
@@ -2877,13 +2856,6 @@ impl Skill {
         }
     }
 
-    fn option<const SECTION_NUMBER: u16>(row: u16, n: u16) -> Id {
-        join(
-            Self::row_path::<SECTION_NUMBER>(row),
-            &[(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)],
-        )
-    }
-
     fn derive(&self, investigator: &Investigator) -> u16 {
         let base = match self {
             Self::Dodge => Characteristic::Dexterity.target(investigator).1,
@@ -2979,9 +2951,10 @@ impl Skill {
     }
 
     fn options<const SECTION_NUMBER: u16>(&self, language: Language) -> Vec<(Id, String)> {
-        let row = self.row();
-        let named =
-            |n: u16, name: &str| (Self::option::<SECTION_NUMBER>(row, n), String::from(name));
+        let named = |n: u16, name: &str| {
+            let tail = [(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)];
+            (join(Self::row_path::<SECTION_NUMBER>(self.row()), &tail), String::from(name))
+        };
         match self {
             Self::ArtAndCraft => ArtAndCraft::list()
                 .iter()
@@ -3069,35 +3042,19 @@ impl Possession {
             }
         };
         let [_, table] = self.dom::<SECTION_NUMBER>();
-        (1..=rows)
+        (0..=rows)
             .flat_map(|row| {
                 let table = table.clone();
                 (1..=columns).map(move |column| {
-                    let mut path: Vec<_> = table.0.iter().map(|s| (s.tag, s.n)).collect();
-                    path.extend([
-                        (Tag::Tbody, 0),
-                        (Tag::Tr, row),
-                        (Tag::Td, column),
-                        (Tag::Input, 0),
-                    ]);
-                    Id::new(&path)
+                    let path = table.0.iter().map(|s| (s.tag, s.n)).collect();
+                    match row {
+                        0 => join(path, &[(Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, column)]),
+                        _ => join(
+                            path,
+                            &[(Tag::Tbody, 0), (Tag::Tr, row), (Tag::Td, column), (Tag::Input, 0)],
+                        ),
+                    }
                 })
-            })
-            .collect()
-    }
-
-    pub fn heads<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
-        let columns = match self {
-            Self::Weapon => WEAPON_COLUMNS,
-            Self::Armor => ARMOR_COLUMNS,
-            _ => return Vec::new(),
-        };
-        let [_, table] = self.dom::<SECTION_NUMBER>();
-        (1..=columns)
-            .map(|column| {
-                let mut path: Vec<_> = table.0.iter().map(|s| (s.tag, s.n)).collect();
-                path.extend([(Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, column)]);
-                Id::new(&path)
             })
             .collect()
     }
@@ -3264,7 +3221,6 @@ pub fn every_dom<const SECTION_NUMBER: u16>() -> Vec<Id> {
     }
     for possession in Possession::list() {
         ids.extend(possession.dom::<SECTION_NUMBER>());
-        ids.extend(possession.heads::<SECTION_NUMBER>());
         ids.extend(possession.cells::<SECTION_NUMBER>());
     }
     for entry in Backstory::list() {
@@ -3521,7 +3477,7 @@ mod record_tests {
         let mut investigator = Investigator {
             name: "鏖".to_string(),
             pronunciation: "じん".to_string(),
-            occupation: OccupationKind::Soldier,
+            occupation: Occupation::Soldier,
             title: "Sergeant".to_string(),
             age: 39,
             build: -1,
