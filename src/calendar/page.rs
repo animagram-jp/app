@@ -1,4 +1,4 @@
-use alloc::{format, string::String, vec::Vec};
+use alloc::vec::Vec;
 use core::{
     clone::Clone,
     cmp::PartialEq,
@@ -9,15 +9,9 @@ use core::{
 
 use crate::{
     ColorScheme, Language,
-    calendar::{
-        Entry,
-        grid::{AXES, Axis},
-    },
-    host::{
-        Attribute, Command,
-        dom::{Id, Tag},
-    },
-    object::{self, Content, Toast, ToastPart},
+    calendar::grid::{AXES, Axis},
+    host::dom::{Id, Tag},
+    object::{self, Toast, ToastPart},
 };
 
 crate::enumerate! {
@@ -100,168 +94,15 @@ crate::enumerate! {
 }
 
 impl SurfaceList {
-    pub const fn number(self) -> u8 {
-        self as u8
-    }
-}
-
-crate::enumerate! {
-    pub Field(u8) {
-        Other,
-        Title,
-        Type,
-        Status,
-        Date,
-        Spatial,
-        Start,
-        End,
-        Note,
-    }
-}
-
-impl Field {
-    pub fn list() -> &'static [Self] {
-        &Self::LIST[1..]
-    }
-
-    /// ```
-    /// # use app::calendar::page::Field;
-    /// assert_eq!(Field::Title.number(), 1);
-    /// assert_eq!(Field::Note.number(), 8);
-    /// ```
-    pub fn number(self) -> u16 {
-        u16::from(u8::from(self))
-    }
-
-    /// ```
-    /// # use app::calendar::page::{Field, Part};
-    /// assert_eq!(Field::Date.parts(), [Part::Year, Part::Month, Part::Day]);
-    /// assert_eq!(Field::Start.parts(), [Part::Hour, Part::Minute]);
-    /// assert!(Field::Title.parts().is_empty());
-    /// ```
-    pub fn parts(self) -> &'static [Part] {
+    pub const fn number(self) -> [u16; 1] {
         match self {
-            Self::Date => &[Part::Year, Part::Month, Part::Day],
-            Self::Start | Self::End => &[Part::Hour, Part::Minute],
-            _ => &[],
+            Self::Other => [0],
+            Self::Day => [1],
+            Self::Location => [2],
+            Self::Band => [3],
+            Self::Card => [4],
+            Self::Preview => [5],
         }
-    }
-
-    pub fn separator(self) -> Option<char> {
-        match self {
-            Self::Date => Some('-'),
-            Self::Start | Self::End => Some(':'),
-            _ => None,
-        }
-    }
-
-    pub fn controls(self) -> Vec<Page> {
-        match self.parts() {
-            [] => Vec::from([Page::Field(self)]),
-            parts => parts.iter().map(|&part| Page::Part(self, part)).collect(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Part {
-    Year,
-    Month,
-    Day,
-    Hour,
-    Minute,
-}
-
-impl Part {
-    pub fn number(self) -> u16 {
-        match self {
-            Self::Year | Self::Hour => 1,
-            Self::Month | Self::Minute => 2,
-            Self::Day => 3,
-        }
-    }
-
-    /// ```
-    /// # use app::calendar::page::{Field, Part};
-    /// assert_eq!(Part::Month.name(Field::Date), "4-2");
-    /// ```
-    pub fn name(self, field: Field) -> String {
-        format!("{}-{}", field.number(), self.number())
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CardPart {
-    Status,
-    Time,
-    Title,
-    Type,
-    Note,
-}
-
-impl Content for Entry {
-    fn display(&self, language: Language) -> &'static str {
-        match language {
-            Language::En(_) => "Save",
-            Language::Ja => "保存",
-        }
-    }
-
-    fn reveal(&self) -> Vec<Command> {
-        let mut commands = Vec::from([Command::RemoveAttribute {
-            id:        Page::List.to_dom(),
-            attribute: Attribute::Hidden,
-        }]);
-        commands.extend(Field::list().iter().flat_map(|&field| field.controls()).map(|page| {
-            Command::RemoveAttribute { id: page.to_dom(), attribute: Attribute::Disabled }
-        }));
-        commands.push(if matches!(self, Self::New(_)) {
-            Command::SetAttribute {
-                id:        Page::Delete.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            }
-        } else {
-            Command::RemoveAttribute {
-                id:        Page::Delete.to_dom(),
-                attribute: Attribute::Hidden,
-            }
-        });
-        commands.push(Command::RemoveAttribute {
-            id:        Page::Delete.to_dom(),
-            attribute: Attribute::Disabled,
-        });
-        commands
-    }
-
-    fn conceal() -> Vec<Command> {
-        let mut commands = Vec::from([
-            Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
-            Command::SetText { id: Page::Message.to_dom(), value: String::new() },
-            Command::SetAttribute {
-                id:        Page::List.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            },
-        ]);
-        commands.extend(Field::list().iter().flat_map(|&field| field.controls()).map(|page| {
-            Command::SetAttribute {
-                id:        page.to_dom(),
-                attribute: Attribute::Disabled,
-                value:     String::new(),
-            }
-        }));
-        commands.push(Command::SetAttribute {
-            id:        Page::Delete.to_dom(),
-            attribute: Attribute::Hidden,
-            value:     String::new(),
-        });
-        commands.push(Command::SetAttribute {
-            id:        Page::Delete.to_dom(),
-            attribute: Attribute::Disabled,
-            value:     String::new(),
-        });
-        commands
     }
 }
 
@@ -287,21 +128,14 @@ pub enum Page {
     Day(u16),
     DayTitle(u16),
     Location(u16),
-    LocationName(u16),
     Band(u16),
     BandLabel(u16),
     Card(u16),
-    CardPart(u16, CardPart),
     Preview,
     Dialog,
     Form,
     List,
     Heading,
-    Field(Field),
-    Part(Field, Part),
-    TypeOption(u16),
-    StatusOption(u16),
-    SpatialOption(u16),
     Message,
     Submit,
     Delete,
@@ -323,7 +157,7 @@ impl Page {
         let dialog = || Vec::from([(Tag::Dialog, 0)]);
         let list = |list: SurfaceList, item| {
             let mut path = surface();
-            path.extend([(Tag::Ol, list.number().into()), (Tag::Li, item)]);
+            path.extend([(Tag::Ol, list.number()[0]), (Tag::Li, item)]);
             path
         };
         let join = |mut path: Vec<(Tag, u16)>, tail: &[(Tag, u16)]| {
@@ -333,15 +167,6 @@ impl Page {
         let axis_tail = |axis: Axis, tag: Tag| {
             let n = AXES.iter().position(|a| *a == axis).map_or(0, |i| i as u16 + 1);
             join(header(), &[(Tag::Fieldset, Header::Axis.number()[0]), (Tag::Label, n), (tag, 0)])
-        };
-        let option = |field: Field| {
-            let mut path = dialog();
-            path.extend([
-                (Tag::Dl, Dialog::List.number()[0]),
-                (Tag::Dd, field.number()),
-                (Tag::Select, 0),
-            ]);
-            path
         };
         match self {
             Self::Html => Id::new(&[(Tag::Html, 0)]),
@@ -376,25 +201,14 @@ impl Page {
                 Id::new(&[(Tag::Main, 0), (Tag::Ol, 0), (Tag::Li, row), (Tag::Span, side)])
             }
             Self::Surface => Id::new(&surface()),
-            Self::DayList => join(surface(), &[(Tag::Ol, SurfaceList::Day.number().into())]),
-            Self::BandList => join(surface(), &[(Tag::Ol, SurfaceList::Band.number().into())]),
+            Self::DayList => join(surface(), &[(Tag::Ol, SurfaceList::Day.number()[0])]),
+            Self::BandList => join(surface(), &[(Tag::Ol, SurfaceList::Band.number()[0])]),
             Self::Day(n) => Id::new(&list(SurfaceList::Day, n)),
             Self::DayTitle(n) => join(list(SurfaceList::Day, n), &[(Tag::H3, 0)]),
             Self::Location(n) => Id::new(&list(SurfaceList::Location, n)),
-            Self::LocationName(n) => join(list(SurfaceList::Location, n), &[(Tag::Strong, 0)]),
             Self::Band(n) => Id::new(&list(SurfaceList::Band, n)),
             Self::BandLabel(n) => join(list(SurfaceList::Band, n), &[(Tag::Span, 0)]),
             Self::Card(n) => Id::new(&list(SurfaceList::Card, n)),
-            Self::CardPart(n, part) => join(
-                list(SurfaceList::Card, n),
-                match part {
-                    CardPart::Status => &[(Tag::P, 1), (Tag::Span, 1)],
-                    CardPart::Time => &[(Tag::P, 1), (Tag::Span, 2)],
-                    CardPart::Title => &[(Tag::H3, 0)],
-                    CardPart::Type => &[(Tag::P, 2)],
-                    CardPart::Note => &[(Tag::P, 3)],
-                },
-            ),
             Self::Preview => Id::new(&list(SurfaceList::Preview, 0)),
             Self::Dialog => Id::new(&[(Tag::Dialog, 0)]),
             Self::Form => Id::new(&[(Tag::Form, 0)]),
@@ -402,30 +216,6 @@ impl Page {
             Self::Heading => {
                 join(dialog(), &[(Tag::Header, Dialog::Heading.number()[0]), (Tag::H3, 0)])
             }
-            Self::Field(field) => {
-                let n = field.number();
-                let tail = match field {
-                    Field::Type | Field::Status | Field::Spatial => Some(Tag::Select),
-                    Field::Note => Some(Tag::Textarea),
-                    Field::Date | Field::Start | Field::End => None,
-                    _ => Some(Tag::Input),
-                };
-                let mut path = dialog();
-                path.extend([(Tag::Dl, Dialog::List.number()[0]), (Tag::Dd, n)]);
-                path.extend(tail.map(|tag| (tag, 0)));
-                Id::new(&path)
-            }
-            Self::Part(field, part) => join(
-                dialog(),
-                &[
-                    (Tag::Dl, Dialog::List.number()[0]),
-                    (Tag::Dd, field.number()),
-                    (Tag::Input, part.number()),
-                ],
-            ),
-            Self::TypeOption(n) => join(option(Field::Type), &[(Tag::Option, n)]),
-            Self::StatusOption(n) => join(option(Field::Status), &[(Tag::Option, n)]),
-            Self::SpatialOption(n) => join(option(Field::Spatial), &[(Tag::Option, n)]),
             Self::Message => join(dialog(), &[(Tag::Output, Dialog::Message.number()[0])]),
             Self::Submit => object::Submit::<{ Dialog::Submit.number()[0] }>::to_dom(),
             Self::Delete => join(dialog(), &[(Tag::Button, Dialog::Delete.number()[0])]),
@@ -494,32 +284,24 @@ impl Page {
                 Self::AxisLabel(*side, *row)
             }
             [(Tag::Main, 0), (Tag::Section, 0)] => Self::Surface,
-            [(Tag::Main, 0), (Tag::Section, 0), (Tag::Ol, list @ 1..), rest @ ..] => {
-                match (SurfaceList::from(u8::try_from(*list).unwrap()), rest) {
-                    (SurfaceList::Day, []) => Self::DayList,
-                    (SurfaceList::Band, []) => Self::BandList,
-                    (SurfaceList::Day, [(Tag::Li, n @ 1..)]) => Self::Day(*n),
-                    (SurfaceList::Day, [(Tag::Li, n @ 1..), (Tag::H3, 0)]) => Self::DayTitle(*n),
-                    (SurfaceList::Location, [(Tag::Li, n @ 1..)]) => Self::Location(*n),
-                    (SurfaceList::Location, [(Tag::Li, n @ 1..), (Tag::Strong, 0)]) => {
-                        Self::LocationName(*n)
-                    }
-                    (SurfaceList::Band, [(Tag::Li, n @ 1..)]) => Self::Band(*n),
-                    (SurfaceList::Band, [(Tag::Li, n @ 1..), (Tag::Span, 0)]) => {
-                        Self::BandLabel(*n)
-                    }
-                    (SurfaceList::Card, [(Tag::Li, n @ 1..), tail @ ..]) => match tail {
-                        [(Tag::P, 1), (Tag::Span, 1)] => Self::CardPart(*n, CardPart::Status),
-                        [(Tag::P, 1), (Tag::Span, 2)] => Self::CardPart(*n, CardPart::Time),
-                        [(Tag::H3, 0)] => Self::CardPart(*n, CardPart::Title),
-                        [(Tag::P, 2)] => Self::CardPart(*n, CardPart::Type),
-                        [(Tag::P, 3)] => Self::CardPart(*n, CardPart::Note),
-                        _ => Self::Card(*n),
-                    },
-                    (SurfaceList::Preview, [(Tag::Li, 0)]) => Self::Preview,
-                    _ => Self::Surface,
+            [(Tag::Main, 0), (Tag::Section, 0), (Tag::Ol, l), rest @ ..] => match rest {
+                [] if *l == SurfaceList::Day.number()[0] => Self::DayList,
+                [] if *l == SurfaceList::Band.number()[0] => Self::BandList,
+                [(Tag::Li, n @ 1..)] if *l == SurfaceList::Day.number()[0] => Self::Day(*n),
+                [(Tag::Li, n @ 1..), (Tag::H3, 0)] if *l == SurfaceList::Day.number()[0] => {
+                    Self::DayTitle(*n)
                 }
-            }
+                [(Tag::Li, n @ 1..), ..] if *l == SurfaceList::Location.number()[0] => {
+                    Self::Location(*n)
+                }
+                [(Tag::Li, n @ 1..)] if *l == SurfaceList::Band.number()[0] => Self::Band(*n),
+                [(Tag::Li, n @ 1..), (Tag::Span, 0)] if *l == SurfaceList::Band.number()[0] => {
+                    Self::BandLabel(*n)
+                }
+                [(Tag::Li, n @ 1..), ..] if *l == SurfaceList::Card.number()[0] => Self::Card(*n),
+                [(Tag::Li, 0)] if *l == SurfaceList::Preview.number()[0] => Self::Preview,
+                _ => Self::Surface,
+            },
             [(Tag::Main, 0), (Tag::Section, 0), ..] => Self::Surface,
             [(Tag::Form, 0)] => Self::Form,
             [(Tag::Toast, 0), ..] => Self::Toast(Toast::from_dom(id)?),
@@ -531,32 +313,7 @@ impl Page {
                 [(Tag::Output, n)] if *n == Dialog::Message.number()[0] => Self::Message,
                 [(Tag::Button, n)] if *n == Dialog::Submit.number()[0] => Self::Submit,
                 [(Tag::Button, n)] if *n == Dialog::Delete.number()[0] => Self::Delete,
-                [(Tag::Dl, l), tail @ ..] if *l == Dialog::List.number()[0] => match tail {
-                    [] => Self::List,
-                    [(Tag::Dd, n @ 1..), (Tag::Select, 0), (Tag::Option, k @ 1..)] => {
-                        match Field::list().get(n.checked_sub(1)? as usize)? {
-                            Field::Type => Self::TypeOption(*k),
-                            Field::Status => Self::StatusOption(*k),
-                            Field::Spatial => Self::SpatialOption(*k),
-                            _ => return None,
-                        }
-                    }
-                    [(Tag::Dd, n @ 1..)] => {
-                        let field = *Field::list().get(n.checked_sub(1)? as usize)?;
-                        (!field.parts().is_empty()).then_some(Self::Field(field))?
-                    }
-                    [(Tag::Dd, n @ 1..), (Tag::Input, k @ 1..)] => {
-                        let field = *Field::list().get(n.checked_sub(1)? as usize)?;
-                        let part = *field.parts().iter().find(|part| part.number() == *k)?;
-                        Self::Part(field, part)
-                    }
-                    [(Tag::Dd, n @ 1..), (tag, 0)] => {
-                        let field = *Field::list().get(n.checked_sub(1)? as usize)?;
-                        let expected = Self::Field(field).to_dom();
-                        (expected.0.last()?.tag == **tag).then_some(Self::Field(field))?
-                    }
-                    _ => return None,
-                },
+                [(Tag::Dl, l), ..] if *l == Dialog::List.number()[0] => Self::List,
                 _ => return None,
             },
             _ => return None,
@@ -601,16 +358,6 @@ mod tests {
         pages.extend(ColorScheme::list().iter().map(|&c| Page::AppearanceOption(c)));
         pages.extend(AXES.map(Page::Axis));
         pages.extend(AXES.map(Page::AxisName));
-        pages.extend(Field::list().iter().copied().map(Page::Field));
-        pages.extend(
-            Field::list()
-                .iter()
-                .flat_map(|&field| field.parts().iter().map(move |&part| Page::Part(field, part))),
-        );
-        pages
-            .extend((1..=4).flat_map(|n| {
-                [Page::TypeOption(n), Page::StatusOption(n), Page::SpatialOption(n)]
-            }));
         pages.extend(StepButton::LIST[1..].iter().copied().map(Page::Step));
         pages.extend(Toast::parts().map(Page::Toast));
         pages.push(Page::TimeAxis);
@@ -620,15 +367,8 @@ mod tests {
         }
         for n in 1..=7 {
             pages.extend([Page::Day(n), Page::DayTitle(n), Page::Location(n)]);
-            pages.push(Page::LocationName(n));
         }
-        for n in 1..=3 {
-            pages.push(Page::Card(n));
-            pages.extend(
-                [CardPart::Status, CardPart::Time, CardPart::Title, CardPart::Type, CardPart::Note]
-                    .map(|part| Page::CardPart(n, part)),
-            );
-        }
+        pages.extend((1..=3).map(Page::Card));
         pages
     }
 
@@ -750,16 +490,24 @@ mod tests {
         let present = |id: &str| html.contains(&format!("id=\"{id}\""));
         for page in every_page() {
             let id = html_id(&page.to_dom());
-            let pooled = matches!(page, Page::Card(_) | Page::CardPart(..) | Page::Preview);
+            let pooled = matches!(page, Page::Card(_) | Page::Preview);
             assert!(pooled || present(&id), "{page:?} -> {id}");
         }
     }
 
     #[test]
-    fn descendants_of_a_card_resolve_to_the_card_and_other_surface_content_to_the_surface() {
+    fn descendants_of_a_surface_item_resolve_to_the_item_and_other_content_to_the_surface() {
         let inside_card =
             Id::new(&[(Tag::Main, 0), (Tag::Section, 0), (Tag::Ol, 4), (Tag::Li, 2), (Tag::P, 1)]);
         assert_eq!(Page::from_dom(&inside_card), Some(Page::Card(2)));
+        let inside_location = Id::new(&[
+            (Tag::Main, 0),
+            (Tag::Section, 0),
+            (Tag::Ol, 2),
+            (Tag::Li, 1),
+            (Tag::Strong, 0),
+        ]);
+        assert_eq!(Page::from_dom(&inside_location), Some(Page::Location(1)));
         let elsewhere = Id::new(&[(Tag::Main, 0), (Tag::Section, 0), (Tag::Ol, 9)]);
         assert_eq!(Page::from_dom(&elsewhere), Some(Page::Surface));
     }

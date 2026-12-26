@@ -14,15 +14,15 @@ use serde_json::{Value, json};
 
 use crate::{
     Language, Output,
-    bit::Zero,
     calendar::{
-        Appointment, CalendarError, Cell, HOUR_MINUTE, Parent, Spatial, Tag, YEAR_DAY,
+        CalendarError, YEAR_DAY,
+        appointment::{Appointment, Cell, Parent, Spatial, Tag},
         format_error, parse_date, parse_time, tags,
     },
     event::store,
     file_store::FileStore,
     object::{Identifier, Record},
-    time::{Format, Stamp, add, display},
+    time::{Format, Stamp, display},
 };
 
 pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarError> {
@@ -121,7 +121,7 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
     let appointments: Vec<Value> = store::list::<Appointment>(store)?
         .iter()
         .map(|a| {
-            let anchor = a.cells.first().map_or(Stamp::ZERO, |c| c.day);
+            let [start, end] = a.format_times(Language::Ja);
             let cells: Vec<Value> = a
                 .cells
                 .iter()
@@ -130,12 +130,8 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, CalendarError> {
             json!({
                 "identifier": a.head.get::<Identifier>().to_string(),
                 "cells": cells,
-                "start": add(anchor, a.start).map_or_else(String::new, |stamp| {
-                    display(stamp, Language::Ja, HOUR_MINUTE, Format::Iso)
-                }),
-                "end": add(anchor, a.end).map_or_else(String::new, |stamp| {
-                    display(stamp, Language::Ja, HOUR_MINUTE, Format::Iso)
-                }),
+                "start": start,
+                "end": end,
                 "title": a.title,
                 "type": a.types.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
                 "status": a.status.to_string(),
@@ -189,6 +185,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        bit::Zero,
         calendar::tests::{at, imported, sample},
         event::store::{ids, list},
         file_store::{MemoryHandles, MemoryStore},

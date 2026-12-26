@@ -15,12 +15,11 @@ use crate::{
     ColorScheme, Decimal, Error, Language, VERSION,
     bit::Zero,
     calendar::{
-        self, Appointment, CalendarError, Cell, Entry, HOUR_MINUTE, MONTH_DAY, Parent, Spatial,
-        Tag, YEAR_DAY,
-        grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, lane_box, lanes, span},
+        self, CalendarError, Entry, HOUR_MINUTE, MONTH_DAY,
+        appointment::{Appointment, Cell, Parent, Tag},
+        grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, draw_box, lane_box, lanes, span},
         import,
-        page::{CardPart, Dialog, Field, Header, Page, StepButton},
-        parse_date, parse_time,
+        page::{Dialog, Header, Page, StepButton, SurfaceList},
     },
     event::{
         self, Event, FileEvent, Handler as _, Keyring, Opened, file,
@@ -30,10 +29,11 @@ use crate::{
     file_store::{FileStore, Mount, StoreId},
     host::{
         Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit,
-        dom::Id, parse_url_search_params,
+        dom::Id,
     },
     object::{
-        self, Authentication, Form, Identifier, List, Preservation, Record, Toast, ToastPart,
+        self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
+        ToastPart,
     },
     parse, stringify,
     time::{
@@ -71,6 +71,55 @@ impl Decimal for RowInRem {
 
     fn to_f64(&self) -> f64 {
         self.0
+    }
+}
+
+impl Content for Entry {
+    fn display(&self, language: Language) -> &'static str {
+        match language {
+            Language::En(_) => "Save",
+            Language::Ja => "保存",
+        }
+    }
+
+    fn reveal(&self) -> Vec<Command> {
+        let mut commands = Appointment::reveal::<{ Dialog::List.number()[0] }>();
+        commands.push(if matches!(self, Self::New(_)) {
+            Command::SetAttribute {
+                id:        Page::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            }
+        } else {
+            Command::RemoveAttribute {
+                id:        Page::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+            }
+        });
+        commands.push(Command::RemoveAttribute {
+            id:        Page::Delete.to_dom(),
+            attribute: Attribute::Disabled,
+        });
+        commands
+    }
+
+    fn conceal() -> Vec<Command> {
+        let mut commands = Vec::from([
+            Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
+            Command::SetText { id: Page::Message.to_dom(), value: String::new() },
+        ]);
+        commands.extend(Appointment::conceal::<{ Dialog::List.number()[0] }>());
+        commands.push(Command::SetAttribute {
+            id:        Page::Delete.to_dom(),
+            attribute: Attribute::Hidden,
+            value:     String::new(),
+        });
+        commands.push(Command::SetAttribute {
+            id:        Page::Delete.to_dom(),
+            attribute: Attribute::Disabled,
+            value:     String::new(),
+        });
+        commands
     }
 }
 
@@ -191,6 +240,13 @@ impl<S: FileStore> Handler<S> {
         self.store.as_ref()?.decode(id)
     }
 
+    fn appointments(&self) -> BTreeMap<u32, Record<Appointment>> {
+        self.appointment_ids()
+            .into_iter()
+            .filter_map(|id| Some((id, self.appointment(id)?)))
+            .collect()
+    }
+
     fn tags(&self, parent: Parent) -> Vec<Record<Tag>> {
         self.store.as_ref().map(|store| calendar::tags(store, parent)).unwrap_or_default()
     }
@@ -256,7 +312,7 @@ impl<S: FileStore> Handler<S> {
         self.drag = None;
         self.create = None;
         let page = Page::from_dom(&event.id);
-        let Some(Page::Card(n) | Page::CardPart(n, _)) = page else {
+        let Some(Page::Card(n)) = page else {
             if page == Some(Page::Surface) {
                 self.set_origin(event.root_origin());
                 self.create = self
@@ -317,7 +373,11 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn resize_kind(&self, placed: &Placed, pointer: [Px; 2], corner: Corner) -> Option<DragKind> {
-        let bx = self.appointment_box(placed.id)?;
+        let bx = self.appointment(placed.id)?.bbox(
+            self.base,
+            &self.grid(),
+            &self.tags(Parent::Location),
+        )?;
         let resolved = self.rectgrid.box_as_px(&[bx]);
         let [Ok((base_x, size_x)), Ok((base_y, size_y))] = resolved.first()? else {
             return None;
@@ -330,22 +390,6 @@ impl<S: FileStore> Handler<S> {
             edge_offset[d] = pointer[d].get() - self.rectgrid.origin[d].get() - edge;
         }
         Some(DragKind::Resize { corner, bx, edge_offset })
-    }
-
-    fn appointment_box(&self, id: u32) -> Option<BBox<2>> {
-        let entry = self.appointment(id)?;
-        let locations = self.tags(Parent::Location);
-        let grid = self.grid();
-        let (start, end) = (entry.start, entry.end);
-        let flats = entry.cells.iter().filter_map(|cell| {
-            let location = column_of(&locations, cell.spatial)?;
-            Some(grid.flat(self.day_offset(cell.day), location as u16))
-        });
-        let (first, last) = flats.fold(None, |range: Option<(i32, i32)>, flat| match range {
-            Some((low, high)) => Some((low.min(flat), high.max(flat))),
-            None => Some((flat, flat)),
-        })?;
-        grid.bbox_flat(first, last, start, end)
     }
 
     fn drag(&mut self, x: f64, y: f64) -> Vec<Command> {
@@ -393,27 +437,20 @@ impl<S: FileStore> Handler<S> {
             }
             DragKind::Resize { .. } => {
                 if let Some(resized) = self.resized_box(drag, [x, y]) {
-                    commands.extend(self.preview_commands(n, &resized));
+                    commands.extend(self.draw_box(Page::Card(n), &resized));
                 }
             }
         }
         commands
     }
 
-    fn preview_commands(&self, n: u16, bx: &BBox<2>) -> Vec<Command> {
+    fn draw_box(&self, page: Page, bx: &BBox<2>) -> Vec<Command> {
         let resolved = self.rectgrid.box_as_px(&[*bx]);
         let Some([Ok((x, width)), Ok((y, height))]) = resolved.first() else {
             return vec![];
         };
-        vec![
-            style(
-                Page::Card(n).to_dom(),
-                StyleProperty::Translate,
-                StyleValue::List(vec![rem(x.get(), self.rem_in_px), rem(y.get(), self.rem_in_px)]),
-            ),
-            style(Page::Card(n).to_dom(), StyleProperty::Width, rem(width.get(), self.rem_in_px)),
-            style(Page::Card(n).to_dom(), StyleProperty::Height, rem(height.get(), self.rem_in_px)),
-        ]
+        let rem = |length: &Px| length.get() / self.rem_in_px;
+        draw_box(&page.to_dom(), [rem(x), rem(y)], [rem(width), rem(height)]).into()
     }
 
     fn resized_box(&self, drag: &Drag, pointer: [f64; 2]) -> Option<BBox<2>> {
@@ -444,7 +481,7 @@ impl<S: FileStore> Handler<S> {
             DragKind::Move if self.month() => self.move_in_month(&drag, pointer),
             DragKind::Move => self
                 .drop_target(&drag, pointer)
-                .and_then(|(cell, start)| self.move_appointment(drag.id, drag.cell, cell, start)),
+                .and_then(|target| self.move_appointment(&drag, target)),
             DragKind::Resize { corner, .. } => self
                 .resized_box(&drag, pointer)
                 .and_then(|resized| self.resize_appointment(drag.id, *corner, &resized)),
@@ -474,55 +511,24 @@ impl<S: FileStore> Handler<S> {
     fn form_commands(
         &mut self,
         entry: Entry,
-        heading: String,
+        heading: &str,
         draft: &Appointment,
-        cell: Cell,
+        cell: usize,
     ) -> Vec<Command> {
         if !self.loaded() {
             return vec![];
         }
-        let (start, end) = (draft.start, draft.end);
-        let values = [
-            (Field::Title, draft.title.clone()),
-            (
-                Field::Type,
-                option_value(&self.tags(Parent::Type), |t| {
-                    draft.types.first() == Some(&t.head.get::<Identifier>())
-                }),
-            ),
-            (
-                Field::Status,
-                option_value(&self.tags(Parent::Status), |s| {
-                    s.head.get::<Identifier>() == draft.status
-                }),
-            ),
-            (Field::Date, display(cell.day, self.language, YEAR_DAY, Format::Iso)),
-            (
-                Field::Spatial,
-                option_value(&self.tags(Parent::Location), |r| {
-                    Spatial(r.head.get()) == cell.spatial
-                }),
-            ),
-            (
-                Field::Start,
-                add(cell.day, start).map_or_else(String::new, |stamp| {
-                    display(stamp, self.language, HOUR_MINUTE, Format::Iso)
-                }),
-            ),
-            (
-                Field::End,
-                add(cell.day, end).map_or_else(String::new, |stamp| {
-                    display(stamp, self.language, HOUR_MINUTE, Format::Iso)
-                }),
-            ),
-            (Field::Note, draft.note.clone()),
-        ];
         let mut commands = vec![
-            Command::SetText { id: Page::Heading.to_dom(), value: heading },
+            Command::SetText { id: Page::Heading.to_dom(), value: String::from(heading) },
             Command::SetText { id: Page::Message.to_dom(), value: String::new() },
         ];
-        commands
-            .extend(values.into_iter().flat_map(|(field, value)| value_commands(field, &value)));
+        commands.extend(draft.draw_form::<{ Dialog::List.number()[0] }>(
+            cell,
+            &self.tags(Parent::Location),
+            &self.tags(Parent::Status),
+            &self.tags(Parent::Type),
+            self.language,
+        ));
         let dialog = object::Dialog::Entry(entry);
         commands.extend(dialog.show(self.language));
         self.dialog = Some(dialog);
@@ -582,25 +588,16 @@ impl<S: FileStore> Handler<S> {
         create.current = current;
         create.moved = true;
         let bx = Self::create_box(create);
-        let [Ok((px, width)), Ok((py, height))] = self.rectgrid.box_as_px(&[bx])[0] else {
+        let drawn = self.draw_box(Page::Preview, &bx);
+        if drawn.is_empty() {
             return vec![];
-        };
-        vec![
-            Command::RemoveAttribute {
-                id:        Page::Preview.to_dom(),
-                attribute: Attribute::Hidden,
-            },
-            style(
-                Page::Preview.to_dom(),
-                StyleProperty::Translate,
-                StyleValue::List(vec![
-                    rem(px.get(), self.rem_in_px),
-                    rem(py.get(), self.rem_in_px),
-                ]),
-            ),
-            style(Page::Preview.to_dom(), StyleProperty::Width, rem(width.get(), self.rem_in_px)),
-            style(Page::Preview.to_dom(), StyleProperty::Height, rem(height.get(), self.rem_in_px)),
-        ]
+        }
+        let mut commands = vec![Command::RemoveAttribute {
+            id:        Page::Preview.to_dom(),
+            attribute: Attribute::Hidden,
+        }];
+        commands.extend(drawn);
+        commands
     }
 
     fn finish_create(&mut self, origin: Option<&ElementEvent>) -> Vec<Command> {
@@ -625,13 +622,7 @@ impl<S: FileStore> Handler<S> {
         let cells: Option<Vec<Cell>> = resolved
             .cells
             .iter()
-            .map(|cell| {
-                let location = locations.get(cell.spatial as usize)?;
-                Some(Cell {
-                    day:     add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day)))?,
-                    spatial: Spatial(location.head.get()),
-                })
-            })
+            .map(|cell| Cell::locate(self.base, (i32::from(cell.day), cell.spatial), &locations))
             .collect();
         if let Some(cells) = cells {
             commands.extend(self.new_form(cells, resolved.start, resolved.end));
@@ -648,7 +639,7 @@ impl<S: FileStore> Handler<S> {
         let types: Vec<Identifier> = types.first().map(|t| t.head.get()).into_iter().collect();
         let status = statuses.first().map_or(Identifier::ZERO, |t| t.head.get());
         let draft = Appointment::new(&[cell], start, end, "", &types, status, "");
-        self.form_commands(Entry::New(cells), String::from("新規"), &draft, cell)
+        self.form_commands(Entry::New(cells), "新規", &draft, 0)
     }
 
     fn create_commands(&mut self, origin: &ElementEvent) -> Vec<Command> {
@@ -670,19 +661,15 @@ impl<S: FileStore> Handler<S> {
             let Some((day, _)) = self.unit_at(pointer).and_then(Month::locate) else {
                 return vec![];
             };
-            let Some(location) = locations.first() else {
-                return vec![];
-            };
             let start = self.clock.clamp_start(Length::ZERO, NEW_UNITS);
             let end =
                 self.clock.time(self.clock.unit(start) + NEW_UNITS).unwrap_or(self.clock.end());
-            let Some(day) = self
+            let Some(cell) = self
                 .first_day()
-                .and_then(|first| add(first, Length::new(TimeUnit::Day, u64::from(day))))
+                .and_then(|first| Cell::locate(first, (i32::from(day), 0), &locations))
             else {
                 return vec![];
             };
-            let cell = Cell { day, spatial: Spatial(location.head.get()) };
             return self.new_form(vec![cell], start, end);
         }
         let [Ok(column), Ok(row)] =
@@ -700,15 +687,12 @@ impl<S: FileStore> Handler<S> {
         let Some(time) = grid.clock.time(libm::floor(row.get())) else {
             return vec![];
         };
-        let Some(location) = locations.get(cell.spatial as usize) else {
-            return vec![];
-        };
         let start = grid.clock.clamp_start(time, NEW_UNITS);
         let end = grid.clock.time(grid.clock.unit(start) + NEW_UNITS).unwrap_or(grid.clock.end());
-        let Some(day) = add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day))) else {
+        let place = (i32::from(cell.day), cell.spatial);
+        let Some(cell) = Cell::locate(self.base, place, &locations) else {
             return vec![];
         };
-        let cell = Cell { day, spatial: Spatial(location.head.get()) };
         self.new_form(vec![cell], start, end)
     }
 
@@ -716,11 +700,11 @@ impl<S: FileStore> Handler<S> {
         let Some(entry) = self.appointment(id) else {
             return vec![];
         };
-        let Some(cell) = entry.cells.get(cell).or_else(|| entry.cells.first()) else {
+        if entry.cells.is_empty() {
             return vec![];
-        };
-        let cell = *cell;
-        self.form_commands(Entry::Existing(id), String::new(), &entry, cell)
+        }
+        let cell = if cell < entry.cells.len() { cell } else { 0 };
+        self.form_commands(Entry::Existing(id), "", &entry, cell)
     }
 
     fn delete_commands(&mut self) -> Vec<Command> {
@@ -767,7 +751,7 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return Self::reject("データがありません");
         }
-        let draft = match decode_form(
+        let draft = match Appointment::decode_form(
             value,
             &self.clock,
             &self.tags(Parent::Location),
@@ -796,40 +780,19 @@ impl<S: FileStore> Handler<S> {
         draft: Appointment,
     ) -> Result<(u32, Record<Appointment>), &'static str> {
         let locations = self.tags(Parent::Location);
-        let cell = *draft.cells.first().ok_or("入力を読み取れません")?;
-        let location = column_of(&locations, cell.spatial).ok_or("場所が不正です")?;
-        let range = (draft.start, draft.end);
         match entry {
-            Entry::New(pending) => {
-                let cells = shift_cells(&locations, &pending, cell.day, location)?;
+            Entry::New(cells) => {
+                let mut appointment = Appointment { cells, ..draft.clone() };
+                appointment.edit(draft, &locations)?;
                 let store = self.store.as_mut().ok_or("データがありません")?;
                 let id = store.issue_id();
-                let mut entry = Record::new(Appointment::new(
-                    &cells,
-                    range.0,
-                    range.1,
-                    &draft.title,
-                    &draft.types,
-                    draft.status,
-                    &draft.note,
-                ));
+                let mut entry = Record::new(appointment);
                 entry.head.stamp(self.now_in_ms);
                 Ok((id, entry))
             }
             Entry::Existing(id) => {
                 let mut entry = self.appointment(id).ok_or("予約がありません")?;
-                let cells = shift_cells(&locations, &entry.cells, cell.day, location)?;
-                entry.cells = cells;
-                (entry.start, entry.end) = range;
-                entry.title = draft.title;
-                if let Some(&first) = draft.types.first() {
-                    match entry.types.first_mut() {
-                        Some(head) => *head = first,
-                        None => entry.types.push(first),
-                    }
-                }
-                entry.status = draft.status;
-                entry.note = draft.note;
+                entry.edit(draft, &locations)?;
                 Ok((id, entry))
             }
         }
@@ -869,44 +832,11 @@ impl<S: FileStore> Handler<S> {
         corner: Corner,
         bx: &BBox<2>,
     ) -> Option<Record<Appointment>> {
-        let base = self.base;
-        let grid = self.grid();
-        let locations = self.tags(Parent::Location);
-        let cells = (corner[0].is_some()).then(|| {
-            let (first, last) = span(bx.base()[0].get(), bx.offset()[0].get());
-            (first..last)
-                .map(|flat| {
-                    let (day, location) = grid.locate(flat);
-                    let location = locations.get(location as usize)?.head.get();
-                    Some(Cell {
-                        day:     shift(base, TimeUnit::Day, i64::from(day))?,
-                        spatial: Spatial(location),
-                    })
-                })
-                .collect::<Option<Vec<Cell>>>()
-        });
-        let time = (corner[1].is_some()).then(|| {
-            let (first, last) = span(bx.base()[1].get(), bx.offset()[1].get());
-            Some((
-                grid.clock.time(f64::from(first.max(0)))?,
-                grid.clock.time(f64::from(last.max(0)))?,
-            ))
-        });
+        let [columns, rows] = [0, 1]
+            .map(|d: usize| corner[d].map(|_| span(bx.base()[d].get(), bx.offset()[d].get())));
         let mut entry = self.appointment(id)?;
-        let new_cells = match cells {
-            Some(Some(cells)) => cells,
-            _ => entry.cells.clone(),
-        };
-        let new_range = match time {
-            Some(Some((start, end))) if end > start => (start, end),
-            _ => (entry.start, entry.end),
-        };
-        let changed = new_cells != entry.cells || new_range != (entry.start, entry.end);
-        if !changed {
-            return None;
-        }
-        entry.cells = new_cells;
-        (entry.start, entry.end) = new_range;
+        let (grid, locations) = (self.grid(), self.tags(Parent::Location));
+        entry.body = entry.resize(columns, rows, self.base, &grid, &locations)?;
         Some(entry)
     }
 
@@ -945,59 +875,18 @@ impl<S: FileStore> Handler<S> {
         if delta == 0 {
             return None;
         }
-        let moved: Vec<Cell> = entry
-            .cells
-            .iter()
-            .map(|cell| {
-                Some(Cell {
-                    day:     shift(cell.day, TimeUnit::Day, delta)?,
-                    spatial: cell.spatial,
-                })
-            })
-            .collect::<Option<_>>()?;
-        entry.cells = moved;
+        entry.body = entry.shift_days(delta)?;
         Some(entry)
     }
 
     fn move_appointment(
         &self,
-        id: u32,
-        pressed: usize,
-        target: grid::Cell,
-        start: Length,
+        drag: &Drag,
+        target: (grid::Cell, Length),
     ) -> Option<Record<Appointment>> {
-        let base = self.base;
-        let axis = self.grid();
-        let locations = self.tags(Parent::Location);
-        let mut entry = self.appointment(id)?;
-        let flat = |cell: &Cell| {
-            column_of(&locations, cell.spatial).map(|position| {
-                axis.flat(diff(base, cell.day, TimeUnit::Day) as i32, position as u16)
-            })
-        };
-        let from = entry.cells.get(pressed).and_then(flat)?;
-        let delta = axis.flat(target.day as i32, target.spatial) - from;
-        let moved: Vec<Cell> = entry
-            .cells
-            .iter()
-            .map(|cell| {
-                let (day, location) = axis.locate(flat(cell)? + delta);
-                let location = locations.get(location as usize)?.head.get();
-                Some(Cell {
-                    day:     shift(base, TimeUnit::Day, i64::from(day))?,
-                    spatial: Spatial(location),
-                })
-            })
-            .collect::<Option<_>>()?;
-        let current = (entry.start, entry.end);
-        let units = axis.clock.unit(current.1) - axis.clock.unit(current.0);
-        let range = (start, axis.clock.time(axis.clock.unit(start) + units)?);
-        let changed = entry.cells != moved || current.0 != start;
-        if !changed {
-            return None;
-        }
-        entry.cells = moved;
-        (entry.start, entry.end) = range;
+        let mut entry = self.appointment(drag.id)?;
+        let (grid, locations) = (self.grid(), self.tags(Parent::Location));
+        entry.body = entry.move_to(drag.cell, target, self.base, &grid, &locations)?;
         Some(entry)
     }
 
@@ -1062,14 +951,12 @@ impl<S: FileStore> Handler<S> {
         }
     }
 
-    fn location_text(&self, locations: &[Record<Tag>], n: u16) -> Command {
-        let value = self
-            .heading()
-            .cell(n - 1)
-            .and_then(|cell| locations.get(cell.spatial as usize))
-            .map(|t| t.title.clone())
-            .unwrap_or_default();
-        Command::SetText { id: Page::LocationName(n).to_dom(), value }
+    fn draw_location(&self, locations: &[Record<Tag>], n: u16) -> Command {
+        let cell = self.heading().cell(n - 1);
+        Tag::draw_name::<{ SurfaceList::Location.number()[0] }>(
+            n,
+            cell.and_then(|cell| locations.get(usize::from(cell.spatial))),
+        )
     }
 
     fn loaded_commands(&self) -> Vec<Command> {
@@ -1083,58 +970,38 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return vec![];
         }
-        let (statuses, types, locations) =
-            (self.tags(Parent::Status), self.tags(Parent::Type), self.tags(Parent::Location));
-        let mut commands = Vec::new();
-        let number = |index: usize| index as u16 + 1;
-        let options = statuses
-            .iter()
-            .enumerate()
-            .map(|(index, tag)| (Page::StatusOption(number(index)), tag))
-            .chain(
-                types.iter().enumerate().map(|(index, tag)| (Page::TypeOption(number(index)), tag)),
-            )
-            .chain(
-                locations
-                    .iter()
-                    .take(AXIS_ELEMENT_MAX_COUNTS[1] as usize)
-                    .enumerate()
-                    .map(|(index, tag)| (Page::SpatialOption(number(index)), tag)),
-            );
-        for (page, tag) in options {
-            commands.push(Command::SetText { id: page.to_dom(), value: tag.title.clone() });
-            commands.push(Command::RemoveAttribute {
-                id:        page.to_dom(),
-                attribute: Attribute::Hidden,
-            });
-        }
-        commands
+        [
+            (Parent::Status, usize::MAX),
+            (Parent::Type, usize::MAX),
+            (Parent::Location, usize::from(AXIS_ELEMENT_MAX_COUNTS[1])),
+        ]
+        .into_iter()
+        .flat_map(|(parent, count)| self.tags(parent).into_iter().take(count).zip(1u16..))
+        .flat_map(|(tag, n)| Tag::draw_option::<{ Dialog::List.number()[0] }>(n, &tag))
+        .collect()
     }
 
-    fn visible_cards(&self, ids: &[u32], locations: &[Record<Tag>]) -> Vec<Card> {
+    fn visible_cards(&self, entries: &BTreeMap<u32, Record<Appointment>>) -> Vec<Card> {
+        let locations = self.tags(Parent::Location);
         let grid = self.grid();
         let mut columns: BTreeMap<u16, Vec<(u32, usize, Length, Length)>> = BTreeMap::new();
         let mut extent: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
-        for &id in ids {
-            let Some(entry) = self.appointment(id) else {
+        for (&id, entry) in entries {
+            let Some((start, end)) = grid.clock.clip(entry.start, entry.end) else {
                 continue;
             };
-            let (start, end) = (entry.start, entry.end);
-            let Some((start, end)) = grid.clock.clip(start, end) else {
-                continue;
-            };
-            for (cell_index, cell) in entry.cells.iter().enumerate() {
-                let Some(location) = column_of(locations, cell.spatial) else {
+            let cells = entry.locate_cells(self.base, &locations);
+            for (cell_index, cell) in cells.into_iter().enumerate() {
+                let Some((offset, spatial)) = cell else {
                     continue;
                 };
-                let offset = self.day_offset(cell.day);
-                let flat = grid.flat(offset, location as u16);
+                let flat = grid.flat(offset, spatial);
                 let range = extent.entry(id).or_insert((flat, flat));
                 *range = (range.0.min(flat), range.1.max(flat));
                 let Ok(day) = u16::try_from(offset) else {
                     continue;
                 };
-                let Some(unit) = grid.unit(grid::Cell { day, spatial: location as u16 }) else {
+                let Some(unit) = grid.unit(grid::Cell { day, spatial }) else {
                     continue;
                 };
                 columns.entry(unit).or_default().push((id, cell_index, start, end));
@@ -1168,15 +1035,12 @@ impl<S: FileStore> Handler<S> {
         cards
     }
 
-    fn month_cards(&self, ids: &[u32]) -> Vec<Card> {
+    fn month_cards(&self, entries: &BTreeMap<u32, Record<Appointment>>) -> Vec<Card> {
         let Some(first) = self.first_day() else {
             return Vec::new();
         };
         let mut days: BTreeMap<u16, Vec<(u32, usize)>> = BTreeMap::new();
-        for &id in ids {
-            let Some(entry) = self.appointment(id) else {
-                continue;
-            };
+        for (&id, entry) in entries {
             for (cell_index, cell) in entry.cells.iter().enumerate() {
                 let Ok(day) = u16::try_from(diff(first, cell.day, TimeUnit::Day)) else {
                     continue;
@@ -1224,6 +1088,7 @@ impl<S: FileStore> Handler<S> {
 
     fn band_commands(&self) -> Vec<Command> {
         let bands = if self.loaded() { self.band_list() } else { Vec::new() };
+        let rem = |length: Px| length.get() / self.rem_in_px;
         let boxes: Vec<BBox<2>> = bands.iter().map(|band| band.bx).collect();
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
@@ -1237,20 +1102,10 @@ impl<S: FileStore> Handler<S> {
                 id:        Page::Band(n).to_dom(),
                 attribute: Attribute::Hidden,
             });
-            commands.push(style(
-                Page::Band(n).to_dom(),
-                StyleProperty::Translate,
-                StyleValue::List(vec![rem(x.get(), self.rem_in_px), rem(y.get(), self.rem_in_px)]),
-            ));
-            commands.push(style(
-                Page::Band(n).to_dom(),
-                StyleProperty::Width,
-                rem(width.get(), self.rem_in_px),
-            ));
-            commands.push(style(
-                Page::Band(n).to_dom(),
-                StyleProperty::Height,
-                rem(height.get(), self.rem_in_px),
+            commands.extend(draw_box(
+                &Page::Band(n).to_dom(),
+                [rem(x), rem(y)],
+                [rem(width), rem(height)],
             ));
             let BandKind::Date(day) = band.kind;
             let scope = if day.get::<time::Day>().0.value() == 1 {
@@ -1294,13 +1149,11 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn card_commands(&self) -> Vec<Command> {
-        let ids = self.appointment_ids();
+        let entries = self.appointments();
         let (statuses, types) = (self.tags(Parent::Status), self.tags(Parent::Type));
-        let cards = if self.month() {
-            self.month_cards(&ids)
-        } else {
-            self.visible_cards(&ids, &self.tags(Parent::Location))
-        };
+        let cards =
+            if self.month() { self.month_cards(&entries) } else { self.visible_cards(&entries) };
+        let rem = |length: Px| length.get() / self.rem_in_px;
         let boxes: Vec<BBox<2>> = cards.iter().map(|card| card.bx).collect();
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
@@ -1318,65 +1171,13 @@ impl<S: FileStore> Handler<S> {
                 lanes: card.lanes,
                 outer: card.outer,
             });
-            let Some(entry) = self.appointment(card.id) else {
-                continue;
-            };
-            let (start, end) = (entry.start, entry.end);
-            let status = statuses
-                .iter()
-                .find(|s| s.head.get::<Identifier>() == entry.status)
-                .map(|t| t.title.clone())
-                .unwrap_or_default();
-            let r#type = types
-                .iter()
-                .find(|t| entry.types.first() == Some(&t.head.get::<Identifier>()))
-                .map(|t| t.title.clone())
-                .unwrap_or_default();
-            commands.push(Command::RemoveAttribute {
-                id:        Page::Card(n).to_dom(),
-                attribute: Attribute::Hidden,
-            });
-            commands.push(style(
-                Page::Card(n).to_dom(),
-                StyleProperty::Translate,
-                StyleValue::List(vec![rem(x.get(), self.rem_in_px), rem(y.get(), self.rem_in_px)]),
+            commands.extend(entries[&card.id].draw_card::<{ SurfaceList::Card.number()[0] }>(
+                n,
+                ([rem(x), rem(y)], [rem(width), rem(height)]),
+                &statuses,
+                &types,
+                self.language,
             ));
-            commands.push(style(
-                Page::Card(n).to_dom(),
-                StyleProperty::Width,
-                rem(width.get(), self.rem_in_px),
-            ));
-            commands.push(style(
-                Page::Card(n).to_dom(),
-                StyleProperty::Height,
-                rem(height.get(), self.rem_in_px),
-            ));
-            for (id, value) in [
-                (Page::CardPart(n, CardPart::Status).to_dom(), status),
-                (
-                    Page::CardPart(n, CardPart::Time).to_dom(),
-                    format!(
-                        "{}–{}",
-                        add(self.base, start).map_or_else(String::new, |stamp| display(
-                            stamp,
-                            self.language,
-                            HOUR_MINUTE,
-                            Format::Iso
-                        )),
-                        add(self.base, end).map_or_else(String::new, |stamp| display(
-                            stamp,
-                            self.language,
-                            HOUR_MINUTE,
-                            Format::Iso
-                        ))
-                    ),
-                ),
-                (Page::CardPart(n, CardPart::Title).to_dom(), entry.title.clone()),
-                (Page::CardPart(n, CardPart::Type).to_dom(), r#type),
-                (Page::CardPart(n, CardPart::Note).to_dom(), entry.note.clone()),
-            ] {
-                commands.push(Command::SetText { id, value });
-            }
         }
         let shown = self.placed.borrow().len() as u16;
         for n in placed.len() as u16 + 1..=shown {
@@ -1517,10 +1318,6 @@ impl<S: FileStore> Handler<S> {
         (self.tags(Parent::Location).len() as u16).min(AXIS_ELEMENT_MAX_COUNTS[1])
     }
 
-    fn day_offset(&self, day: Stamp) -> i32 {
-        diff(self.base, day, TimeUnit::Day) as i32
-    }
-
     fn columns(&self) -> u16 {
         if self.month() { Day::Week.days() } else { self.grid().columns() }
     }
@@ -1637,7 +1434,7 @@ impl<S: FileStore> Handler<S> {
         let locations = self.tags(Parent::Location);
         commands.extend(LOCATION_LIST.show(if self.month() { 0 } else { columns }));
         for n in 1..=AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1] {
-            commands.push(self.location_text(&locations, n));
+            commands.push(self.draw_location(&locations, n));
         }
         for axis in AXES {
             commands.push(if axis == self.axis {
@@ -1895,109 +1692,6 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 }
 
-fn column_of(locations: &[Record<Tag>], spatial: Spatial) -> Option<usize> {
-    locations.iter().position(|location| Spatial(location.head.get()) == spatial)
-}
-
-fn shift_cells(
-    locations: &[Record<Tag>],
-    cells: &[Cell],
-    day: Stamp,
-    location: usize,
-) -> Result<Vec<Cell>, &'static str> {
-    let first = cells.first().ok_or("予約がありません")?;
-    let target = locations.get(location).ok_or("場所が不正です")?.head.get();
-    let Some(origin) = column_of(locations, first.spatial) else {
-        return Ok(vec![Cell { day, spatial: Spatial(target) }]);
-    };
-    let day_delta = diff(first.day, day, TimeUnit::Day);
-    let location_delta = location as i32 - origin as i32;
-    cells
-        .iter()
-        .map(|cell| {
-            let position = column_of(locations, cell.spatial).ok_or("場所が不正です")?;
-            let index =
-                usize::try_from(position as i32 + location_delta).map_err(|_| "範囲外です")?;
-            let moved = locations.get(index).ok_or("範囲外です")?.head.get();
-            let day = shift(cell.day, TimeUnit::Day, day_delta).ok_or("範囲外です")?;
-            Ok(Cell { day, spatial: Spatial(moved) })
-        })
-        .collect()
-}
-
-fn decode_form(
-    value: &str,
-    clock: &Clock,
-    locations: &[Record<Tag>],
-    statuses: &[Record<Tag>],
-    types: &[Record<Tag>],
-) -> Result<Appointment, &'static str> {
-    let pairs = parse_url_search_params(value);
-    let read = |name: String| {
-        pairs
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| value.clone())
-            .ok_or("入力を読み取れません")
-    };
-    let field = |field: Field| match field.separator() {
-        None => read(format!("{}", field.number())),
-        Some(separator) => field
-            .parts()
-            .iter()
-            .map(|part| read(part.name(field)))
-            .collect::<Result<Vec<_>, _>>()
-            .map(|texts| texts.join(&String::from(separator))),
-    };
-    let [title, r#type, status, date, location, start, end, note] = [
-        Field::Title,
-        Field::Type,
-        Field::Status,
-        Field::Date,
-        Field::Spatial,
-        Field::Start,
-        Field::End,
-        Field::Note,
-    ]
-    .map(field);
-    let (title, r#type, status, date) = (title?, r#type?, status?, date?);
-    let (location, start, end, note) = (location?, start?, end?, note?);
-    let day = parse_date(&date).map_err(|_| "日付が不正です")?;
-    let start = parse_time(&start).map_err(|_| "開始時刻が不正です")?;
-    let end = parse_time(&end).map_err(|_| "終了時刻が不正です")?;
-    if start >= end || start < clock.start() || end > clock.end() {
-        return Err("時間帯が不正です");
-    }
-    let location = option_position(locations, &location).ok_or("場所が不正です")?;
-    let status = option_position(statuses, &status).ok_or("状態が不正です")?;
-    let r#type = option_position(types, &r#type).ok_or("種別が不正です")?;
-    let cell = Cell { day, spatial: Spatial(locations[location].head.get()) };
-    let (r#type, status) = (types[r#type].head.get(), statuses[status].head.get());
-    Ok(Appointment::new(&[cell], start, end, &title, &[r#type], status, &note))
-}
-
-fn value_commands(field: Field, value: &str) -> Vec<Command> {
-    let texts: Vec<&str> = match field.separator() {
-        None => Vec::from([value]),
-        Some(separator) => value.split(separator).collect(),
-    };
-    field
-        .controls()
-        .into_iter()
-        .zip(texts)
-        .map(|(page, text)| Command::SetValue { id: page.to_dom(), value: String::from(text) })
-        .collect()
-}
-
-fn option_value<T>(items: &[T], selected: impl Fn(&T) -> bool) -> String {
-    items.iter().position(selected).map_or_else(String::new, |index| format!("{}", index + 1))
-}
-
-fn option_position<T>(items: &[T], value: &str) -> Option<usize> {
-    let index = value.parse::<usize>().ok()?.checked_sub(1)?;
-    (index < items.len()).then_some(index)
-}
-
 fn column_in_px(viewport_width_in_px: f64, columns: u16, rem_in_px: f64) -> f64 {
     let visible = viewport_width_in_px - 2.0 * AXIS_IN_REM * rem_in_px;
     (visible / f64::from(columns.max(1))).max(COLUMN_MIN_IN_REM * rem_in_px)
@@ -2045,12 +1739,19 @@ mod tests {
     use super::*;
     use crate::{
         En, Rng, block_on,
+        calendar::{
+            YEAR_DAY,
+            appointment::{CardPart, Field, Spatial},
+        },
         event::gesture::Thresholds,
         file_store::{FileStoreError, MemoryHandles, MemoryStore, cases::FaultInjector},
         host::{Flags, FnName, KeyName, states},
         time::pack,
     };
 
+    const CARD: u16 = SurfaceList::Card.number()[0];
+    const LOCATION: u16 = SurfaceList::Location.number()[0];
+    const LIST: u16 = Dialog::List.number()[0];
     const VIEWPORT: f64 = 1500.0;
     const REM: f64 = 16.0;
     const AXIS_PX: f64 = AXIS_IN_REM * REM;
@@ -2548,9 +2249,9 @@ mod tests {
         assert!(!handler.loaded());
         let (_, commands) = read_sample(&mut handler);
         assert_eq!(appointments(&handler).len(), 1116);
-        assert_eq!(text_of(&commands, &Page::LocationName(1).to_dom()).unwrap(), "Studio 1");
-        assert_eq!(text_of(&commands, &Page::LocationName(6).to_dom()).unwrap(), "Studio 2");
-        assert_eq!(text_of(&commands, &Page::LocationName(28).to_dom()).unwrap(), "Studio 4");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(1)).unwrap(), "Studio 1");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(6)).unwrap(), "Studio 2");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(28)).unwrap(), "Studio 4");
     }
 
     #[test]
@@ -2564,7 +2265,7 @@ mod tests {
             "",
         )
         .1;
-        assert_eq!(text_of(&commands, &Page::LocationName(2).to_dom()).unwrap(), "Studio 2");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(2)).unwrap(), "Studio 2");
     }
 
     #[test]
@@ -2706,15 +2407,9 @@ mod tests {
         assert_eq!(card_box(&commands, 2), Some((40.0, 168.0, 40.0, 112.0)));
         let (x, y, width, height) = card_box(&commands, 3).unwrap();
         assert_eq!((x, y, width, height), (400.0, 0.0, 80.0, 56.0));
-        assert_eq!(
-            text_of(&commands, &Page::CardPart(3, CardPart::Status).to_dom()).unwrap(),
-            "Completed"
-        );
-        assert_eq!(
-            text_of(&commands, &Page::CardPart(1, CardPart::Time).to_dom()).unwrap(),
-            "10:00–11:00"
-        );
-        assert_eq!(text_of(&commands, &Page::CardPart(2, CardPart::Title).to_dom()).unwrap(), "t2");
+        assert_eq!(text_of(&commands, &CardPart::Status.to_dom::<CARD>(3)).unwrap(), "Completed");
+        assert_eq!(text_of(&commands, &CardPart::Time.to_dom::<CARD>(1)).unwrap(), "10:00–11:00");
+        assert_eq!(text_of(&commands, &CardPart::Title.to_dom::<CARD>(2)).unwrap(), "t2");
     }
 
     #[test]
@@ -2776,7 +2471,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(text_of(&commands, &Page::CardPart(1, CardPart::Title).to_dom()).unwrap(), "t2");
+        assert_eq!(text_of(&commands, &CardPart::Title.to_dom::<CARD>(1)).unwrap(), "t2");
     }
 
     #[test]
@@ -2929,12 +2624,7 @@ mod tests {
     fn press(n: u16) -> (f64, f64) {
         let (ox, oy) = grid_origin();
         let (x, y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
-        press_on(element_event(
-            EventType::PointerDown,
-            Page::CardPart(n, CardPart::Title).to_dom(),
-            x,
-            y,
-        ));
+        press_on(element_event(EventType::PointerDown, CardPart::Title.to_dom::<CARD>(n), x, y));
         (x, y)
     }
 
@@ -3054,7 +2744,7 @@ mod tests {
         let grab_y = 14.0;
         press_on(element_event(
             EventType::PointerDown,
-            Page::CardPart(1, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(1),
             ox + GRAB_X,
             oy + 4.0 * ROW_PX + grab_y,
         ));
@@ -3117,7 +2807,7 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Page::CardPart(1, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(1),
             ox + GRAB_X,
             oy + 4.0 * ROW_PX + GRAB_Y,
         ));
@@ -3144,7 +2834,7 @@ mod tests {
                 let (grab_x, grab_y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
                 press_on(element_event(
                     EventType::PointerDown,
-                    Page::CardPart(1, CardPart::Title).to_dom(),
+                    CardPart::Title.to_dom::<CARD>(1),
                     grab_x,
                     grab_y,
                 ));
@@ -3206,7 +2896,7 @@ mod tests {
         let y = oy + 4.0 * ROW_PX + GRAB_Y;
         press_on(element_event(
             EventType::PointerDown,
-            Page::CardPart(n, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(n),
             ox + from_unit as f64 * column_in_px + GRAB_X,
             y,
         ));
@@ -3238,8 +2928,8 @@ mod tests {
         let (x2, y2, w2, h2) = card_box(&commands, 2).unwrap();
         assert_eq!((x2 - x1, y1, w1, h1), (80.0, y2, w2, h2));
         assert_eq!(
-            text_of(&commands, &Page::CardPart(1, CardPart::Title).to_dom()),
-            text_of(&commands, &Page::CardPart(2, CardPart::Title).to_dom())
+            text_of(&commands, &CardPart::Title.to_dom::<CARD>(1)),
+            text_of(&commands, &CardPart::Title.to_dom::<CARD>(2))
         );
     }
 
@@ -3318,7 +3008,7 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Page::CardPart(n, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(n),
             ox + x,
             oy + y,
         ));
@@ -3755,7 +3445,7 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Page::CardPart(1, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(1),
             ox + base[0] + 40.0,
             oy + base[1] + 20.0,
         ));
@@ -3794,7 +3484,7 @@ mod tests {
         assert_eq!(appointments(&second).len(), 1116);
         let (_, commands) = second.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(text_of(&commands, &Page::LocationName(1).to_dom()).unwrap(), "Studio 1");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(1)).unwrap(), "Studio 1");
         assert!(
             page_states(&commands, Attribute::Hidden)
                 .iter()
@@ -3898,11 +3588,8 @@ mod tests {
     }
 
     fn field_value(commands: &[Command], field: Field) -> String {
-        let texts: Vec<String> = field
-            .controls()
-            .into_iter()
-            .map(|page| value_of(commands, &page.to_dom()).unwrap())
-            .collect();
+        let texts: Vec<String> =
+            field.to_dom::<LIST>().iter().map(|id| value_of(commands, id).unwrap()).collect();
         texts.join(&field.separator().map(String::from).unwrap_or_default())
     }
 
@@ -4252,11 +3939,8 @@ mod tests {
                 )
             })
             .collect();
-        let edits: Vec<Id> = Field::list()
-            .iter()
-            .flat_map(|&field| field.controls())
-            .map(|page| page.to_dom())
-            .collect();
+        let edits: Vec<Id> =
+            Field::list().iter().flat_map(|field| field.to_dom::<LIST>()).collect();
         let unlock_query = "email=a%40example.jp&password=passphrase&1=x&8=n";
         for seed in 0..10 {
             let mut rng = Rng::new(seed);
@@ -4731,12 +4415,7 @@ mod tests {
         let mut handler =
             month_fixture(vec![appointment(1, &[(base, 101), (after(base, 1), 102)], 600, 660)]);
         let (x, y) = month_point(4, Some(0));
-        press_on(element_event(
-            EventType::PointerDown,
-            Page::CardPart(1, CardPart::Title).to_dom(),
-            x,
-            y,
-        ));
+        press_on(element_event(EventType::PointerDown, CardPart::Title.to_dom::<CARD>(1), x, y));
         let (x, y) = month_point(13, Some(2));
         drag(&mut handler, x, y);
         drag_end(&mut handler);
@@ -4882,9 +4561,18 @@ mod tests {
     fn options_follow_the_loaded_statuses_and_locations() {
         let (mut handler, _) = with_store();
         let commands = read_sample(&mut handler).1;
-        assert_eq!(text_of(&commands, &Page::StatusOption(2).to_dom()).unwrap(), "Checked in");
-        assert_eq!(text_of(&commands, &Page::SpatialOption(4).to_dom()).unwrap(), "Studio 4");
-        assert_eq!(text_of(&commands, &Page::TypeOption(2).to_dom()).unwrap(), "Follow-up");
+        assert_eq!(
+            text_of(&commands, &Tag::to_option::<LIST>(Parent::Status, 2)).unwrap(),
+            "Checked in"
+        );
+        assert_eq!(
+            text_of(&commands, &Tag::to_option::<LIST>(Parent::Location, 4)).unwrap(),
+            "Studio 4"
+        );
+        assert_eq!(
+            text_of(&commands, &Tag::to_option::<LIST>(Parent::Type, 2)).unwrap(),
+            "Follow-up"
+        );
 
         let (handler, _) = drag_fixture();
         let commands = handler.option_commands();
@@ -4899,10 +4587,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let present = [Page::StatusOption(1), Page::TypeOption(1)]
+        let present = [(Parent::Status, 1), (Parent::Type, 1)]
             .into_iter()
-            .chain((1..=4).map(Page::SpatialOption));
-        assert_eq!(shown, present.map(Page::to_dom).collect::<Vec<_>>());
+            .chain((1..=4).map(|n| (Parent::Location, n)))
+            .map(|(parent, n)| Tag::to_option::<LIST>(parent, n));
+        assert_eq!(shown, present.collect::<Vec<_>>());
     }
 
     #[test]
@@ -5067,7 +4756,7 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Page::CardPart(1, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(1),
             ox + base[0] + 40.0,
             oy + base[1] + 20.0,
         ));
@@ -5173,7 +4862,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(text_of(&commands, &Page::CardPart(1, CardPart::Title).to_dom()).unwrap(), "t2");
+        assert_eq!(text_of(&commands, &CardPart::Title.to_dom::<CARD>(1)).unwrap(), "t2");
         assert_eq!(handler.placed.borrow().len(), 1);
     }
 
@@ -5208,7 +4897,7 @@ mod tests {
 
         handler.edit_commands(1, 0);
         let commands = handler.edit_commands(1, 0);
-        assert_eq!(value_of(&commands, &Page::Field(Field::Spatial).to_dom()), Some(String::new()));
+        assert_eq!(value_of(&commands, &Field::Spatial.to_dom::<LIST>()[0]), Some(String::new()));
         let query = form_query(
             "t1",
             &display(today(), Language::Ja, YEAR_DAY, Format::Iso),
@@ -5230,11 +4919,11 @@ mod tests {
         handler.store.as_mut().unwrap().delete(STATUS_KEY);
         handler.store.as_mut().unwrap().delete(TYPE_KEY);
         let commands = handler.card_commands();
-        assert_eq!(text_of(&commands, &Page::CardPart(1, CardPart::Status).to_dom()).unwrap(), "");
-        assert_eq!(text_of(&commands, &Page::CardPart(1, CardPart::Type).to_dom()).unwrap(), "");
+        assert_eq!(text_of(&commands, &CardPart::Status.to_dom::<CARD>(1)).unwrap(), "");
+        assert_eq!(text_of(&commands, &CardPart::Type.to_dom::<CARD>(1)).unwrap(), "");
         assert_eq!(handler.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec), stored);
         let commands = handler.edit_commands(1, 0);
-        assert_eq!(value_of(&commands, &Page::Field(Field::Status).to_dom()), Some(String::new()));
-        assert_eq!(value_of(&commands, &Page::Field(Field::Type).to_dom()), Some(String::new()));
+        assert_eq!(value_of(&commands, &Field::Status.to_dom::<LIST>()[0]), Some(String::new()));
+        assert_eq!(value_of(&commands, &Field::Type.to_dom::<LIST>()[0]), Some(String::new()));
     }
 }
