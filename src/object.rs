@@ -301,21 +301,27 @@ impl<const INPUT_NUMBER: u16> Preservation<INPUT_NUMBER> {
         self.persistence.saved()
     }
 
-    pub fn mark(&mut self, persistence: Persistence) -> Command {
+    pub fn mark(&mut self, persistence: Persistence) -> Vec<Command> {
         self.persistence = persistence;
         self.draw()
     }
 
-    pub fn draw(&self) -> Command {
-        if self.saved() {
-            Command::SetAttribute {
-                id:        Self::to_dom(),
-                attribute: Attribute::Checked,
-                value:     String::new(),
-            }
-        } else {
-            Command::RemoveAttribute { id: Self::to_dom(), attribute: Attribute::Checked }
-        }
+    pub fn draw(&self) -> Vec<Command> {
+        vec![
+            Command::RemoveAttribute { id: Self::to_dom(), attribute: Attribute::Checked },
+            if self.saved() {
+                Command::SetAttribute {
+                    id:        Self::to_dom(),
+                    attribute: Attribute::Disabled,
+                    value:     String::new(),
+                }
+            } else {
+                Command::RemoveAttribute {
+                    id:        Self::to_dom(),
+                    attribute: Attribute::Disabled,
+                }
+            },
+        ]
     }
 }
 
@@ -830,22 +836,28 @@ mod preservation_tests {
     }
 
     #[test]
-    fn every_mark_checks_the_box_exactly_when_the_new_persistence_is_saved() {
+    fn every_mark_unchecks_the_box_and_disables_it_exactly_when_the_new_persistence_is_saved() {
         for &from in Persistence::LIST {
             for &to in Persistence::LIST {
                 let mut preservation = Preservation::<2>::new(from);
-                let command = preservation.mark(to);
+                let commands = preservation.mark(to);
                 let id = Preservation::<2>::to_dom();
-                let expected = if to.saved() {
-                    Command::SetAttribute {
-                        id,
+                let expected = vec![
+                    Command::RemoveAttribute {
+                        id:        id.clone(),
                         attribute: Attribute::Checked,
-                        value: String::new(),
-                    }
-                } else {
-                    Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                };
-                assert_eq!(command, expected, "{from:?} -> {to:?}");
+                    },
+                    if to.saved() {
+                        Command::SetAttribute {
+                            id,
+                            attribute: Attribute::Disabled,
+                            value: String::new(),
+                        }
+                    } else {
+                        Command::RemoveAttribute { id, attribute: Attribute::Disabled }
+                    },
+                ];
+                assert_eq!(commands, expected, "{from:?} -> {to:?}");
                 assert_eq!(preservation.persistence(), to, "{from:?} -> {to:?}");
                 assert_eq!(preservation.draw(), expected, "{from:?} -> {to:?}");
             }

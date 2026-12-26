@@ -2,7 +2,10 @@ html {
     scroll-padding-block-start: calc(var(--box-height) + 0.75rem);
 }
 
-#header_button-1 { anchor-name: --header_button-1; }
+#header_button-1 { 
+    anchor-name: --header_button-1;
+    min-inline-size: 7rem;
+}
 #header_div-1 { position-anchor: --header_button-1; }
 
 #header_button-3 { anchor-name: --header_button-3; }

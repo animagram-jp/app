@@ -344,6 +344,8 @@ const FULLSCREEN_EVENT = [
 const ROOT = ["header", "main", "dialog", "form", "toast"]
     .map((name) => document.getElementById(name));
 
+const ROOTLESS = ["pointercancel", "pointermove", "pointerup"];
+
 /**
  * DOM event type.
  */
@@ -1273,12 +1275,13 @@ const JS_FN = {
  */
 function emit_element(event) {
     const root = root_of(event.target);
-    if (!root && !(event.type.startsWith("key") && [document.body, document.documentElement].includes(event.target))) return;
+    if (!root && !ROOTLESS.includes(event.type)
+        && !(event.type.startsWith("key") && [document.body, document.documentElement].includes(event.target))) return;
     if (event.type === "submit") event.preventDefault();
 
     const client_x = event.clientX ?? 0;
     const client_y = event.clientY ?? 0;
-    const rectangle = event.clientX === undefined ? null : root.getBoundingClientRect();
+    const rectangle = root && event.clientX !== undefined ? root.getBoundingClientRect() : null;
     host.emit(Event.IDENTIFIER.ELEMENT, event, client_x, client_y, rectangle ? client_x - rectangle.left : 0, rectangle ? client_y - rectangle.top : 0);
 }
 

@@ -62,13 +62,13 @@ impl<S: FileStore> Handler<S> {
         };
         match result {
             Ok(()) => {
-                let mut commands = vec![self.preservation.mark(Persistence::Stored)];
+                let mut commands = self.preservation.mark(Persistence::Stored);
                 commands.extend(self.option_commands());
                 (vec![], commands)
             }
             Err(error) => {
                 let (events, mut commands) = store::failed(self.id, error);
-                commands.push(self.preservation.mark(Persistence::Unsaved));
+                commands.extend(self.preservation.mark(Persistence::Unsaved));
                 (events, commands)
             }
         }
@@ -117,7 +117,7 @@ impl<S: FileStore> Handler<S> {
             store.encode(id, &self.investigator);
         }
         let mut commands = sheet_commands(&self.investigator, self.language);
-        commands.push(self.preservation.mark(Persistence::Unsaved));
+        commands.extend(self.preservation.mark(Persistence::Unsaved));
         if !imported.skipped.is_empty() {
             let message = format!(
                 "{}: {}",
@@ -308,7 +308,6 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Appearance.number()[1] },
         >::draw(self.color_scheme));
         commands.extend(self.option_commands());
-        commands.push(self.preservation.draw());
         commands.push(self.draw_lock());
         commands.push(Command::RemoveAttribute {
             id:        Page::Body.to_dom(),
@@ -756,11 +755,6 @@ mod handler_tests {
             .chain((1..=INVESTIGATOR_OPTIONS).map(|n| {
                 (Page::InvestigatorOption(n).to_dom(), Some(Attribute::Hidden), String::new())
             }))
-            .chain([(
-                Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Some(Attribute::Checked),
-                String::new(),
-            )])
             .collect();
         assert_eq!(store.iter().map(written).collect::<Vec<_>>(), empty);
         assert_eq!(
@@ -863,7 +857,7 @@ mod handler_tests {
     }
 
     #[test]
-    fn the_preservation_checkbox_is_the_sync_facet_in_the_html() {
+    fn the_preservation_checkbox_is_a_disabled_sync_facet_in_the_html() {
         let html = fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/distribution/coc7th/index.html"
@@ -882,6 +876,7 @@ mod handler_tests {
         let start = html[..at].rfind('<').unwrap();
         let tag = &html[start..at + html[at..].find('>').unwrap()];
         assert!(tag.contains("data-facet=\"sync\""), "{tag}");
+        assert!(tag.contains(" disabled "), "{tag}");
     }
 
     fn options(commands: &[Command]) -> Vec<(u16, String)> {
@@ -901,15 +896,13 @@ mod handler_tests {
         let mut handler = ready();
         let (_, commands) = handler.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(
+        assert!(
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
-            .last()
-            .copied(),
-            Some(true)
+            .is_empty()
         );
         assert!(matches!(
             process_element(&mut handler, EventType::Change, Page::Import.to_dom(), "").1.as_slice(),
@@ -961,7 +954,7 @@ mod handler_tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .last()
             .copied(),
@@ -990,11 +983,19 @@ mod handler_tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .last()
             .copied(),
             Some(true)
+        );
+        assert_eq!(
+            states(
+                &commands,
+                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+                Attribute::Checked
+            ),
+            [false]
         );
         assert_eq!(
             options(&commands),
@@ -1076,6 +1077,7 @@ mod handler_tests {
             [
                 Command::Error { error: Error::FileStore(FileStoreError::InvalidState(_)) },
                 Command::RemoveAttribute { attribute: Attribute::Checked, .. },
+                Command::RemoveAttribute { attribute: Attribute::Disabled, .. },
             ]
         ));
     }
@@ -1105,7 +1107,7 @@ mod handler_tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .last()
             .copied(),

@@ -1233,10 +1233,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn band_commands(&self) -> Vec<Command> {
-        if !self.loaded() {
-            return vec![];
-        }
-        let bands = self.band_list();
+        let bands = if self.loaded() { self.band_list() } else { Vec::new() };
         let boxes: Vec<BBox<2>> = bands.iter().map(|band| band.bx).collect();
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
@@ -1307,9 +1304,6 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn card_commands(&self) -> Vec<Command> {
-        if !self.loaded() {
-            return vec![];
-        }
         let ids = self.appointment_ids();
         let (statuses, types) = (self.tags(Parent::Status), self.tags(Parent::Type));
         let cards = if self.month() {
@@ -1406,8 +1400,12 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn mark_dirty(&mut self) -> Option<Command> {
-        self.preservation.saved().then(|| self.preservation.mark(Persistence::Unsaved))
+    fn mark_dirty(&mut self) -> Vec<Command> {
+        if self.preservation.saved() {
+            self.preservation.mark(Persistence::Unsaved)
+        } else {
+            vec![]
+        }
     }
 
     fn import_commands(&mut self, body: &[u8]) -> Result<Vec<Command>, CalendarError> {
@@ -1419,7 +1417,7 @@ impl<S: FileStore> Handler<S> {
         for id in replaced {
             store.delete(id);
         }
-        Ok(vec![self.preservation.mark(Persistence::Unsaved)])
+        Ok(self.preservation.mark(Persistence::Unsaved))
     }
 
     fn persist(&mut self, id: u32, mut entry: Record<Appointment>) {
@@ -1435,10 +1433,10 @@ impl<S: FileStore> Handler<S> {
         };
         if let Err(error) = store.save() {
             let (events, mut commands) = store::failed(self.id, error);
-            commands.push(self.preservation.mark(Persistence::Unsaved));
+            commands.extend(self.preservation.mark(Persistence::Unsaved));
             return (events, commands);
         }
-        (vec![], vec![self.preservation.mark(Persistence::Stored)])
+        (vec![], self.preservation.mark(Persistence::Stored))
     }
 
     pub fn discard_commands(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -1455,8 +1453,9 @@ impl<S: FileStore> Handler<S> {
             self.fit_rectgrid();
             commands.extend(self.view_commands());
         }
+        commands.extend(self.band_commands());
         commands.extend(self.card_commands());
-        commands.push(self.preservation.mark(Persistence::Stored));
+        commands.extend(self.preservation.mark(Persistence::Stored));
         (vec![], commands)
     }
 
@@ -1760,7 +1759,6 @@ impl<S: Mount> event::Handler for Handler<S> {
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
         let mut commands = self.view_commands();
         commands.extend(self.header_commands());
-        commands.push(self.preservation.draw());
         commands.push(self.draw_lock());
         commands.extend(object::Appearance::<
             { Header::Appearance.number()[0] },
@@ -2503,15 +2501,13 @@ mod tests {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
         let (_, commands) = handler.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(
+        assert!(
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
-            .last()
-            .copied(),
-            Some(true)
+            .is_empty()
         );
         let event = element_event(EventType::Change, Target::Import.to_dom(), 10.0, 10.0);
         let commands = handler.process_element(&event).1;
@@ -2529,7 +2525,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .last()
             .copied(),
@@ -2545,11 +2541,19 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .last()
             .copied(),
             Some(true)
+        );
+        assert_eq!(
+            states(
+                &commands,
+                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+                Attribute::Checked
+            ),
+            [false]
         );
         assert!(!handler.dirty());
         assert_eq!(
@@ -3666,7 +3670,7 @@ mod tests {
     }
 
     #[test]
-    fn the_preservation_checkbox_is_the_sync_facet_in_the_html() {
+    fn the_preservation_checkbox_is_a_disabled_sync_facet_in_the_html() {
         let html = fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/distribution/calendar/index.html"
@@ -3685,10 +3689,11 @@ mod tests {
         let start = html[..at].rfind('<').unwrap();
         let tag = &html[start..at + html[at..].find('>').unwrap()];
         assert!(tag.contains("data-facet=\"sync\""), "{tag}");
+        assert!(tag.contains(" disabled "), "{tag}");
     }
 
     #[test]
-    fn edits_uncheck_the_sync_checkbox_once() {
+    fn edits_enable_the_sync_checkbox_once() {
         let mut handler = resize_fixture(102);
         assert!(!handler.dirty());
         press_at(1, 120.0, 221.0);
@@ -3699,7 +3704,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [false]
         );
@@ -3710,14 +3715,14 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .is_empty()
         );
     }
 
     #[test]
-    fn a_drop_that_changes_nothing_keeps_the_sync_checkbox_checked() {
+    fn a_drop_that_changes_nothing_keeps_the_sync_checkbox_disabled() {
         let mut handler = resize_fixture(102);
         press_at(1, 120.0, 168.0);
         drag_by(&mut handler, 10.0, 3.0);
@@ -3727,7 +3732,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .is_empty()
         );
@@ -3869,7 +3874,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [true]
         );
@@ -3880,6 +3885,35 @@ mod tests {
                 .count()
                 > 0
         );
+    }
+
+    #[test]
+    fn a_discard_to_an_empty_store_hides_every_drawn_card() {
+        let (mut handler, _) = with_store();
+        read_sample(&mut handler);
+        let drawn = handler.placed.borrow().len() as u16;
+        assert!(drawn > 0);
+        let commands = handler.discard_commands().1;
+        let cards: Vec<_> = target_states(&commands, Attribute::Hidden)
+            .into_iter()
+            .filter(|(target, _)| matches!(target, Target::Card(_)))
+            .collect();
+        assert_eq!(cards, (1..=drawn).map(|n| (Target::Card(n), true)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_discard_to_an_empty_store_hides_every_drawn_band() {
+        let (mut handler, _) = with_store();
+        read_sample(&mut handler);
+        handler.change_axis(Axis::Month);
+        let drawn = handler.bands.borrow().len() as u16;
+        assert!(drawn > 0);
+        let commands = handler.discard_commands().1;
+        let bands: Vec<_> = target_states(&commands, Attribute::Hidden)
+            .into_iter()
+            .filter(|(target, _)| matches!(target, Target::Band(_)))
+            .collect();
+        assert_eq!(bands, (1..=drawn).map(|n| (Target::Band(n), true)).collect::<Vec<_>>());
     }
 
     fn value_of(commands: &[Command], id: &Id) -> Option<String> {
@@ -4423,7 +4457,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [true]
         );
@@ -4441,6 +4475,7 @@ mod tests {
             [
                 Command::Error { error: Error::FileStore(FileStoreError::InvalidState(_)) },
                 Command::RemoveAttribute { attribute: Attribute::Checked, .. },
+                Command::RemoveAttribute { attribute: Attribute::Disabled, .. },
             ]
         ));
         assert!(handler.dirty());
@@ -4449,7 +4484,7 @@ mod tests {
             states(
                 &save_pressed(&mut handler).1,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [true]
         );
@@ -4469,6 +4504,7 @@ mod tests {
             [
                 Command::Error { error: Error::FileStore(FileStoreError::InvalidState(_)) },
                 Command::RemoveAttribute { attribute: Attribute::Checked, .. },
+                Command::RemoveAttribute { attribute: Attribute::Disabled, .. },
             ]
         ));
     }
@@ -5128,7 +5164,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [false]
         );
@@ -5168,7 +5204,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [true]
         );
