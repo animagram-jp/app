@@ -7,12 +7,12 @@ use core::{
     option::Option::{self, None, Some},
 };
 
-use super::{
-    Entry,
-    grid::{AXES, Axis},
-};
 use crate::{
     ColorScheme, Language,
+    calendar::{
+        Entry,
+        grid::{AXES, Axis},
+    },
     host::{
         Attribute, Command,
         dom::{Id, Tag},
@@ -125,7 +125,7 @@ impl Field {
     }
 
     /// ```
-    /// # use app::calendar::target::Field;
+    /// # use app::calendar::page::Field;
     /// assert_eq!(Field::Title.number(), 1);
     /// assert_eq!(Field::Note.number(), 8);
     /// ```
@@ -134,7 +134,7 @@ impl Field {
     }
 
     /// ```
-    /// # use app::calendar::target::{Field, Part};
+    /// # use app::calendar::page::{Field, Part};
     /// assert_eq!(Field::Date.parts(), [Part::Year, Part::Month, Part::Day]);
     /// assert_eq!(Field::Start.parts(), [Part::Hour, Part::Minute]);
     /// assert!(Field::Title.parts().is_empty());
@@ -155,10 +155,10 @@ impl Field {
         }
     }
 
-    pub fn controls(self) -> Vec<Target> {
+    pub fn controls(self) -> Vec<Page> {
         match self.parts() {
-            [] => Vec::from([Target::Field(self)]),
-            parts => parts.iter().map(|&part| Target::Part(self, part)).collect(),
+            [] => Vec::from([Page::Field(self)]),
+            parts => parts.iter().map(|&part| Page::Part(self, part)).collect(),
         }
     }
 }
@@ -182,77 +182,11 @@ impl Part {
     }
 
     /// ```
-    /// # use app::calendar::target::{Field, Part};
+    /// # use app::calendar::page::{Field, Part};
     /// assert_eq!(Part::Month.name(Field::Date), "4-2");
     /// ```
     pub fn name(self, field: Field) -> String {
         format!("{}-{}", field.number(), self.number())
-    }
-}
-
-impl Content for Entry {
-    fn display(&self, language: Language) -> &'static str {
-        match language {
-            Language::En(_) => "Save",
-            Language::Ja => "保存",
-        }
-    }
-
-    fn reveal(&self) -> Vec<Command> {
-        let mut commands = Vec::from([Command::RemoveAttribute {
-            id:        Target::List.to_dom(),
-            attribute: Attribute::Hidden,
-        }]);
-        commands.extend(Field::list().iter().flat_map(|&field| field.controls()).map(|target| {
-            Command::RemoveAttribute { id: target.to_dom(), attribute: Attribute::Disabled }
-        }));
-        commands.push(if matches!(self, Self::New(_)) {
-            Command::SetAttribute {
-                id:        Target::Delete.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            }
-        } else {
-            Command::RemoveAttribute {
-                id:        Target::Delete.to_dom(),
-                attribute: Attribute::Hidden,
-            }
-        });
-        commands.push(Command::RemoveAttribute {
-            id:        Target::Delete.to_dom(),
-            attribute: Attribute::Disabled,
-        });
-        commands
-    }
-
-    fn conceal() -> Vec<Command> {
-        let mut commands = Vec::from([
-            Command::SetText { id: Target::Heading.to_dom(), value: String::new() },
-            Command::SetText { id: Target::Message.to_dom(), value: String::new() },
-            Command::SetAttribute {
-                id:        Target::List.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            },
-        ]);
-        commands.extend(Field::list().iter().flat_map(|&field| field.controls()).map(|target| {
-            Command::SetAttribute {
-                id:        target.to_dom(),
-                attribute: Attribute::Disabled,
-                value:     String::new(),
-            }
-        }));
-        commands.push(Command::SetAttribute {
-            id:        Target::Delete.to_dom(),
-            attribute: Attribute::Hidden,
-            value:     String::new(),
-        });
-        commands.push(Command::SetAttribute {
-            id:        Target::Delete.to_dom(),
-            attribute: Attribute::Disabled,
-            value:     String::new(),
-        });
-        commands
     }
 }
 
@@ -265,8 +199,74 @@ pub enum CardPart {
     Note,
 }
 
+impl Content for Entry {
+    fn display(&self, language: Language) -> &'static str {
+        match language {
+            Language::En(_) => "Save",
+            Language::Ja => "保存",
+        }
+    }
+
+    fn reveal(&self) -> Vec<Command> {
+        let mut commands = Vec::from([Command::RemoveAttribute {
+            id:        Page::List.to_dom(),
+            attribute: Attribute::Hidden,
+        }]);
+        commands.extend(Field::list().iter().flat_map(|&field| field.controls()).map(|page| {
+            Command::RemoveAttribute { id: page.to_dom(), attribute: Attribute::Disabled }
+        }));
+        commands.push(if matches!(self, Self::New(_)) {
+            Command::SetAttribute {
+                id:        Page::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            }
+        } else {
+            Command::RemoveAttribute {
+                id:        Page::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+            }
+        });
+        commands.push(Command::RemoveAttribute {
+            id:        Page::Delete.to_dom(),
+            attribute: Attribute::Disabled,
+        });
+        commands
+    }
+
+    fn conceal() -> Vec<Command> {
+        let mut commands = Vec::from([
+            Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
+            Command::SetText { id: Page::Message.to_dom(), value: String::new() },
+            Command::SetAttribute {
+                id:        Page::List.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            },
+        ]);
+        commands.extend(Field::list().iter().flat_map(|&field| field.controls()).map(|page| {
+            Command::SetAttribute {
+                id:        page.to_dom(),
+                attribute: Attribute::Disabled,
+                value:     String::new(),
+            }
+        }));
+        commands.push(Command::SetAttribute {
+            id:        Page::Delete.to_dom(),
+            attribute: Attribute::Hidden,
+            value:     String::new(),
+        });
+        commands.push(Command::SetAttribute {
+            id:        Page::Delete.to_dom(),
+            attribute: Attribute::Disabled,
+            value:     String::new(),
+        });
+        commands
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Target {
+pub enum Page {
     Html,
     Body,
     Title,
@@ -308,7 +308,7 @@ pub enum Target {
     Toast(ToastPart),
 }
 
-impl Target {
+impl Page {
     pub fn display(self, language: Language) -> Option<&'static str> {
         match (self, language) {
             (Self::Step(StepButton::Today), Language::En(_)) => Some("Today"),
@@ -575,97 +575,98 @@ mod tests {
         host::dom::{html_id, opening_tag},
     };
 
-    fn every_target() -> Vec<Target> {
-        let mut targets = Vec::from([
-            Target::Html,
-            Target::Body,
-            Target::Title,
-            Target::Zoom,
-            Target::Reload,
-            Target::Import,
-            Target::Unlock,
-            Target::LanguageOption(Language::En(En::Gb)),
-            Target::LanguageOption(Language::Ja),
-            Target::Surface,
-            Target::DayList,
-            Target::BandList,
-            Target::Preview,
-            Target::Dialog,
-            Target::Form,
-            Target::List,
-            Target::Heading,
-            Target::Message,
-            Target::Submit,
-            Target::Delete,
+    fn every_page() -> Vec<Page> {
+        let mut pages = Vec::from([
+            Page::Html,
+            Page::Body,
+            Page::Title,
+            Page::Zoom,
+            Page::Reload,
+            Page::Import,
+            Page::Unlock,
+            Page::LanguageOption(Language::En(En::Gb)),
+            Page::LanguageOption(Language::Ja),
+            Page::Surface,
+            Page::DayList,
+            Page::BandList,
+            Page::Preview,
+            Page::Dialog,
+            Page::Form,
+            Page::List,
+            Page::Heading,
+            Page::Message,
+            Page::Submit,
+            Page::Delete,
         ]);
-        targets.extend(ColorScheme::list().iter().map(|&c| Target::AppearanceOption(c)));
-        targets.extend(AXES.map(Target::Axis));
-        targets.extend(AXES.map(Target::AxisName));
-        targets.extend(Field::list().iter().copied().map(Target::Field));
-        targets.extend(
-            Field::list().iter().flat_map(|&field| {
-                field.parts().iter().map(move |&part| Target::Part(field, part))
-            }),
+        pages.extend(ColorScheme::list().iter().map(|&c| Page::AppearanceOption(c)));
+        pages.extend(AXES.map(Page::Axis));
+        pages.extend(AXES.map(Page::AxisName));
+        pages.extend(Field::list().iter().copied().map(Page::Field));
+        pages.extend(
+            Field::list()
+                .iter()
+                .flat_map(|&field| field.parts().iter().map(move |&part| Page::Part(field, part))),
         );
-        targets.extend((1..=4).flat_map(|n| {
-            [Target::TypeOption(n), Target::StatusOption(n), Target::SpatialOption(n)]
-        }));
-        targets.extend(StepButton::LIST[1..].iter().copied().map(Target::Step));
-        targets.extend(Toast::parts().map(Target::Toast));
-        targets.push(Target::TimeAxis);
-        targets.extend((1..=35).flat_map(|n| [Target::Band(n), Target::BandLabel(n)]));
+        pages
+            .extend((1..=4).flat_map(|n| {
+                [Page::TypeOption(n), Page::StatusOption(n), Page::SpatialOption(n)]
+            }));
+        pages.extend(StepButton::LIST[1..].iter().copied().map(Page::Step));
+        pages.extend(Toast::parts().map(Page::Toast));
+        pages.push(Page::TimeAxis);
+        pages.extend((1..=35).flat_map(|n| [Page::Band(n), Page::BandLabel(n)]));
         for side in 1..=2 {
-            targets.extend((2..=45).map(|row| Target::AxisLabel(side, row)));
+            pages.extend((2..=45).map(|row| Page::AxisLabel(side, row)));
         }
         for n in 1..=7 {
-            targets.extend([Target::Day(n), Target::DayTitle(n), Target::Location(n)]);
-            targets.push(Target::LocationName(n));
+            pages.extend([Page::Day(n), Page::DayTitle(n), Page::Location(n)]);
+            pages.push(Page::LocationName(n));
         }
         for n in 1..=3 {
-            targets.push(Target::Card(n));
-            targets.extend(
+            pages.push(Page::Card(n));
+            pages.extend(
                 [CardPart::Status, CardPart::Time, CardPart::Title, CardPart::Type, CardPart::Note]
-                    .map(|part| Target::CardPart(n, part)),
+                    .map(|part| Page::CardPart(n, part)),
             );
         }
-        targets
+        pages
     }
 
     #[test]
-    fn every_positioned_target_carries_its_html_attribute() {
+    fn every_positioned_page_carries_its_html_attribute() {
         let html = fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/distribution/calendar/index.html"
         ))
         .unwrap();
-        for (target, attribute) in [
-            (Target::Zoom, "type=\"range\""),
-            (Target::Import, "type=\"file\""),
-            (Target::Reload, "data-facet=\"reload\""),
-            (Target::Step(StepButton::PreviousPage), "aria-label=\"previous page\""),
-            (Target::Step(StepButton::Previous), "aria-label=\"previous\""),
-            (Target::Step(StepButton::Next), "aria-label=\"next\""),
-            (Target::Step(StepButton::NextPage), "aria-label=\"next page\""),
-            (Target::Submit, "type=\"submit\""),
-            (Target::Delete, "type=\"button\""),
+        for (page, attribute) in [
+            (Page::Zoom, "type=\"range\""),
+            (Page::Import, "type=\"file\""),
+            (Page::Reload, "data-facet=\"reload\""),
+            (Page::Step(StepButton::PreviousPage), "aria-label=\"previous page\""),
+            (Page::Step(StepButton::Previous), "aria-label=\"previous\""),
+            (Page::Step(StepButton::Next), "aria-label=\"next\""),
+            (Page::Step(StepButton::NextPage), "aria-label=\"next page\""),
+            (Page::Submit, "type=\"submit\""),
+            (Page::Delete, "type=\"button\""),
         ] {
-            let tag = opening_tag(&html, &target.to_dom());
-            assert!(tag.contains(attribute), "{target:?}: {tag}");
+            let tag = opening_tag(&html, &page.to_dom());
+            assert!(tag.contains(attribute), "{page:?}: {tag}");
         }
     }
 
     #[test]
-    fn every_target_survives_the_dom_round_trip() {
-        for target in every_target() {
-            assert_eq!(Target::from_dom(&target.to_dom()), Some(target), "{target:?}");
+    fn every_page_survives_the_dom_round_trip() {
+        for page in every_page() {
+            assert_eq!(Page::from_dom(&page.to_dom()), Some(page), "{page:?}");
         }
     }
 
     #[test]
-    fn distinct_targets_have_distinct_dom_ids() {
-        let targets = every_target();
-        for (i, a) in targets.iter().enumerate() {
-            for b in &targets[i + 1..] {
+    fn distinct_pages_have_distinct_dom_ids() {
+        let pages = every_page();
+        for (i, a) in pages.iter().enumerate() {
+            for b in &pages[i + 1..] {
                 assert_ne!(a.to_dom(), b.to_dom(), "{a:?} / {b:?}");
             }
         }
@@ -740,17 +741,17 @@ mod tests {
     }
 
     #[test]
-    fn every_target_exists_in_the_html() {
+    fn every_page_exists_in_the_html() {
         let html = fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/distribution/calendar/index.html"
         ))
         .unwrap();
         let present = |id: &str| html.contains(&format!("id=\"{id}\""));
-        for target in every_target() {
-            let id = html_id(&target.to_dom());
-            let pooled = matches!(target, Target::Card(_) | Target::CardPart(..) | Target::Preview);
-            assert!(pooled || present(&id), "{target:?} -> {id}");
+        for page in every_page() {
+            let id = html_id(&page.to_dom());
+            let pooled = matches!(page, Page::Card(_) | Page::CardPart(..) | Page::Preview);
+            assert!(pooled || present(&id), "{page:?} -> {id}");
         }
     }
 
@@ -758,9 +759,9 @@ mod tests {
     fn descendants_of_a_card_resolve_to_the_card_and_other_surface_content_to_the_surface() {
         let inside_card =
             Id::new(&[(Tag::Main, 0), (Tag::Section, 0), (Tag::Ol, 4), (Tag::Li, 2), (Tag::P, 1)]);
-        assert_eq!(Target::from_dom(&inside_card), Some(Target::Card(2)));
+        assert_eq!(Page::from_dom(&inside_card), Some(Page::Card(2)));
         let elsewhere = Id::new(&[(Tag::Main, 0), (Tag::Section, 0), (Tag::Ol, 9)]);
-        assert_eq!(Target::from_dom(&elsewhere), Some(Target::Surface));
+        assert_eq!(Page::from_dom(&elsewhere), Some(Page::Surface));
     }
 
     #[test]
@@ -773,7 +774,7 @@ mod tests {
             Id::new(&[(Tag::Dialog, 0), (Tag::Form, 3)]),
         ];
         for id in unknown {
-            assert_eq!(Target::from_dom(&id), None);
+            assert_eq!(Page::from_dom(&id), None);
         }
     }
 }

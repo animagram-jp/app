@@ -259,7 +259,7 @@ mod tests {
     };
     #[cfg(feature = "calendar")]
     use crate::{
-        calendar::target::Target,
+        calendar::page::Page,
         file_store::{FileStore, MemoryHandles},
     };
 
@@ -447,7 +447,7 @@ mod tests {
         queue.take_commands();
 
         const CHANGE: u8 = 2;
-        let import = Target::Import.to_dom();
+        let import = Page::Import.to_dom();
         queue.process(0, &button_frame(CHANGE, &import, 0.0, 0, 0.0, PointerButton::Main));
         let request = match queue.take_commands().as_slice() {
             [Command::ReadFile { id, request, offset: 0 }] if *id == import => *request,

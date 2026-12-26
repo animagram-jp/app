@@ -1,6 +1,6 @@
 pub mod grid;
 pub mod handler;
-pub mod target;
+pub mod page;
 
 use alloc::{
     collections::BTreeSet,
