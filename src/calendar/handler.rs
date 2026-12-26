@@ -18,6 +18,7 @@ use crate::{
         self, Appointment, CalendarError, Cell, Entry, HOUR_MINUTE, MONTH_DAY, Parent, Spatial,
         Tag, YEAR_DAY,
         grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, lane_box, lanes, span},
+        import,
         page::{CardPart, Dialog, Field, Header, Page, StepButton},
         parse_date, parse_time,
     },
@@ -1402,7 +1403,7 @@ impl<S: FileStore> Handler<S> {
             return Ok(vec![]);
         };
         let replaced: Vec<u32> = store.range(0, u32::MAX).map(|(id, _)| id).collect();
-        calendar::import(store, body)?;
+        import::import(store, body)?;
         for id in replaced {
             store.delete(id);
         }
