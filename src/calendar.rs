@@ -52,8 +52,6 @@ impl From<ObjectError> for CalendarError {
     }
 }
 
-// --- record ---
-
 crate::enumerate! {
     pub Kind(u8) {
         Other,
@@ -238,8 +236,6 @@ pub fn check(store: &impl FileStore) -> Result<(), CalendarError> {
     Ok(())
 }
 
-// --- json ---
-
 pub fn import(store: &mut impl FileStore, body: &[u8]) -> Result<(), CalendarError> {
     let root: Value = serde_json::from_slice(body).map_err(CalendarError::Json)?;
     let page = |name: &str| field(&root, name)?.as_array().ok_or_else(|| shape(name));
@@ -397,8 +393,6 @@ fn identifier(value: &Value, key: &str) -> Result<Identifier, CalendarError> {
 fn shape(key: &str) -> CalendarError {
     CalendarError::Shape(String::from(key))
 }
-
-// --- text ---
 
 /// ```
 /// # use app::calendar::parse_time;

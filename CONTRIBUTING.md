@@ -160,7 +160,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | `str, [u8]` | `[bytes: u16][u8; bytes]` |
 | `[T; count]` | `[count: u16][T; count]` |
 | `lib.rs::Error` | `[depth: u8][identifier: u16; depth][detail: str]` |
-| `host::Command::Error` | `[Command.IDENTIFIER.ERROR: u8][Error]` |
+| `host::Command::Error` | `[Command.IDENTIFIER.ERROR: u8][lib.rs::Error]` |
 
 ## Error
 

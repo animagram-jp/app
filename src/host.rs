@@ -41,8 +41,6 @@ pub const FETCH_SIZE_MAX: usize = size_of::<u8>()
 pub const RESPONSE_SIZE_MAX: usize =
     size_of::<u8>() + size_of::<u32>() + size_of::<u16>() + size_of::<u16>() + BODY_SIZE_MAX;
 
-// === send commands ===
-
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Error { error: Error },
@@ -449,8 +447,6 @@ fn parse_hex(digits: &[u8]) -> Option<u8> {
     let low = (digits[1] as char).to_digit(16)?;
     Some((high << 4 | low) as u8)
 }
-
-// === receive (element event) ===
 
 #[derive(Clone, Debug)]
 pub struct ElementEvent {
@@ -1166,8 +1162,6 @@ crate::enumerate! {
         Answer,
     }
 }
-
-// === receive (event frame) ===
 
 /// host.js::Event.IDENTIFIER
 ///

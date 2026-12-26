@@ -94,7 +94,7 @@ unexpected_cfgs        = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [lints.clippy]
 all                             = { level = "deny", priority = -1 }
-undocumented_unsafe_blocks      = "forbid"
+undocumented_unsafe_blocks      = "deny"
 unnecessary_safety_comment      = "deny"
 unnecessary_safety_doc          = "deny"
 missing_safety_doc              = "deny"

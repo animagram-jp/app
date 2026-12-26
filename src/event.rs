@@ -94,8 +94,6 @@ pub enum VisualViewportEvent {
     Scroll { x_in_px: f64, y_in_px: f64 },
 }
 
-// === unlock ===
-
 #[cfg(feature = "vault")]
 pub const LOGIN_REQUEST: u32 = u32::MAX;
 #[cfg(feature = "vault")]
@@ -245,8 +243,6 @@ fn create_credential(name: String) -> Result<Command, Error> {
 fn get_credential(allow: Vec<Vec<u8>>) -> Command {
     Command::GetCredential { request: GET_CREDENTIAL_REQUEST, allow, salt: PRF_SALT.to_vec() }
 }
-
-// === handler ===
 
 pub trait Handler: Sized {
     type Store: FileStore;
@@ -1672,8 +1668,6 @@ pub mod gesture {
             assert_eq!(got, []);
         }
 
-        // --- drag ---
-
         #[test]
         fn slow_move_is_drag() {
             let th = Thresholds::MOUSE;
@@ -1749,8 +1743,6 @@ pub mod gesture {
             );
             assert_eq!(got, [Gesture::Tap]);
         }
-
-        // --- long press ---
 
         #[test]
         fn long_press_fires_on_release() {

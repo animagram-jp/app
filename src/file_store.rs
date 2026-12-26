@@ -57,8 +57,6 @@ use web_sys::{
 
 use crate::{Input, Output, Version, WireError, parse, stringify};
 
-// === log record & replay ===
-
 /// Fletcher-32 over `data`, consumed as little-endian u16 words with a
 /// trailing odd byte folded in as-is. Detects torn or corrupt log records.
 fn fletcher32(data: &[u8]) -> u32 {
@@ -1308,13 +1306,13 @@ pub mod cases {
         S::open(id, true).await.and_then(S::new).unwrap()
     }
 
-    // === fault injector ===
-    //
-    // Every scenario below drives the store through `FaultInjector<S>`, which sees
-    // each I/O call the algorithm makes. A new step added to `save` /
-    // `discard` / `compact` shows up in `calls` and is therefore swept by
-    // `sweep` without touching any test.
-
+    /// # fault injector
+    ///
+    /// Every scenario below drives the store through `FaultInjector<S>`, which sees
+    /// each I/O call the algorithm makes. A new step added to `save` /
+    /// `discard` / `compact` shows up in `calls` and is therefore swept by
+    /// `sweep` without touching any test.
+    ///
     /// One I/O call as the algorithm issues it; `Write` carries the byte
     /// length, `Truncate` the new size.
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1485,8 +1483,7 @@ pub mod cases {
         (snapshot, log)
     }
 
-    // === i/o helpers and the single-writer premise ===
-
+    /// # i/o helpers and the single-writer premise
     /// `read_all` / `append` must loop on short reads and writes.
     pub async fn trickle_io<S: Mount>(name: &str) {
         let id = derive_id(name, 0);
@@ -1549,8 +1546,7 @@ pub mod cases {
         store.close();
     }
 
-    // === sweep ===
-
+    /// # sweep
     /// The methods that touch the disk. `new` is read-only and shares
     /// `read_all` with `discard`, so a fault there cannot change the disk.
     #[derive(Clone, Copy, Debug)]
@@ -1792,8 +1788,7 @@ pub mod cases {
         }
     }
 
-    // === scenario ===
-
+    /// # scenario
     struct Model {
         current:   BTreeMap<u32, Vec<u8>>,
         committed: BTreeMap<u32, Vec<u8>>,
@@ -1950,8 +1945,7 @@ pub mod cases {
         }
     }
 
-    // === recorded behavior ===
-
+    /// # recorded behavior
     pub async fn list_versions<S: Mount>(name: &'static str) {
         let ids = [
             StoreId { name, version: Version([255, 0, 0]) },
@@ -2055,8 +2049,7 @@ mod memory_tests {
         disk.log.0.borrow_mut().bytes.extend_from_slice(&sever_record());
     }
 
-    // === log record ===
-
+    /// # log record
     #[test]
     fn fletcher32_matches_known_checksums() {
         assert_eq!(fletcher32(&[]), 0);
@@ -2103,8 +2096,7 @@ mod memory_tests {
         }
     }
 
-    // === replay ===
-
+    /// # replay
     #[test]
     fn replay_keeps_every_record_before_the_first_damage() {
         for seed in 0..300 {
@@ -2156,8 +2148,7 @@ mod memory_tests {
         }
     }
 
-    // === open ===
-
+    /// # open
     #[test]
     fn open_creates_a_missing_store_only_when_asked() {
         let id = StoreId { name: "absent", version: Version([7, 0, 0]) };
@@ -2185,8 +2176,7 @@ mod memory_tests {
         assert_eq!(block_on(cases::mount::<MemoryStore>(first)).get(1), Some(&b"v1"[..]));
     }
 
-    // === new / pending diff ===
-
+    /// # new / pending diff
     #[test]
     fn a_reopened_store_replays_the_pending_diff_exactly() {
         for seed in 0..500 {
@@ -2206,8 +2196,7 @@ mod memory_tests {
         }
     }
 
-    // === i/o helpers and the single-writer premise ===
-
+    /// # i/o helpers and the single-writer premise
     #[test]
     fn short_reads_and_writes_are_looped_to_completion() {
         block_on(cases::trickle_io::<MemoryStore>("short_io"));
@@ -2223,43 +2212,37 @@ mod memory_tests {
         block_on(cases::shrink_log::<MemoryStore>("shrunken_log"));
     }
 
-    // === save ===
-
+    /// # save
     #[test]
     fn save_survives_a_fault_at_every_step() {
         block_on(cases::sweep::<MemoryStore>("save_sweep", Method::Save));
     }
 
-    // === discard ===
-
+    /// # discard
     #[test]
     fn discard_survives_a_fault_at_every_step() {
         block_on(cases::sweep::<MemoryStore>("discard_sweep", Method::Discard));
     }
 
-    // === compact ===
-
+    /// # compact
     #[test]
     fn compact_survives_a_fault_at_every_step() {
         block_on(cases::sweep::<MemoryStore>("compact_sweep", Method::Compact));
     }
 
-    // === scenario ===
-
+    /// # scenario
     #[test]
     fn a_random_walk_with_faults_matches_the_model() {
         block_on(cases::walk::<MemoryStore>("model", 300, 80, tear_log));
     }
 
-    // === recorded behavior ===
-
+    /// # recorded behavior
     #[test]
     fn compact_rewrites_an_untouched_snapshot_in_full() {
         block_on(cases::pin_compact_rewrite::<MemoryStore>("untouched"));
     }
 
-    // === names ===
-
+    /// # names
     #[test]
     fn the_versions_of_a_store_are_listed_while_one_is_open() {
         block_on(cases::list_versions::<MemoryStore>("versions"));
@@ -2309,16 +2292,14 @@ mod opfs_tests {
         handle.close();
     }
 
-    // === open ===
-
+    /// # open
     #[wasm_bindgen_test]
     async fn open_creates_a_missing_store_only_when_asked() {
         let id = StoreId { name: "opfs_never_created", version: Version([9, 0, 0]) };
         assert!(matches!(OpfsStore::open(id, false).await, Err(FileStoreError::NotFound(_))));
     }
 
-    // === i/o helpers and the single-writer premise ===
-
+    /// # i/o helpers and the single-writer premise
     #[wasm_bindgen_test]
     async fn short_reads_and_writes_are_looped_to_completion() {
         cases::trickle_io::<OpfsStore>("opfs_short_io").await;
@@ -2334,29 +2315,25 @@ mod opfs_tests {
         cases::shrink_log::<OpfsStore>("opfs_shrunken_log").await;
     }
 
-    // === save ===
-
+    /// # save
     #[wasm_bindgen_test]
     async fn save_survives_a_fault_at_every_step() {
         cases::sweep::<OpfsStore>("opfs_save_sweep", Method::Save).await;
     }
 
-    // === discard ===
-
+    /// # discard
     #[wasm_bindgen_test]
     async fn discard_survives_a_fault_at_every_step() {
         cases::sweep::<OpfsStore>("opfs_discard_sweep", Method::Discard).await;
     }
 
-    // === compact ===
-
+    /// # compact
     #[wasm_bindgen_test]
     async fn compact_survives_a_fault_at_every_step() {
         cases::sweep::<OpfsStore>("opfs_compact_sweep", Method::Compact).await;
     }
 
-    // === close ===
-
+    /// # close
     #[wasm_bindgen_test]
     async fn a_reopened_store_inherits_the_pending_diff_of_a_closed_one() {
         let id = StoreId { name: "opfs_lost", version: VERSION };
@@ -2379,22 +2356,19 @@ mod opfs_tests {
         again.close();
     }
 
-    // === scenario ===
-
+    /// # scenario
     #[wasm_bindgen_test]
     async fn a_random_walk_with_faults_matches_the_model() {
         cases::walk::<OpfsStore>("opfs_model", 6, 40, tear_log).await;
     }
 
-    // === recorded behavior ===
-
+    /// # recorded behavior
     #[wasm_bindgen_test]
     async fn compact_rewrites_an_untouched_snapshot_in_full() {
         cases::pin_compact_rewrite::<OpfsStore>("opfs_untouched").await;
     }
 
-    // === names ===
-
+    /// # names
     #[wasm_bindgen_test]
     async fn the_versions_of_a_store_are_listed_while_one_is_open() {
         cases::list_versions::<OpfsStore>("opfs_versions").await;
@@ -2540,8 +2514,7 @@ mod fs_tests {
         block_on(cases::pin_compact_rewrite::<FsStore>("fs_untouched"));
     }
 
-    // === names ===
-
+    /// # names
     #[test]
     fn the_versions_of_a_store_are_listed_while_one_is_open() {
         let _root = Root::new("versions");

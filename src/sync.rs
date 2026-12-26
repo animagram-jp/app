@@ -404,7 +404,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "server"))]
+#[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 mod simulation {
     use alloc::{boxed::Box, collections::BTreeSet, format, string::String, vec::Vec};
     use std::env;

@@ -224,8 +224,6 @@ impl List {
     }
 }
 
-// --- toast ---
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToastPart {
     Slot(u16),
@@ -434,8 +432,6 @@ impl<const BUTTON_NUMBER: u16, const DIV_NUMBER: u16> Language<BUTTON_NUMBER, DI
             .collect()
     }
 }
-
-// --- dialog ---
 
 pub trait Content {
     fn display(&self, language: Lang) -> &'static str;
