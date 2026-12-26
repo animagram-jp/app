@@ -13,7 +13,7 @@ use crate::{
         investigator::{
             Backstory, Characteristic, DamageBonus, InterestSkillPoints, Investigator, MEMO_SLOTS,
             Management, Memo, Occupation, OccupationSkillPoints, Possession, Profile,
-            SecondaryAttribute, Section, Skill, SpecializationCell, WealthField,
+            SecondaryAttribute, Section, Skill, WealthField,
         },
         page::{self, Dialog, Header, INVESTIGATOR_OPTIONS, Page},
     },
@@ -346,72 +346,6 @@ fn value(id: Id, value: impl Into<String>) -> Command {
     Command::SetValue { id, value: value.into() }
 }
 
-fn skill_sum(base: u16, (occupation, interest, change, modifier): (u16, u16, i16, i16)) -> i32 {
-    base as i32 + occupation as i32 + interest as i32 + change as i32 + modifier as i32
-}
-
-fn known_specialization(
-    skill: &Skill,
-    investigator: &Investigator,
-    language: Language,
-) -> Option<(String, (u16, u16, i16, i16))> {
-    let found = investigator.known_specialization(skill)?;
-    Some((String::from(found.specialty.display(language)), found.points.tuple()))
-}
-
-fn free_specialization(skill: &Skill, investigator: &Investigator) -> (u16, u16, i16, i16, String) {
-    let index = usize::from(*skill == Skill::LanguageOther);
-    match investigator.custom_specialization(skill, index) {
-        Some(found) => {
-            let (o, i, c, m) = found.points.tuple();
-            (o, i, c, m, found.name.clone())
-        }
-        None => (0, 0, 0, 0, String::new()),
-    }
-}
-
-fn skill_commands(investigator: &Investigator, language: Language) -> Vec<Command> {
-    let mut commands = Vec::new();
-    for skill in Skill::list() {
-        if *skill == Skill::Custom {
-            continue;
-        }
-        let base = skill.base_percent();
-        let rows = skill.rows();
-        let (name, points) = match skill {
-            Skill::LanguageOwn | Skill::LanguageOther => {
-                match investigator.custom_specialization(skill, 0) {
-                    Some(found) => (found.name.clone(), found.points.tuple()),
-                    None => (String::new(), (0, 0, 0, 0)),
-                }
-            }
-            specialized if specialized.free_row().is_some() => {
-                known_specialization(specialized, investigator, language)
-                    .unwrap_or((String::new(), (0, 0, 0, 0)))
-            }
-            plain => (String::new(), investigator.points(plain).tuple()),
-        };
-        let mut rows_values = Vec::from([(rows[0], name, points)]);
-        if let Some(free) = rows.get(1) {
-            let (o, i, c, m, name) = free_specialization(skill, investigator);
-            rows_values.push((*free, name, (o, i, c, m)));
-        }
-        for (row, name, points) in rows_values {
-            let cells = Skill::cells(row);
-            if let SpecializationCell::Input(id) = cells.specialization {
-                commands.push(value(id, name));
-            }
-            commands.push(text(cells.base, format!("{base}")));
-            commands.push(value(cells.occupation, format!("{}", points.0)));
-            commands.push(value(cells.interest, format!("{}", points.1)));
-            commands.push(value(cells.change, format!("{}", points.2)));
-            commands.push(value(cells.modifier, format!("{}", points.3)));
-            commands.push(text(cells.sum, format!("{}", skill_sum(base, points))));
-        }
-    }
-    commands
-}
-
 fn label_commands(language: Language) -> Vec<Command> {
     let mut commands: Vec<Command> =
         page::every_label(language).into_iter().map(|(id, label)| text(id, label)).collect();
@@ -429,25 +363,7 @@ fn label_commands(language: Language) -> Vec<Command> {
     commands.extend(
         SecondaryAttribute::list().iter().map(|a| text(a.dom()[0].clone(), a.display(language))),
     );
-    for skill in Skill::list() {
-        for row in skill.rows() {
-            let cells = Skill::cells(row);
-            commands.push(text(cells.name.clone(), skill.display(language)));
-            if let SpecializationCell::Hidden(id) = cells.specialization {
-                commands.push(Command::SetAttribute {
-                    id:        cells.name,
-                    attribute: Attribute::Colspan,
-                    value:     String::from("2"),
-                });
-                commands.push(Command::SetAttribute {
-                    id,
-                    attribute: Attribute::Hidden,
-                    value: String::new(),
-                });
-            }
-        }
-        commands.extend(skill.options(language).into_iter().map(|(id, name)| text(id, name)));
-    }
+    commands.extend(Skill::list().iter().flat_map(|skill| skill.draw_label(language)));
     commands
         .extend(Possession::list().iter().map(|p| text(p.dom()[0].clone(), p.display(language))));
     commands
@@ -524,7 +440,12 @@ fn sheet_commands(investigator: &Record<Investigator>, language: Language) -> Ve
         commands.push(if attribute.editable() { value(slot, shown) } else { text(slot, shown) });
     }
 
-    commands.extend(skill_commands(investigator, language));
+    commands.extend(
+        Skill::list()
+            .iter()
+            .filter(|skill| **skill != Skill::Custom)
+            .flat_map(|skill| skill.draw(investigator, language)),
+    );
 
     for entry in Backstory::list() {
         let textarea = entry.dom().swap_remove(1);
@@ -647,31 +568,6 @@ mod handler_tests {
         investigator.head.touch(946771200000);
         assert_eq!(shown(&investigator, Management::Created), Some(String::from("2000-01-01")));
         assert_eq!(shown(&investigator, Management::Modified), Some(String::from("2000-01-02")));
-    }
-
-    #[test]
-    fn a_skill_name_takes_the_column_of_a_hidden_specialization() {
-        let commands = label_commands(Language::Ja);
-        for row in Skill::list().iter().flat_map(Skill::rows) {
-            let cells = Skill::cells(row);
-            let columns: Vec<_> = commands
-                .iter()
-                .filter_map(|command| match command {
-                    Command::SetAttribute { id, attribute: Attribute::Colspan, value }
-                        if *id == cells.name =>
-                    {
-                        Some(value.as_str())
-                    }
-                    _ => None,
-                })
-                .collect();
-            let (id, expected): (_, (&[_], &[_])) = match cells.specialization {
-                SpecializationCell::Input(id) => (id, (&[], &[])),
-                SpecializationCell::Hidden(id) => (id, (&["2"], &[true])),
-            };
-            assert_eq!(columns, expected.0, "{row}");
-            assert_eq!(states(&commands, &id, Attribute::Hidden), expected.1, "{row}");
-        }
     }
 
     fn hidden_change(command: &Command) -> (bool, dom::Id) {

@@ -364,17 +364,25 @@ mod tests {
     #[test]
     fn skills_are_placed_by_name_and_specialization() {
         let sheet = imported().investigator;
-        assert_eq!(sheet.points(&Skill::Dodge).occupation, 48);
-        assert_eq!(sheet.points(&Skill::CthulhuMythos), Points::from((0, 0, 24, 0)));
-        let sword = sheet.known_specialization(&Skill::Fighting).unwrap();
+        let dodge = Skill::Dodge.project(&sheet);
+        assert_eq!(dodge[0].points.occupation, 48);
+        let mythos = Skill::CthulhuMythos.project(&sheet);
+        assert_eq!(mythos[0].points, Points::from((0, 0, 24, 0)));
+        let fighting = Skill::Fighting.project(&sheet);
+        let sword = fighting[0].specialization.unwrap();
         assert_eq!(sword.specialty, Specialty::Fighting(Fighting::Sword));
-        assert_eq!((sword.base, sword.points.occupation), (20, 60));
-        let english = sheet.custom_specialization(&Skill::LanguageOther, 0).unwrap();
-        assert_eq!((english.name.as_str(), english.points.occupation), ("English", 29));
-        assert!(sheet.custom_specialization(&Skill::LanguageOwn, 0).is_none());
-        let origami = sheet.custom_specialization(&Skill::ArtAndCraft, 0).unwrap();
-        assert_eq!((origami.name.as_str(), origami.points.interest), ("Origami", 10));
-        assert!(sheet.known_specialization(&Skill::ArtAndCraft).is_none());
+        assert_eq!((fighting[0].base, fighting[0].points.occupation), (20, 60));
+        assert!(fighting[1].specialization.is_none());
+        let other = Skill::LanguageOther.project(&sheet);
+        let english = other[0].specialization.unwrap();
+        assert_eq!((english.name.as_str(), other[0].points.occupation), ("English", 29));
+        let own = Skill::LanguageOwn.project(&sheet);
+        assert!(own[0].specialization.is_none());
+        assert_eq!(own[0].base, 80);
+        let art = Skill::ArtAndCraft.project(&sheet);
+        assert!(art[0].specialization.is_none());
+        let origami = art[1].specialization.unwrap();
+        assert_eq!((origami.name.as_str(), art[1].points.interest), ("Origami", 10));
     }
 
     #[test]

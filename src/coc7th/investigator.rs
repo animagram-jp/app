@@ -20,7 +20,10 @@ use crate::{
     Input, Language, Output,
     bit::{self, Zero},
     coc7th::{Dice, Kind, dice, page::MainSection},
-    host::dom::{Id, Tag},
+    host::{
+        Attribute, Command,
+        dom::{Id, Tag},
+    },
     object::Body,
     take,
 };
@@ -943,10 +946,6 @@ impl Points {
             + self.change as i32
             + self.modifier as i32
     }
-
-    pub fn tuple(&self) -> (u16, u16, i16, i16) {
-        (self.occupation, self.interest, self.change, self.modifier)
-    }
 }
 
 impl From<(u16, u16, i16, i16)> for Points {
@@ -1123,6 +1122,12 @@ pub struct Specialization {
     pub points:    Points,
 }
 
+impl Specialization {
+    pub fn display(&self, language: Language) -> &str {
+        if self.specialty.known() { self.specialty.display(language) } else { &self.name }
+    }
+}
+
 impl Input<'_> for Specialization {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         Some(Self {
@@ -1220,25 +1225,8 @@ impl Zero for Investigator {
 }
 
 impl Investigator {
-    pub fn points(&self, skill: &Skill) -> Points {
-        self.skills[skill.index()]
-    }
-
     pub fn points_mut(&mut self, skill: &Skill) -> &mut Points {
         &mut self.skills[skill.index()]
-    }
-
-    pub fn known_specialization(&self, skill: &Skill) -> Option<&Specialization> {
-        self.specializations.iter().find(|s| {
-            s.specialty.skill() == *skill && s.specialty.known() && s.points != Points::ZERO
-        })
-    }
-
-    pub fn custom_specialization(&self, skill: &Skill, index: usize) -> Option<&Specialization> {
-        self.specializations
-            .iter()
-            .filter(|s| s.specialty.skill() == *skill && !s.specialty.known())
-            .nth(index)
     }
 
     pub fn text(&self, entry: &Backstory) -> &str {
@@ -2430,20 +2418,28 @@ impl SecondaryAttribute {
     }
 }
 
-pub enum SpecializationCell {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkillRow<'a> {
+    pub row:            u16,
+    pub specialization: Option<&'a Specialization>,
+    pub base:           u16,
+    pub points:         Points,
+}
+
+enum SpecializationCell {
     Input(Id),
     Hidden(Id),
 }
 
-pub struct SkillCells {
-    pub name:           Id,
-    pub specialization: SpecializationCell,
-    pub base:           Id,
-    pub occupation:     Id,
-    pub interest:       Id,
-    pub change:         Id,
-    pub modifier:       Id,
-    pub sum:            Id,
+struct SkillCells {
+    name:           Id,
+    specialization: SpecializationCell,
+    base:           Id,
+    occupation:     Id,
+    interest:       Id,
+    change:         Id,
+    modifier:       Id,
+    sum:            Id,
 }
 
 impl Skill {
@@ -2484,7 +2480,7 @@ impl Skill {
         path
     }
 
-    pub fn cells(row: u16) -> SkillCells {
+    fn cells(row: u16) -> SkillCells {
         let path = Self::row_path(row);
         let cell = |column, input: bool| {
             let mut tail = Vec::from([(Tag::Td, column)]);
@@ -2515,11 +2511,99 @@ impl Skill {
         }
     }
 
-    pub fn option(row: u16, n: u16) -> Id {
+    fn option(row: u16, n: u16) -> Id {
         join(Self::row_path(row), &[(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)])
     }
 
-    pub fn options(&self, language: Language) -> Vec<(Id, String)> {
+    fn derive(&self, investigator: &Investigator) -> u16 {
+        let base = match self {
+            Self::Dodge => Characteristic::Dexterity.target(investigator).1,
+            Self::LanguageOwn => Characteristic::Education.sum(investigator),
+            _ => return self.base_percent(),
+        };
+        u16::try_from(base).unwrap_or(0)
+    }
+
+    pub fn project<'a>(&self, investigator: &'a Investigator) -> Vec<SkillRow<'a>> {
+        let (known, custom): (Vec<_>, Vec<_>) = investigator
+            .specializations
+            .iter()
+            .filter(|found| found.specialty.skill() == *self)
+            .partition(|found| found.specialty.known());
+        let mut known = known.into_iter().filter(|found| found.points != Points::ZERO);
+        let mut custom = custom.into_iter();
+        let first = if self.free_row().is_some() && *self != Self::LanguageOther {
+            known.next()
+        } else {
+            custom.next()
+        };
+        self.rows()
+            .into_iter()
+            .zip([first, custom.next()])
+            .map(|(row, specialization)| SkillRow {
+                row,
+                specialization,
+                base: specialization
+                    .map_or_else(|| self.derive(investigator), |found| u16::from(found.base)),
+                points: specialization
+                    .map_or(investigator.skills[self.index()], |found| found.points),
+            })
+            .collect()
+    }
+
+    pub fn draw(&self, investigator: &Investigator, language: Language) -> Vec<Command> {
+        let mut commands = Vec::new();
+        for SkillRow { row, specialization, base, points } in self.project(investigator) {
+            let cells = Self::cells(row);
+            if let SpecializationCell::Input(id) = cells.specialization {
+                let value = specialization.map_or("", |found| found.display(language));
+                commands.push(Command::SetValue { id, value: String::from(value) });
+            }
+            commands.extend([
+                Command::SetText { id: cells.base, value: format!("{base}") },
+                Command::SetValue {
+                    id:    cells.occupation,
+                    value: format!("{}", points.occupation),
+                },
+                Command::SetValue { id: cells.interest, value: format!("{}", points.interest) },
+                Command::SetValue { id: cells.change, value: format!("{}", points.change) },
+                Command::SetValue { id: cells.modifier, value: format!("{}", points.modifier) },
+                Command::SetText { id: cells.sum, value: format!("{}", points.sum(base)) },
+            ]);
+        }
+        commands
+    }
+
+    pub fn draw_label(&self, language: Language) -> Vec<Command> {
+        let mut commands = Vec::new();
+        for row in self.rows() {
+            let cells = Self::cells(row);
+            commands.push(Command::SetText {
+                id:    cells.name.clone(),
+                value: String::from(self.display(language)),
+            });
+            if let SpecializationCell::Hidden(id) = cells.specialization {
+                commands.extend([
+                    Command::SetAttribute {
+                        id:        cells.name,
+                        attribute: Attribute::Colspan,
+                        value:     String::from("2"),
+                    },
+                    Command::SetAttribute {
+                        id,
+                        attribute: Attribute::Hidden,
+                        value: String::new(),
+                    },
+                ]);
+            }
+        }
+        commands.extend(
+            self.options(language).into_iter().map(|(id, value)| Command::SetText { id, value }),
+        );
+        commands
+    }
+
+    fn options(&self, language: Language) -> Vec<(Id, String)> {
         let row = self.row();
         let named = |n: u16, name: &str| (Self::option(row, n), String::from(name));
         match self {
@@ -2765,7 +2849,10 @@ mod dom_tests {
     use std::fs;
 
     use super::*;
-    use crate::host::dom::{html_id, opening_tag};
+    use crate::host::{
+        dom::{html_id, opening_tag},
+        states,
+    };
 
     #[test]
     fn every_item_has_a_home_in_the_html() {
@@ -2829,6 +2916,74 @@ mod dom_tests {
                 }
             };
             assert_eq!(opening_tag(&html, &input).ends_with(" disabled"), hidden, "{row}");
+        }
+    }
+
+    #[test]
+    fn a_skill_name_takes_the_column_of_a_hidden_specialization() {
+        for skill in Skill::list() {
+            let commands = skill.draw_label(Language::Ja);
+            for row in skill.rows() {
+                let cells = Skill::cells(row);
+                let columns: Vec<_> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        Command::SetAttribute { id, attribute: Attribute::Colspan, value }
+                            if *id == cells.name =>
+                        {
+                            Some(value.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let (id, expected): (_, (&[_], &[_])) = match cells.specialization {
+                    SpecializationCell::Input(id) => (id, (&[], &[])),
+                    SpecializationCell::Hidden(id) => (id, (&["2"], &[true])),
+                };
+                assert_eq!(columns, expected.0, "{row}");
+                assert_eq!(states(&commands, &id, Attribute::Hidden), expected.1, "{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_skill_draws_the_base_and_the_sum_of_its_projection() {
+        let mut investigator = Investigator::ZERO;
+        investigator.characteristics[Characteristic::Dexterity.index()].initial = 45;
+        investigator.characteristics[Characteristic::Education.index()] =
+            Score { initial: 75, change: 5, modifier: 0 };
+        *investigator.points_mut(&Skill::Dodge) = Points::from((48, 0, 0, 0));
+        investigator.specializations.push(Specialization {
+            specialty: Specialty::Fighting(Fighting::Sword),
+            name:      String::new(),
+            base:      20,
+            points:    Points::from((60, 0, 0, 0)),
+        });
+        for (skill, specialization, base, occupation, sum) in [
+            (Skill::Dodge, None, "22", "48", "70"),
+            (Skill::Fighting, Some(Fighting::Sword.display(Language::Ja)), "20", "60", "80"),
+            (Skill::LanguageOwn, Some(""), "80", "0", "80"),
+            (Skill::Accounting, None, "5", "0", "5"),
+        ] {
+            let commands = skill.draw(&investigator, Language::Ja);
+            let shown = |id: &Id| {
+                commands.iter().find_map(|command| match command {
+                    Command::SetText { id: target, value }
+                    | Command::SetValue { id: target, value }
+                        if target == id =>
+                    {
+                        Some(value.as_str())
+                    }
+                    _ => None,
+                })
+            };
+            let cells = Skill::cells(skill.row());
+            let (SpecializationCell::Input(id) | SpecializationCell::Hidden(id)) =
+                &cells.specialization;
+            assert_eq!(shown(id), specialization, "{skill:?}");
+            assert_eq!(shown(&cells.base), Some(base), "{skill:?}");
+            assert_eq!(shown(&cells.occupation), Some(occupation), "{skill:?}");
+            assert_eq!(shown(&cells.sum), Some(sum), "{skill:?}");
         }
     }
 
