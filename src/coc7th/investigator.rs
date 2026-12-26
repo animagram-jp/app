@@ -20,7 +20,10 @@ use crate::{
     Input, Language, Output,
     bit::{self, Zero},
     coc7th::{Dice, Kind, dice, page::MainSection},
-    host::dom::{Id, Tag},
+    host::{
+        Attribute, Command,
+        dom::{Id, Tag},
+    },
     object::Body,
     take,
 };
@@ -2513,6 +2516,27 @@ impl Skill {
         }
     }
 
+    pub fn conceal_specialization(&self) -> Vec<Command> {
+        self.rows()
+            .into_iter()
+            .flat_map(|row| {
+                let cells = Self::cells(row);
+                [
+                    Command::SetAttribute {
+                        id:        cells.name,
+                        attribute: Attribute::Colspan,
+                        value:     String::from("2"),
+                    },
+                    Command::SetAttribute {
+                        id:        cells.specialization_cell,
+                        attribute: Attribute::Hidden,
+                        value:     String::new(),
+                    },
+                ]
+            })
+            .collect()
+    }
+
     pub fn option(row: u16, n: u16) -> Id {
         join(Self::row_path(row), &[(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)])
     }
@@ -2762,7 +2786,7 @@ mod dom_tests {
     use std::fs;
 
     use super::*;
-    use crate::host::dom::html_id;
+    use crate::host::dom::{html_id, opening_tag};
 
     #[test]
     fn every_item_has_a_home_in_the_html() {
@@ -2808,6 +2832,42 @@ mod dom_tests {
         assert_eq!(Management::from_number(1), Some(Management::Created));
         assert_eq!(Section::from_number(40), Some(Section::Skill));
         assert_eq!(WealthField::from_number(2), Some(WealthField::Cash));
+    }
+
+    #[test]
+    fn a_skill_is_specialized_unless_its_specialization_is_disabled_in_the_html() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        for skill in Skill::list() {
+            for row in skill.rows() {
+                let disabled =
+                    opening_tag(&html, &Skill::cells(row).specialization).ends_with(" disabled");
+                assert_eq!(skill.specialized(), !disabled, "{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_concealed_specialization_yields_its_column_to_the_name() {
+        let cells = Skill::cells(Skill::Dodge.row());
+        assert_eq!(
+            Skill::Dodge.conceal_specialization(),
+            [
+                Command::SetAttribute {
+                    id:        cells.name,
+                    attribute: Attribute::Colspan,
+                    value:     String::from("2"),
+                },
+                Command::SetAttribute {
+                    id:        cells.specialization_cell,
+                    attribute: Attribute::Hidden,
+                    value:     String::new(),
+                },
+            ]
+        );
     }
 
     #[test]
