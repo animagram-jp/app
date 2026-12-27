@@ -122,6 +122,7 @@ impl Queue {
                 self.reopen = Some(id);
                 handler.process_lost()
             }
+            Event::StoreAttached(_) => handler.process_attached(),
             Event::Persistent => handler.process_persistent(),
             Event::BestEffort => handler.process_best_effort(),
             Event::Vacancy { name } => {
@@ -263,8 +264,8 @@ mod tests {
         file_store::{FileStore, MemoryHandles},
     };
 
-    const POINTER_DOWN: u8 = 16;
-    const POINTER_UP: u8 = 18;
+    const POINTER_DOWN: u8 = 15;
+    const POINTER_UP: u8 = 17;
 
     fn new_queue() -> Queue {
         Queue::new(

@@ -1258,7 +1258,7 @@ pub mod cases {
     use alloc::boxed::Box;
 
     use super::*;
-    use crate::{Rng, VERSION};
+    use crate::{Rng, VERSION, event::store};
 
     pub const ID_LIMIT: u32 = u32::MAX;
 
@@ -1300,10 +1300,6 @@ pub mod cases {
 
     pub fn sever_record() -> Vec<u8> {
         LogRecord::set(1, b"aaa".to_vec()).to_bytes()[..7].to_vec()
-    }
-
-    pub async fn mount<S: Mount>(id: StoreId) -> S {
-        S::open(id, true).await.and_then(S::new).unwrap()
     }
 
     /// # fault injector
@@ -1496,7 +1492,7 @@ pub mod cases {
         store.chunk.set(None);
         store.close();
 
-        let reopened = mount::<S>(id).await;
+        let reopened = store::open::<S>(id).await.unwrap();
         assert_eq!(snapshot(&reopened), layout.current);
         reopened.close();
     }
@@ -1517,7 +1513,7 @@ pub mod cases {
         store.save().unwrap();
         store.close();
 
-        let reopened = mount::<S>(id).await;
+        let reopened = store::open::<S>(id).await.unwrap();
         assert_eq!(snapshot(&reopened), layout.current);
         reopened.close();
     }
@@ -1613,7 +1609,7 @@ pub mod cases {
     }
 
     async fn arrange<S: Mount>(id: StoreId, ghost: bool) -> (FaultInjector<S>, Layout) {
-        let mut store = mount::<FaultInjector<S>>(id).await;
+        let mut store = store::open::<FaultInjector<S>>(id).await.unwrap();
         apply(&mut store, &[LogRecord::set(1, b"s1".to_vec()), LogRecord::set(2, b"s2".to_vec())]);
         store.save().unwrap();
         store.compact().unwrap();
@@ -1710,7 +1706,7 @@ pub mod cases {
         }
         store.close();
 
-        let reopened = mount::<S>(id).await;
+        let reopened = store::open::<S>(id).await.unwrap();
         let seen = snapshot(&reopened);
         reopened.close();
         match afterwards {
@@ -1840,7 +1836,7 @@ pub mod cases {
                 name:    Box::leak(format!("{name}_{seed}").into_boxed_str()),
                 version: VERSION,
             };
-            let mut store = mount::<FaultInjector<S>>(id).await;
+            let mut store = store::open::<FaultInjector<S>>(id).await.unwrap();
             let mut model = Model::reopen(snapshot(&store), Vec::new());
             for step in 0..steps {
                 let context = format!("seed {seed} step {step}");
@@ -1935,7 +1931,7 @@ pub mod cases {
                         if rng.chance(30) {
                             tear(id).await;
                         }
-                        store = mount::<FaultInjector<S>>(id).await;
+                        store = store::open::<FaultInjector<S>>(id).await.unwrap();
                         model = Model::reopen(model.committed, model.ghost);
                     }
                 }
@@ -1951,8 +1947,8 @@ pub mod cases {
             StoreId { name, version: Version([255, 0, 0]) },
             StoreId { name, version: Version([0, 1, 0]) },
         ];
-        mount::<S>(ids[0]).await.close();
-        let held = mount::<S>(ids[1]).await;
+        store::open::<S>(ids[0]).await.unwrap().close();
+        let held = store::open::<S>(ids[1]).await.unwrap();
 
         assert_eq!(S::versions(name).await.unwrap(), ids.map(|id| id.version));
         assert!(S::versions(&name[1..]).await.unwrap().is_empty());
@@ -1967,7 +1963,7 @@ pub mod cases {
     /// truncated and rewritten in full.
     pub async fn pin_compact_rewrite<S: Mount>(name: &'static str) {
         let id = derive_id(name, 0);
-        let mut store = mount::<FaultInjector<S>>(id).await;
+        let mut store = store::open::<FaultInjector<S>>(id).await.unwrap();
 
         // 1. ids 1..=100 compacted: the snapshot holds them, the log is empty.
         for _ in 1..=100 {
@@ -2018,7 +2014,7 @@ pub mod cases {
         assert!(log.is_empty());
         store.close();
 
-        let reopened = mount::<S>(id).await;
+        let reopened = store::open::<S>(id).await.unwrap();
         assert_eq!(snapshot(&reopened).len(), 102);
         reopened.close();
     }
@@ -2027,7 +2023,7 @@ pub mod cases {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod memory_tests {
     use super::{cases::*, *};
-    use crate::{Rng, block_on};
+    use crate::{Rng, block_on, event::store};
 
     fn handcraft_record(operation: u8, id: u32, data: &[u8]) -> Vec<u8> {
         let mut record = Vec::new();
@@ -2169,11 +2165,11 @@ mod memory_tests {
         assert_eq!(second.file("snap"), "versions.000100.snap");
         assert_eq!(first.file("log"), "versions.000001.log");
 
-        let mut store = block_on(cases::mount::<MemoryStore>(first));
+        let mut store = block_on(store::open::<MemoryStore>(first)).unwrap();
         store.set(1, b"v1".to_vec());
         store.save().unwrap();
-        assert!(block_on(cases::mount::<MemoryStore>(second)).get(1).is_none());
-        assert_eq!(block_on(cases::mount::<MemoryStore>(first)).get(1), Some(&b"v1"[..]));
+        assert!(block_on(store::open::<MemoryStore>(second)).unwrap().get(1).is_none());
+        assert_eq!(block_on(store::open::<MemoryStore>(first)).unwrap().get(1), Some(&b"v1"[..]));
     }
 
     /// # new / pending diff
@@ -2273,7 +2269,7 @@ mod opfs_tests {
     use wasm_bindgen_test::*;
 
     use super::{cases::*, *};
-    use crate::VERSION;
+    use crate::{VERSION, event::store};
 
     wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -2338,7 +2334,7 @@ mod opfs_tests {
     async fn a_reopened_store_inherits_the_pending_diff_of_a_closed_one() {
         let id = StoreId { name: "opfs_lost", version: VERSION };
         let kept = format!("kept {}", js_sys::Date::now());
-        let mut store = mount::<OpfsStore>(id).await;
+        let mut store = store::open::<OpfsStore>(id).await.unwrap();
         store.set(1, kept.clone().into_bytes());
         let diff = store.pending();
 
@@ -2346,12 +2342,12 @@ mod opfs_tests {
         store.close();
         assert!(matches!(store.save(), Err(FileStoreError::InvalidState(_))));
 
-        let mut reopened = mount::<OpfsStore>(id).await;
+        let mut reopened = store::open::<OpfsStore>(id).await.unwrap();
         reopened.replay(diff);
         reopened.save().unwrap();
         reopened.close();
 
-        let again = mount::<OpfsStore>(id).await;
+        let again = store::open::<OpfsStore>(id).await.unwrap();
         assert_eq!(again.get(1), Some(kept.as_bytes()));
         again.close();
     }
@@ -2378,7 +2374,7 @@ mod opfs_tests {
 #[cfg(all(test, unix))]
 mod fs_tests {
     use super::{cases::*, *};
-    use crate::{VERSION, block_on};
+    use crate::{VERSION, block_on, event::store};
 
     struct Root(PathBuf);
 
@@ -2422,11 +2418,11 @@ mod fs_tests {
     fn open_accepts_nested_names_and_rejects_invalid_ones() {
         let root = Root::new("names");
         let nested = StoreId { name: "user/42/calendar", version: Version([1, 0, 0]) };
-        let mut store = block_on(mount::<FsStore>(nested));
+        let mut store = block_on(store::open::<FsStore>(nested)).unwrap();
         store.set(1, b"n".to_vec());
         store.save().unwrap();
         assert!(root.0.join("user/42/calendar.000001.log").is_file());
-        assert_eq!(block_on(mount::<FsStore>(nested)).get(1), Some(&b"n"[..]));
+        assert_eq!(block_on(store::open::<FsStore>(nested)).unwrap().get(1), Some(&b"n"[..]));
 
         for name in ["", "/etc", "a/../b", "./a", "a//b", "a b", "a.b", "日本"] {
             let id = StoreId { name, version: Version([1, 0, 0]) };
@@ -2441,7 +2437,7 @@ mod fs_tests {
     fn a_reopened_store_replays_the_log_and_cuts_a_torn_tail() {
         let _root = Root::new("reopen");
         let id = StoreId { name: "tenant", version: VERSION };
-        let mut store = block_on(mount::<FsStore>(id));
+        let mut store = block_on(store::open::<FsStore>(id)).unwrap();
         let first = store.issue_id();
         store.set(first, b"payload".to_vec());
         store.save().unwrap();
@@ -2452,7 +2448,7 @@ mod fs_tests {
         drop(store);
 
         block_on(tear_log(id));
-        let mut reopened = block_on(mount::<FsStore>(id));
+        let mut reopened = block_on(store::open::<FsStore>(id)).unwrap();
         assert_eq!(reopened.get(first), Some(&b"payload"[..]));
         assert_eq!(reopened.get(first + 1), Some(&b"second"[..]));
         let torn = reopened.size(File::Log).unwrap();
@@ -2462,7 +2458,7 @@ mod fs_tests {
         assert_eq!(reopened.size(File::Log).unwrap(), torn - sever_record().len() as u32 + record);
         drop(reopened);
 
-        let again = block_on(mount::<FsStore>(id));
+        let again = block_on(store::open::<FsStore>(id)).unwrap();
         assert_eq!(snapshot(&again).len(), 3);
     }
 

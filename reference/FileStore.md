@@ -243,6 +243,7 @@ whatwg/fs specによれば、`FileSystemSyncAccessHandle`系メソッドが投�
 - `close()`は、そのハンドルを手放すときに1度だけ呼ぶ。呼ぶのは`Handler::close`(`pagehide`)と`event::store::lost`(下記の開き直し)の2箇所で、どちらもそのstoreを以後使わない。したがって稼働中の`InvalidState`は「変更処理が原因不明で失敗した」ケース。
 - `save` / `discard` / `compact`は失敗しても`unsaved` / `deleted`を維持するので、同じ呼び出しの再試行は冪等。
 - ブラウザ側のcallerは再試行せず、storeを開き直す。`event::store::retryable`が`InvalidState`と`NoModificationAllowed`を対象とし、`event::store::failed`が`Event::StoreLost`を出す。`process_lost`が`pending()`で未保存の差分を取り出して`close()`し、workerのループ(`arena::serve_event`)が`Mount::open`を呼び直し、`process_opened`が`new`のあと`replay`で差分を積み直す。
+- handlerがstoreを持った時は、`event::store::startup`(起動時)と`event::store::opened`(開き直しの成功時)が`Event::StoreAttached`を出す。storeの中身に依る描画は`process_attached`が行う。
 - 開き直しの`Mount::open`が`NoModificationAllowed`を返す間は、`REOPEN_INTERVAL_IN_MS`(250)間隔で`REOPEN_ATTEMPTS`(40)回まで呼び直す。それ以外の失敗と、回数を使い切ったあとの失敗は`Command::Error`になり、`NoModificationAllowed`以外では`Command::Reload`も出す。
 - 回数を使い切ったあとの失敗が`NoModificationAllowed`の時は、`Queue::opened`が`Command::Vacancy`を出して、ほかのページがそのstoreを手放すのを待つ。storeを開いたページは`Command::Occupancy`を出している(起動時は`event::store::startup`、開き直しの成功時は`Queue::opened`)。名前は`event::store::tenancy`(`{name}.{version}.tenancy`)で、両方に同じものを使う。
 - `Occupancy`を出したページがすべて無くなる(閉じる、再読み込み、ほかへ移る)と、待っているページに`Event::Vacancy`が届く。`Queue`は、ページが`visible`ならすぐ開き直しに入り、`hidden`なら`visible`になるまで保留する。再読み込みしたページが、隠れているページより先にstoreを開き直せるようにするため。両方が`visible`の時は、待っていたページが先に開く。

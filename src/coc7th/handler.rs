@@ -138,14 +138,6 @@ impl<S: FileStore> Handler<S> {
         self.dialog = Some(dialog);
         commands
     }
-
-    fn close_dialog(&mut self) -> Vec<Command> {
-        self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default()
-    }
-
-    fn reset_dialog(&mut self) -> Vec<Command> {
-        self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default()
-    }
 }
 
 impl<S: Mount> Handler<S> {
@@ -178,7 +170,7 @@ impl<S: Mount> Handler<S> {
             Ok(unlocked) => unlocked,
             Err(error) => return vec![Command::Error { error }],
         };
-        let mut commands = self.close_dialog();
+        let mut commands = self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default();
         commands.push(self.draw_lock());
         commands.extend(unlocked);
         commands
@@ -272,7 +264,9 @@ impl<S: Mount> event::Handler for Handler<S> {
                     >::draw(c),
                 )
             }
-            (EventType::Close, Some(Page::Dialog)) => (vec![], self.reset_dialog()),
+            (EventType::Close, Some(Page::Dialog)) => {
+                (vec![], self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default())
+            }
             (EventType::Submit, Some(Page::Form)) => (vec![], self.submit(&event.value)),
             _ => (vec![], vec![]),
         }
@@ -293,7 +287,11 @@ impl<S: Mount> event::Handler for Handler<S> {
         (vec![], vec![])
     }
     fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>) {
-        store::opened(&mut self.investigators, &mut self.lost, opened)
+        store::opened(self.id, &mut self.investigators, &mut self.lost, opened)
+    }
+
+    fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
+        (vec![], self.option_commands())
     }
 
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -316,7 +314,6 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Appearance.number()[0] },
             { Header::Appearance.number()[1] },
         >::draw(self.color_scheme));
-        commands.extend(self.option_commands());
         commands.push(self.draw_lock());
         commands.push(Command::RemoveAttribute {
             id:        Page::Body.to_dom(),
@@ -423,7 +420,7 @@ mod handler_tests {
             CREATE_CREDENTIAL_REQUEST, GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST,
             REGISTER_REQUEST, Response, WRAPPER_REQUEST,
         },
-        file_store::{FileStoreError, MemoryStore, Mount, cases::mount},
+        file_store::{FileStoreError, MemoryStore, Mount},
         host::{Flags, FnName, KeyName, Method, dom, states},
         object::{Authentication, Created, Modified},
         time::{Zone, from_unix_timestamp_in_ms},
@@ -464,7 +461,7 @@ mod handler_tests {
         let ids = [[3, 1, 0], [5, 1, 0], [4, 2, 0]]
             .map(|version| StoreId { name, version: Version(version) });
         for id in ids {
-            mount::<S>(id).await.close();
+            store::open::<S>(id).await.unwrap().close();
         }
         let find = async |name, version| {
             <Handler<S> as event::Handler>::find(StoreId { name, version }).await.unwrap().version
@@ -517,7 +514,9 @@ mod handler_tests {
             String::new(),
         ));
         let (events, commands) = handler.initial_draw();
-        assert!(events.is_empty());
+        assert!(
+            matches!(events.as_slice(), [Event::StoreAttached(id)] if id.name == CHARACTER_STORE.name)
+        );
         let (occupancy, commands) = commands.split_first().unwrap();
         assert_eq!(*occupancy, store::occupancy(CHARACTER_STORE));
         let (texts, tail) = commands.split_at(commands.len() - 2);
@@ -535,7 +534,7 @@ mod handler_tests {
             command,
             Command::SetText { value, .. } if value == Section::Skill.display(Language::Ja)
         )));
-        let (appearance, store) = appearance.split_at(2);
+        let store = handler.process_attached().1;
         assert_eq!(
             appearance.iter().map(written).collect::<Vec<_>>(),
             [
@@ -873,7 +872,9 @@ mod handler_tests {
             "",
         );
         handler.investigator = Record::new(Investigator::ZERO);
-        let (_, commands) = handler.initial_draw();
+        let (events, _) = handler.initial_draw();
+        assert!(matches!(events.as_slice(), [Event::StoreAttached(_)]));
+        let (_, commands) = handler.process_attached();
         assert_eq!(options(&commands)[0], (1, String::from("鏖")));
         let commands = process_element(
             &mut handler,
@@ -934,6 +935,25 @@ mod handler_tests {
             ]
         ));
     }
+    #[test]
+    fn a_store_attached_again_lists_its_saved_investigators() {
+        let mut handler = ready();
+        read_sample(&mut handler);
+        process_element(
+            &mut handler,
+            EventType::Change,
+            Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+            "",
+        );
+        let disk = block_on(MemoryStore::open(CHARACTER_STORE, true)).unwrap();
+
+        handler.close();
+        handler.process_lost();
+        let (events, commands) = handler.process_opened(Ok(disk));
+        assert!(matches!(events.as_slice(), [Event::StoreAttached(_)]) && commands.is_empty());
+        assert_eq!(options(&handler.process_attached().1)[0], (1, String::from("鏖")));
+    }
+
     #[test]
     fn a_lost_store_is_replaced_and_the_pending_change_survives() {
         let mut handler = block_on(Handler::<MemoryStore>::ready(

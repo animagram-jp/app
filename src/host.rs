@@ -49,8 +49,8 @@ pub enum Command {
     SetValue { id: dom::Id, value: String },
     SetAttribute { id: dom::Id, attribute: Attribute, value: String },
     RemoveAttribute { id: dom::Id, attribute: Attribute },
-    AddClass { id: dom::Id, value: ClassName },
-    RemoveClass { id: dom::Id, value: ClassName },
+    AddClass { id: dom::Id, class: ClassName },
+    RemoveClass { id: dom::Id, class: ClassName },
     SetStyle { id: dom::Id, property: StyleProperty, value: StyleValue },
     RemoveStyle { id: dom::Id, property: StyleProperty },
     ShowModal { id: dom::Id },
@@ -205,8 +205,8 @@ pub fn states(commands: &[Command], id: &dom::Id, attribute: Attribute) -> Vec<b
 ///     Command::SetValue { id: id.clone(), value: String::new() },
 ///     Command::SetAttribute { id: id.clone(), attribute: Attribute::Hidden, value: String::new() },
 ///     Command::RemoveAttribute { id: id.clone(), attribute: Attribute::Hidden },
-///     Command::AddClass { id: id.clone(), value: ClassName::Show },
-///     Command::RemoveClass { id: id.clone(), value: ClassName::Show },
+///     Command::AddClass { id: id.clone(), class: ClassName::Show },
+///     Command::RemoveClass { id: id.clone(), class: ClassName::Show },
 ///     Command::SetStyle {
 ///         id:       id.clone(),
 ///         property: StyleProperty::Width,
@@ -286,15 +286,15 @@ impl Output for Command {
                 id.encode(frame);
                 attribute.encode(frame);
             }
-            Command::AddClass { ref id, value } => {
+            Command::AddClass { ref id, class } => {
                 frame.push(7);
                 id.encode(frame);
-                value.encode(frame);
+                class.encode(frame);
             }
-            Command::RemoveClass { ref id, value } => {
+            Command::RemoveClass { ref id, class } => {
                 frame.push(8);
                 id.encode(frame);
-                value.encode(frame);
+                class.encode(frame);
             }
             Command::SetStyle { ref id, property, ref value } => {
                 frame.push(9);
@@ -885,7 +885,6 @@ crate::enumerate! {
         ContextMenu,
         Copy,
         Cut,
-        Drop,
         FocusIn,
         FocusOut,
         Input,
@@ -1175,7 +1174,7 @@ crate::enumerate! {
 ///     ($event:expr, $($pattern:pat),+ $(,)?) => {
 ///         match $event {
 ///             $($pattern => Some(js::address(stringify!($pattern))),)+
-///             Event::Gesture(_) | Event::StoreLost(_) => None,
+///             Event::Gesture(_) | Event::StoreLost(_) | Event::StoreAttached(_) => None,
 ///         }
 ///     };
 /// }
@@ -2146,10 +2145,6 @@ mod wire_tests {
         [2, 20, 0, 0, 4, 3, 0]
     }
 
-    fn header_button_3() -> dom::Id {
-        dom::Id::new(&[(dom::Tag::Header, 0), (dom::Tag::Button, 3)])
-    }
-
     #[test]
     fn element_event_flags_are_independent_bits() {
         let event = |flags| ElementEvent {
@@ -2294,7 +2289,7 @@ mod wire_tests {
 
     #[test]
     fn commands_encode_to_their_documented_layouts() {
-        let id = header_button_3();
+        let id = dom::Id::new(&[(dom::Tag::Header, 0), (dom::Tag::Button, 3)]);
         let framed = |name: &str, tail: &[u8]| {
             let mut frame = vec![js::command(name)];
             frame.extend_from_slice(tail);
@@ -2320,7 +2315,7 @@ mod wire_tests {
             with_id("SET_ATTRIBUTE", &[9, 0, 1, 0, b'x'])
         );
         assert_eq!(
-            encode(Command::AddClass { id: id.clone(), value: ClassName::Show }),
+            encode(Command::AddClass { id: id.clone(), class: ClassName::Show }),
             with_id("ADD_CLASS", &[2, 0])
         );
         assert_eq!(

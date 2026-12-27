@@ -45,6 +45,7 @@ pub enum Event {
     Timeout(u32),
     Response(Response),
     StoreLost(StoreId),
+    StoreAttached(StoreId),
     Persistent,
     BestEffort,
     Vacancy {
@@ -320,6 +321,10 @@ pub trait Handler: Sized {
     }
 
     fn process_opened(&mut self, _opened: Opened<Self::Store>) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
 
@@ -691,6 +696,7 @@ pub mod store {
     }
 
     pub fn opened<S: FileStore>(
+        id: StoreId,
         store: &mut Option<S>,
         lost: &mut Vec<(u32, Option<Vec<u8>>)>,
         opened: Opened<S>,
@@ -699,7 +705,7 @@ pub mod store {
             Ok(mut reopened) => {
                 reopened.replay(take(lost));
                 *store = Some(reopened);
-                (vec![], vec![])
+                (vec![Event::StoreAttached(id)], vec![])
             }
             Err(error) => {
                 let reload = !matches!(error, FileStoreError::NoModificationAllowed(_));
@@ -727,7 +733,7 @@ pub mod store {
             _ => None,
         });
         match failures.next() {
-            None => (vec![], vec![occupancy(id)]),
+            None => (vec![Event::StoreAttached(id)], vec![occupancy(id)]),
             Some(first) if retryable(first) || failures.any(retryable) => {
                 (vec![Event::StoreLost(id)], vec![])
             }
@@ -808,11 +814,11 @@ pub mod store {
             let broken = || failed(FileStoreError::Unsupported(String::new()));
 
             let (events, commands) = startup(ID, &[]);
-            assert!(events.is_empty());
+            assert!(matches!(events[..], [Event::StoreAttached(id)] if id.name == ID.name));
             assert_eq!(commands, [occupancy(ID)]);
 
             let (events, commands) = startup(ID, &[Error::Frame(FrameError::Decode)]);
-            assert!(events.is_empty());
+            assert!(matches!(events[..], [Event::StoreAttached(id)] if id.name == ID.name));
             assert_eq!(commands, [occupancy(ID)]);
 
             for errors in [vec![busy()], vec![broken(), busy()], vec![busy(), broken()]] {
@@ -1145,11 +1151,6 @@ pub mod gesture {
         #[must_use]
         pub const fn origin(&self) -> Option<&ElementEvent> {
             self.origin.as_ref()
-        }
-
-        #[must_use]
-        pub const fn is_down(&self) -> bool {
-            self.is_down
         }
 
         #[must_use]

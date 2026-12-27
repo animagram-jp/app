@@ -166,16 +166,16 @@ class Command {
                 break;
             }
             case Command.IDENTIFIER.SET_ATTRIBUTE: {
-                const name = find_name(ATTRIBUTE, u16.decode(frame));
-                set_attribute(element, name, str.decode(frame));
+                const attribute = find_name(ATTRIBUTE, u16.decode(frame));
+                set_attribute(element, attribute, str.decode(frame));
                 break;
             }
             case Command.IDENTIFIER.REMOVE_ATTRIBUTE: remove_attribute(element, find_name(ATTRIBUTE, u16.decode(frame))); break;
             case Command.IDENTIFIER.ADD_CLASS: element.classList.add(find_name(CLASS_NAME, u16.decode(frame))); break;
             case Command.IDENTIFIER.REMOVE_CLASS: element.classList.remove(find_name(CLASS_NAME, u16.decode(frame))); break;
             case Command.IDENTIFIER.SET_STYLE: {
-                const name = find_name(STYLE_PROPERTY, u16.decode(frame));
-                element.style.setProperty(name, style_value.decode(frame));
+                const property = find_name(STYLE_PROPERTY, u16.decode(frame));
+                element.style.setProperty(property, style_value.decode(frame));
                 break;
             }
             case Command.IDENTIFIER.REMOVE_STYLE: element.style.removeProperty(find_name(STYLE_PROPERTY, u16.decode(frame))); break;
@@ -358,7 +358,6 @@ const EVENT_TYPE = [
     "contextmenu",
     "copy",
     "cut",
-    "drop",
     "focusin",
     "focusout",
     "input",
