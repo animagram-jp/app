@@ -80,6 +80,7 @@ fn fletcher32(data: &[u8]) -> u32 {
 enum Operation {
     Set,
     Delete,
+    Commit,
 }
 
 /// One decoded record of the snapshot/log (layout in module docs).
@@ -96,6 +97,9 @@ impl LogRecord {
     fn delete(id: u32) -> Self {
         Self { operation: Operation::Delete, id, data: Vec::new() }
     }
+    fn commit() -> Self {
+        Self { operation: Operation::Commit, id: 0, data: Vec::new() }
+    }
 
     /// Serialize, trailing checksum included.
     fn to_bytes(&self) -> Vec<u8> {
@@ -104,6 +108,7 @@ impl LogRecord {
         header[0] = match self.operation {
             Operation::Set => 1,
             Operation::Delete => 2,
+            Operation::Commit => 3,
         };
         header[1..5].copy_from_slice(&self.id.to_le_bytes());
         header[5..9].copy_from_slice(&length.to_le_bytes());
@@ -126,6 +131,7 @@ impl LogRecord {
         let operation = match buffer[0] {
             1 => Operation::Set,
             2 => Operation::Delete,
+            3 => Operation::Commit,
             _ => return None,
         };
         let id = u32::from_le_bytes(buffer[1..5].try_into().unwrap());
@@ -145,29 +151,29 @@ impl LogRecord {
 }
 
 /// Replay `log` into `memory`, applying set/delete in order, and return the
-/// number of bytes consumed — the length of the maximal valid record prefix.
-/// Replay stops at the first undecodable record: a partially applied prefix
-/// is the accepted result, and everything past the returned offset is torn
-/// or corrupt garbage the caller may cut off.
+/// number of bytes consumed.
+/// Replay stops at the first undecodable record: everything past the
+/// returned offset is torn or corrupt garbage the caller may cut off.
 fn apply_log(memory: &mut BTreeMap<u32, Vec<u8>>, log: &[u8]) -> usize {
+    let mut committed = 0;
     let mut shift = 0;
-    while shift < log.len() {
-        match LogRecord::from_bytes(&log[shift..]) {
-            Some((record, consumed)) => {
-                match record.operation {
-                    Operation::Set => {
-                        memory.insert(record.id, record.data);
-                    }
-                    Operation::Delete => {
-                        memory.remove(&record.id);
-                    }
-                }
-                shift += consumed;
-            }
-            None => break, // torn or corrupt record — the valid log ends here
+    let mut batch = Vec::new();
+    while let Some((record, consumed)) = LogRecord::from_bytes(&log[shift..]) {
+        shift += consumed;
+        if record.operation != Operation::Commit {
+            batch.push(record);
+            continue;
         }
+        for LogRecord { operation, id, data } in batch.drain(..) {
+            if operation == Operation::Set {
+                memory.insert(id, data);
+            } else {
+                memory.remove(&id);
+            }
+        }
+        committed = shift;
     }
-    shift
+    committed
 }
 
 /// Rebuild the RAM index: replay the snapshot, then the log on top. Returns
@@ -290,6 +296,9 @@ impl IdSet {
     fn clear(&mut self) {
         self.0.clear()
     }
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
     #[cfg(test)]
     fn len(&self) -> usize {
         self.0.len()
@@ -397,6 +406,26 @@ impl StoreId {
         let (version, _) = file.strip_prefix(name)?.strip_prefix('.')?.rsplit_once('.')?;
         parse(version.as_bytes())
     }
+
+    pub fn versions_in<'a>(name: &str, files: impl Iterator<Item = &'a str>) -> Vec<Version> {
+        let mut versions: Vec<Version> =
+            files.filter_map(|file| Self::version_in(name, file)).collect();
+        versions.sort();
+        versions.dedup();
+        versions
+    }
+
+    /// ```
+    /// # use app::{Version, file_store::StoreId};
+    /// let id = StoreId { name: "calendar", version: Version([2, 1, 0]) };
+    /// let found = |versions: &[Version]| id.find(versions).version;
+    /// assert_eq!(found(&[Version([0, 1, 0]), Version([5, 1, 0])]), Version([5, 1, 0]));
+    /// assert_eq!(found(&[Version([9, 0, 0]), Version([0, 2, 0])]), Version([2, 1, 0]));
+    /// ```
+    pub fn find(self, versions: &[Version]) -> Self {
+        let found = versions.iter().filter(|version| version.0[1..] == self.version.0[1..]).max();
+        Self { version: found.copied().unwrap_or(self.version), ..self }
+    }
 }
 
 pub trait FileStore: Sized {
@@ -450,6 +479,22 @@ pub trait FileStore: Sized {
         let index = self.index_mut();
         index.next_id += 1;
         index.next_id
+    }
+
+    /// ```
+    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
+    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// store.set(1, b"v".to_vec());
+    /// assert!(!store.is_saved());
+    /// store.save()?;
+    /// assert!(store.is_saved());
+    /// store.delete(1);
+    /// assert!(!store.is_saved());
+    /// # Ok::<(), app::file_store::FileStoreError>(())
+    /// ```
+    fn is_saved(&self) -> bool {
+        let index = self.index();
+        index.unsaved.is_empty() && index.deleted.is_empty()
     }
 
     fn pending(&self) -> Vec<(u32, Option<Vec<u8>>)> {
@@ -566,6 +611,9 @@ pub trait FileStore: Sized {
         for &id in &deleted_ids {
             batch.extend_from_slice(&LogRecord::delete(id).to_bytes());
         }
+        if !batch.is_empty() {
+            batch.extend_from_slice(&LogRecord::commit().to_bytes());
+        }
         let log_end = index.log_end;
 
         // Precondition repair: anything past the flush-confirmed end is torn
@@ -672,10 +720,13 @@ pub trait FileStore: Sized {
         let log_end = self.index().log_end;
         let (committed, _) = build_memory(&snapshot_bytes, self.index().confirmed(&log_bytes)?);
 
-        let image: Vec<u8> = committed
+        let mut image: Vec<u8> = committed
             .iter()
             .flat_map(|(&id, data)| LogRecord::set(id, data.clone()).to_bytes())
             .collect();
+        if !image.is_empty() {
+            image.extend_from_slice(&LogRecord::commit().to_bytes());
+        }
 
         // 0. Precondition repair, as in `save`.
         if log_bytes.len() as u32 > log_end {
@@ -716,11 +767,7 @@ pub trait Mount: FileStore {
     fn versions(name: &str) -> impl Future<Output = Result<Vec<Version>, FileStoreError>> {
         async move {
             let names = Self::names().await?;
-            let mut versions: Vec<Version> =
-                names.iter().filter_map(|file| StoreId::version_in(name, file)).collect();
-            versions.sort();
-            versions.dedup();
-            Ok(versions)
+            Ok(StoreId::versions_in(name, names.iter().map(String::as_str)))
         }
     }
 }
@@ -1009,7 +1056,31 @@ pub struct FsStore {
 }
 
 #[cfg(unix)]
+fn read_names(directory: &Path) -> Result<Vec<String>, FileStoreError> {
+    let entries = match fs::read_dir(directory) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(|error| classify_io("read_dir", error))?,
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| classify_io("read_dir", error))?;
+        names.extend(entry.file_name().into_string());
+    }
+    names.sort();
+    Ok(names)
+}
+
+#[cfg(unix)]
 impl FsStore {
+    pub fn versions(root: &Path, name: &str) -> Result<Vec<Version>, FileStoreError> {
+        let (directory, name) = match name.rsplit_once('/') {
+            Some((directory, name)) => (root.join(directory), name),
+            None => (root.to_path_buf(), name),
+        };
+        let names = read_names(&directory)?;
+        Ok(StoreId::versions_in(name, names.iter().map(String::as_str)))
+    }
+
     pub fn open(root: &Path, id: StoreId, create: bool) -> Result<FsHandles, FileStoreError> {
         let snapshot = Self::open_file(&locate(root, id, "snap")?, create)?;
         let log = Self::open_file(&locate(root, id, "log")?, create)?;
@@ -1089,14 +1160,7 @@ impl Mount for FsStore {
     }
 
     fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
-        ready(ROOT.with(|root| {
-            let entries = fs::read_dir(root.borrow().as_ref().unwrap())
-                .map_err(|error| classify_io("read_dir", error))?;
-            let mut names: Vec<String> =
-                entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok()).collect();
-            names.sort();
-            Ok(names)
-        }))
+        ready(ROOT.with(|root| read_names(root.borrow().as_ref().unwrap())))
     }
 }
 
@@ -1184,6 +1248,15 @@ impl FileStore for MemoryStore {
 }
 
 impl MemoryStore {
+    pub fn versions(name: &str) -> Vec<Version> {
+        #[cfg(test)]
+        let versions = DISKS
+            .with(|disks| StoreId::versions_in(name, disks.borrow().keys().map(String::as_str)));
+        #[cfg(not(test))]
+        let versions = StoreId::versions_in(name, [].into_iter());
+        versions
+    }
+
     pub fn handles(id: StoreId, create: bool) -> Result<MemoryHandles, FileStoreError> {
         let key = id.file("mem");
         #[cfg(test)]
@@ -1220,6 +1293,22 @@ impl Mount for MemoryStore {
 
 #[cfg(test)]
 impl MemoryHandles {
+    pub fn duplicate(&self) -> Self {
+        let copy = |file: &MemoryFile| {
+            let state = MemoryFileState { bytes: file.0.borrow().bytes.clone() };
+            MemoryFile(Rc::new(RefCell::new(state)), Cell::new(false))
+        };
+        Self { snapshot: copy(&self.snapshot), log: copy(&self.log) }
+    }
+
+    pub fn log_size(&self) -> usize {
+        self.log.0.borrow().bytes.len()
+    }
+
+    pub fn cut_log(&self, size: usize) {
+        self.log.0.borrow_mut().bytes.truncate(size);
+    }
+
     pub fn count_committed(&self) -> usize {
         let snapshot = self.snapshot.0.borrow();
         let log = self.log.0.borrow();
@@ -1229,6 +1318,10 @@ impl MemoryHandles {
 
 #[cfg(test)]
 impl Index {
+    pub fn log_end(&self) -> usize {
+        self.log_end as usize
+    }
+
     pub fn count_pending(&self) -> usize {
         self.unsaved.len() + self.deleted.len()
     }
@@ -1281,6 +1374,7 @@ pub mod cases {
             match record.operation {
                 Operation::Set => state.insert(record.id, record.data.clone()),
                 Operation::Delete => state.remove(&record.id),
+                Operation::Commit => None,
             };
         }
     }
@@ -1290,6 +1384,7 @@ pub mod cases {
             match record.operation {
                 Operation::Set => store.set(record.id, record.data.clone()),
                 Operation::Delete => store.delete(record.id),
+                Operation::Commit => {}
             }
         }
     }
@@ -1581,20 +1676,15 @@ pub mod cases {
     impl Layout {
         /// States a reopen may legitimately show after a crash inside `method`.
         fn admit(&self, method: Method) -> Vec<BTreeMap<u32, Vec<u8>>> {
-            let prefixes = |records: &[LogRecord]| -> Vec<BTreeMap<u32, Vec<u8>>> {
-                (0..=records.len())
-                    .map(|keep| {
-                        let mut state = self.committed.clone();
-                        replay(&mut state, &records[..keep]);
-                        state
-                    })
-                    .collect()
+            let whole = |records: &[LogRecord]| {
+                let mut state = self.committed.clone();
+                replay(&mut state, records);
+                state
             };
-            // Atomicity is per record: any prefix of an unconfirmed batch may
-            // be visible, and the ghost may still be there if the cut never ran.
-            let mut allowed = prefixes(&self.ghost);
+            // The ghost may still be there if the cut never ran.
+            let mut allowed = vec![self.committed.clone(), whole(&self.ghost)];
             if matches!(method, Method::Save) {
-                allowed.extend(prefixes(&self.batch));
+                allowed.push(whole(&self.batch));
             }
             allowed
         }
@@ -2060,11 +2150,12 @@ mod memory_tests {
             handcraft_record(1, 42, b"hello")
         );
         assert_eq!(LogRecord::delete(7).to_bytes(), handcraft_record(2, 7, b""));
+        assert_eq!(LogRecord::commit().to_bytes(), handcraft_record(3, 0, b""));
     }
 
     #[test]
     fn records_with_unassigned_operations_are_rejected() {
-        for operation in [0u8, 3, 4, 0x80, 0xFF] {
+        for operation in [0u8, 4, 5, 0x80, 0xFF] {
             assert!(
                 LogRecord::from_bytes(&handcraft_record(operation, 0, b"")).is_none(),
                 "operation {operation}"
@@ -2094,31 +2185,32 @@ mod memory_tests {
 
     /// # replay
     #[test]
-    fn replay_keeps_every_record_before_the_first_damage() {
+    fn replay_keeps_every_batch_before_the_first_damage() {
         for seed in 0..300 {
             let mut rng = Rng::new(seed);
-            let snapshot_records = fuzz_records(&mut rng);
-            let log_records = fuzz_records(&mut rng);
+            let mut snapshot_records = fuzz_records(&mut rng);
+            snapshot_records.push(LogRecord::commit());
+            let batches: Vec<Vec<LogRecord>> = (0..rng.below(4))
+                .map(|_| {
+                    let mut batch = fuzz_records(&mut rng);
+                    batch.push(LogRecord::commit());
+                    batch
+                })
+                .collect();
             let snapshot_bytes = encode(&snapshot_records);
-            let log = encode(&log_records);
+            let mut log = Vec::new();
             let mut ends = Vec::new();
-            let mut end = 0;
-            for record in &log_records {
-                end += record.to_bytes().len();
-                ends.push(end);
+            for batch in &batches {
+                log.extend(encode(batch));
+                ends.push(log.len());
             }
             let expect = |complete: usize| {
                 let mut state = BTreeMap::new();
                 replay(&mut state, &snapshot_records);
-                replay(&mut state, &log_records[..complete]);
+                batches[..complete].iter().for_each(|batch| replay(&mut state, batch));
                 (state, if complete == 0 { 0 } else { ends[complete - 1] })
             };
 
-            assert_eq!(
-                build_memory(&snapshot_bytes, &log),
-                expect(log_records.len()),
-                "seed {seed}"
-            );
             for cut in 0..=log.len() {
                 let complete = ends.iter().filter(|&&end| end <= cut).count();
                 assert_eq!(
@@ -2434,6 +2526,23 @@ mod fs_tests {
     }
 
     #[test]
+    fn the_versions_of_a_nested_name_are_those_of_its_own_directory() {
+        let _root = Root::new("nested_versions");
+        let versions =
+            |name| ROOT.with(|root| FsStore::versions(root.borrow().as_ref().unwrap(), name));
+        assert_eq!(versions("user/42/calendar"), Ok(vec![]));
+        for (name, version) in [
+            ("user/42/calendar", Version([3, 1, 0])),
+            ("user/42/calendar", Version([1, 1, 0])),
+            ("user/43/calendar", Version([2, 1, 0])),
+            ("user/42/calendar_2", Version([4, 1, 0])),
+        ] {
+            block_on(store::open::<FsStore>(StoreId { name, version })).unwrap();
+        }
+        assert_eq!(versions("user/42/calendar"), Ok(vec![Version([1, 1, 0]), Version([3, 1, 0])]));
+    }
+
+    #[test]
     fn a_reopened_store_replays_the_log_and_cuts_a_torn_tail() {
         let _root = Root::new("reopen");
         let id = StoreId { name: "tenant", version: VERSION };
@@ -2454,7 +2563,8 @@ mod fs_tests {
         let torn = reopened.size(File::Log).unwrap();
         reopened.set(first + 2, b"third".to_vec());
         reopened.save().unwrap();
-        let record = LogRecord::set(first + 2, b"third".to_vec()).to_bytes().len() as u32;
+        let batch = [LogRecord::set(first + 2, b"third".to_vec()), LogRecord::commit()];
+        let record = batch.iter().map(|record| record.to_bytes().len() as u32).sum::<u32>();
         assert_eq!(reopened.size(File::Log).unwrap(), torn - sever_record().len() as u32 + record);
         drop(reopened);
 

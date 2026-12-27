@@ -108,7 +108,9 @@ fn status(error: &Error) -> u16 {
         }
         Error::Session(_) => STATUS_INTERNAL_SERVER_ERROR,
         Error::Meet(MeetError::Full(_)) => STATUS_CONFLICT,
-        Error::Sync(SyncError::Record(_) | SyncError::Store(_)) => STATUS_INTERNAL_SERVER_ERROR,
+        Error::Sync(SyncError::Record(_) | SyncError::Store(_) | SyncError::Random(_)) => {
+            STATUS_INTERNAL_SERVER_ERROR
+        }
         _ => STATUS_BAD_REQUEST,
     }
 }

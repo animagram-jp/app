@@ -24,7 +24,7 @@ use crate::{
     event::store,
     file_store::FileStore,
     object::{self, Conflict, Merged, ObjectError, Record},
-    parse,
+    parse, sync,
     time::{Day, Length, Month, Stamp, Unit, YEARS, Year, days_in_month},
 };
 
@@ -62,7 +62,7 @@ pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
 }
 
 pub fn check(store: &impl FileStore) -> Result<(), CalendarError> {
-    for (id, bytes) in store.range(0, u32::MAX) {
+    for (id, bytes) in store.range(0, u32::MAX).filter(|(_, bytes)| !sync::is_state(bytes)) {
         let decoded = match bytes.first().map(|&kind| Kind::from(kind)) {
             Some(Kind::Tag) => parse::<Record<Tag>>(bytes).is_some(),
             Some(Kind::Appointment) => parse::<Record<Appointment>>(bytes).is_some(),
@@ -208,7 +208,7 @@ mod tests {
         let [_, minor, major] = handler::STORE.version.0;
         assert_eq!(
             ([major, minor], bytes.len(), crate::digest(&bytes)),
-            ([0, 0], 172, 15_730_566_782_265_727_145)
+            ([0, 1], 172, 15_730_566_782_265_727_145)
         );
         let chosen = Conflict {
             subject:     Identifier(5u128.to_le_bytes()),
@@ -223,7 +223,7 @@ mod tests {
         let bytes = [Record::new(chosen).to_bytes(), Record::new(deleted).to_bytes()].concat();
         assert_eq!(
             ([major, minor], bytes.len(), crate::digest(&bytes)),
-            ([0, 0], 243, 6_944_224_887_717_130_177)
+            ([0, 1], 244, 979_536_995_741_491_616)
         );
     }
 
@@ -412,11 +412,9 @@ mod tests {
             merge(ancestor.as_deref(), local.as_deref(), remote.as_deref(), LATER).unwrap();
         (
             merged.record.map(|bytes| parse(&bytes).unwrap()),
-            merged.conflict.map(|(identifier, bytes)| {
-                let record: Record<Conflict<Appointment>> = parse(&bytes).unwrap();
-                assert_eq!(record.head.get::<Identifier>(), identifier);
-                record.body
-            }),
+            merged
+                .conflict
+                .map(|bytes| parse::<Record<Conflict<Appointment>>>(&bytes).unwrap().body),
         )
     }
 
@@ -606,13 +604,13 @@ mod tests {
         let (earlier, later) = (rewrite(&ancestor, EARLIER, 13), rewrite(&ancestor, LATER, 14));
         let bytes = [&ancestor, &earlier, &later].map(Output::to_bytes);
         let merged = merge(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER).unwrap();
-        let (_, conflict) = merged.conflict.unwrap();
+        let conflict = merged.conflict.unwrap();
         let again = merge(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER).unwrap();
         let identifier = |bytes: &[u8]| -> Identifier {
             parse::<Record<Conflict<Appointment>>>(bytes).unwrap().head.get()
         };
         assert_ne!(identifier(&conflict), Identifier::ZERO);
-        assert_ne!(identifier(&conflict), identifier(&again.conflict.unwrap().1));
+        assert_ne!(identifier(&conflict), identifier(&again.conflict.unwrap()));
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         let (subject, id) = (store.issue_id(), store.issue_id());
         store.set(subject, merged.record.unwrap());

@@ -161,6 +161,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | 固定長`[u8; N]` | - |
 | `str, [u8]` | `[bytes: u16][u8; bytes]` |
 | `[T; count]` | `[count: u16][T; count]` |
+| `Option<T>` | `[0: u8]`または`[1: u8][T]` |
 | `(A, B, C)` | `[A][B][C]` |
 | `lib.rs::Error` | `[depth: u8][identifier: u16; depth][detail: str]` |
 | `host::Command::Error` | `[Command.IDENTIFIER.ERROR: u8][lib.rs::Error]` |
@@ -181,7 +182,7 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 | 8 | Session | server | 1 Random, 2 Frame, 3 Store, 4 Record |
 | 9 | Account | server | 1 Email, 2 Protocol, 3 WrappedRoot, 4 NotAllowed, 5 AlreadyRegistered, 6 Unauthorized, 7 Record, 8 Store, 9 Identity, 10 Full |
 | 10 | Meet | meet | 2 Payload, 3 SelfAddressed, 4 Full |
-| 11 | Sync | sync | 2 Store, 3 Record, 4 Ciphertext |
+| 11 | Sync | sync | 2 Store, 3 Record, 4 Ciphertext, 5 Random |
 
 # Source files
 
@@ -213,9 +214,9 @@ Directoryの空欄は、上の行と同じ。
 | src/ | server/ | [Server.md](./reference/Server.md). feature `meet, sync`, feature `server`: `account, queue, event, handler, host, http, session, Principal, Action, Resource, authorize`. |
 | | meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. 端末側の接続管理`Meet::{start, offer, discard, send, is_open, process_timeout, process_response, process_connection}`と`Notice`。signalの符号化と復号(`Signal`, `decode`)、メッセージの分割と連結(`split`, `Assembly`)。 |
 | src/server/ | meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. P2P シグナリングのワイヤ(`Kind` / `Signal` と poll の encode)。feature `server` ではサーバー側の `Board`(`target` ごとの待ち行列、寿命、在席)を含む. |
-| src/ | sync.rs | [Server.md](./reference/Server.md). feature `sync`. 端末側の同期の状態`Replica::{set, get, base, since, request, respond}`と`Request`、`Standing`。 |
-| src/server/ | sync.rs | feature `sync`. 同期レコードのワイヤ(`Record, Entry, Flags, Status, Outcome` と pull / push の encode、decode)。feature `server` ではサーバー側の `Collection<S>`(`identifier` と `version` の索引、`pull` の分割、`push` の版照合)を含む. |
-| | account.rs | feature `server`。`Record`(`email, wrappers, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root`)と `Account<S>`(有効化、ログイン、パスワード変更、wrapperの追加)。`parse_allowlist`. |
+| src/ | sync.rs | [Server.md](./reference/Server.md). feature `sync`. `FileStore`上の端末側の同期`Replica::{request, respond, reset, user, blocked}`と、`Request`、`Dispatch`、`Standing`、暗号とマージを渡す`trait Codec`。同期の状態のレコードを見分ける`is_state`。 |
+| src/server/ | sync.rs | feature `sync`. 同期レコードのワイヤ(`Record, Entry, Flags, Status, Outcome` と pull / push の encode、decode)。feature `server` ではサーバー側の `Collection<S>`(`identifier` と `version` の索引、`epoch`、`pull` の分割、`push` の版照合)を含む. |
+| | account.rs | feature `server`。`User`(`object::Body`を実装する。`email, wrappers, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root`)と `Account<S>`(有効化、ログイン、パスワード変更、wrapperの追加)。`parse_allowlist`. |
 | | http.rs | feature `server`。HTTP/1.1 の厳格な部分集合。`frame` がバッファから1リクエストの長さと keep-alive を区切る(不完全なら `None`、上限超過と区切れないものは `HttpError`)。`Message` の `Input`(メソッド、パス、ヘッダ、本文)と `Response` の `Output`。 |
 | | queue.rs | feature `server`。`Queue<S: Open>`。events と commands の2つのキューを持つ。`process` が1フレームを `Event::Request` に decode し(失敗は `Command::reject`)、`run` が events を消費するまで `dispatch` を繰り返す。`Request::Session` は `Handler::admit`(認証と認可)が `Event::Session`(`session` を持つ)として積み直し、`dispatch` が `Handler::process_*` へ移譲する。`process_*` は client と同じ `(Vec<Event>, Vec<Command>)` を返す。 |
 | | event.rs | feature `server`。`Event`(`Request { cookie, request } / Session { session, request } / Maintain`)、`Credential`、`Request`(`Health / Activate / Issue / Revoke / Session`)。`Event::decode` は `Message` のメソッドとパスで variant を決め、本文を wire format で読む。`cookie` は Cookie ヘッダの値で、無ければ 0...0。失敗は `None`。 |

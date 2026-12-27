@@ -261,13 +261,7 @@ impl<B: Merge> Input<'_> for Conflict<B> {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         let subject = Identifier::decode(input)?;
         let items = Vec::<u8>::decode(input)?.into_iter().map(B::Item::from).collect();
-        let alternative = if input.first() == Some(&0) {
-            u8::decode(input)?;
-            None
-        } else {
-            Some(Record::decode(input)?)
-        };
-        Some(Self { subject, items, alternative })
+        Some(Self { subject, items, alternative: Option::decode(input)? })
     }
 }
 
@@ -276,10 +270,7 @@ impl<B: Merge> Output for Conflict<B> {
         self.subject.encode(output);
         let items: Vec<u8> = self.items.iter().map(|&item| item.into()).collect();
         items.encode(output);
-        match &self.alternative {
-            Some(alternative) => alternative.encode(output),
-            None => 0u8.encode(output),
-        }
+        self.alternative.encode(output);
     }
 }
 
@@ -330,7 +321,7 @@ impl<B: Merge> Record<B> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Merged {
     pub record:   Option<Vec<u8>>,
-    pub conflict: Option<(Identifier, Vec<u8>)>,
+    pub conflict: Option<Vec<u8>>,
 }
 
 pub fn merge<B: Merge>(
@@ -350,7 +341,7 @@ pub fn merge<B: Merge>(
             let mut record = Record::new(conflict);
             record.head.set(new_identifier(now_in_ms));
             record.head.stamp(now_in_ms);
-            (record.head.get(), record.to_bytes())
+            record.to_bytes()
         }),
     })
 }

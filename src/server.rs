@@ -21,7 +21,7 @@ pub mod session;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Principal {
-    pub user:   u32,
+    pub user:   crate::object::Identifier,
     pub device: u16,
 }
 
@@ -33,8 +33,8 @@ pub enum Action {
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub enum Resource {
-    Account(u32),
-    Store { user: u32, name: alloc::string::String },
+    Account(crate::object::Identifier),
+    Store { user: crate::object::Identifier, name: alloc::string::String },
     Peer(u64),
 }
 
@@ -48,6 +48,11 @@ pub fn authorize(principal: &Principal, action: Action, resource: &Resource) -> 
 pub trait Open: crate::file_store::FileStore {
     type Root;
 
+    fn versions(
+        root: &Self::Root,
+        name: &str,
+    ) -> Result<alloc::vec::Vec<crate::Version>, crate::file_store::FileStoreError>;
+
     fn open(
         root: &Self::Root,
         id: crate::file_store::StoreId,
@@ -58,6 +63,13 @@ pub trait Open: crate::file_store::FileStore {
 #[cfg(all(feature = "server", unix))]
 impl Open for crate::file_store::FsStore {
     type Root = std::path::PathBuf;
+
+    fn versions(
+        root: &Self::Root,
+        name: &str,
+    ) -> Result<alloc::vec::Vec<crate::Version>, crate::file_store::FileStoreError> {
+        Self::versions(root, name)
+    }
 
     fn open(
         root: &Self::Root,
@@ -71,6 +83,13 @@ impl Open for crate::file_store::FsStore {
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 impl Open for crate::file_store::MemoryStore {
     type Root = ();
+
+    fn versions(
+        _: &Self::Root,
+        name: &str,
+    ) -> Result<alloc::vec::Vec<crate::Version>, crate::file_store::FileStoreError> {
+        Ok(Self::versions(name))
+    }
 
     fn open(
         _: &Self::Root,

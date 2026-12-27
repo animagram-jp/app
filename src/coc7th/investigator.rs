@@ -3439,7 +3439,7 @@ mod record_tests {
         let [_, minor, major] = CHARACTER_STORE.version.0;
         assert_eq!(
             ([major, minor], record.to_bytes().len(), digest(&record.to_bytes())),
-            ([0, 0], 435, 15_916_452_930_583_874_551)
+            ([0, 1], 435, 15_916_452_930_583_874_551)
         );
     }
 

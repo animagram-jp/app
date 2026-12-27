@@ -27,7 +27,7 @@ use crate::{
     Error, FrameError, Input, Output,
     credential::{self, CredentialError, KEY_LENGTH, Key, PASSKEY_PROTOCOL, PRF_SALT, PROTOCOL},
     host::Method,
-    object::Form,
+    object::{Form, Identifier},
     vault::{self, Root, VaultError},
 };
 
@@ -158,7 +158,7 @@ enum Ceremony {
 
 #[cfg(feature = "vault")]
 pub struct Session {
-    pub user:   u32,
+    pub user:   Identifier,
     pub device: u16,
     pub peer:   u64,
     root:       Root,
@@ -196,7 +196,7 @@ fn read_session(body: &[u8], wrap_key: &Key) -> Result<Session, Error> {
     let mut rest = body;
     let decoded = (|| {
         let decoded = (
-            u32::decode(&mut rest)?,
+            Identifier::decode(&mut rest)?,
             u16::decode(&mut rest)?,
             u64::decode(&mut rest)?,
             <&[u8]>::decode(&mut rest)?,
@@ -251,14 +251,7 @@ pub trait Handler: Sized {
     where
         Self::Store: Mount,
     {
-        async move {
-            let versions = <Self::Store as Mount>::versions(id.name).await?;
-            let version = versions
-                .into_iter()
-                .rfind(|version| version.0[1..] == id.version.0[1..])
-                .unwrap_or(id.version);
-            Ok(StoreId { version, ..id })
-        }
+        async move { Ok(id.find(&<Self::Store as Mount>::versions(id.name).await?)) }
     }
     fn ready(
         viewport_width_in_px: f64,

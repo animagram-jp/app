@@ -33,7 +33,7 @@ use crate::{
         self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
         ToastPart, new_identifier,
     },
-    parse, stringify,
+    parse, stringify, sync,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
         from_unix_timestamp_in_ms, shift, sub, youbi,
@@ -234,7 +234,9 @@ impl<S: FileStore> Handler<S> {
     }
 
     pub(crate) fn loaded(&self) -> bool {
-        self.store.as_ref().is_some_and(|store| store.range(0, u32::MAX).next().is_some())
+        self.store
+            .as_ref()
+            .is_some_and(|store| store.range(0, u32::MAX).any(|(_, bytes)| !sync::is_state(bytes)))
     }
 
     pub fn new(viewport_width_in_px: f64, today: Stamp, rem_in_px: f64) -> Self {
@@ -2266,6 +2268,15 @@ mod tests {
         read_sample(&mut handler);
         assert_eq!(handler.tags(Parent::Type).len(), 5);
         assert_eq!(handler.store.as_ref().unwrap().decode(id), Some(kept));
+    }
+
+    #[test]
+    fn a_store_that_holds_only_the_state_of_the_sync_is_not_loaded() {
+        let (mut handler, _) = with_store();
+        let store = handler.store.as_mut().unwrap();
+        let id = store.issue_id();
+        store.set(id, vec![u8::MAX]);
+        assert!(!handler.loaded());
     }
 
     #[test]

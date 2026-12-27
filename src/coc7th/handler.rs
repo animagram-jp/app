@@ -422,7 +422,7 @@ mod handler_tests {
         },
         file_store::{FileStoreError, MemoryStore, Mount},
         host::{Flags, FnName, KeyName, Method, dom, states},
-        object::{Authentication, Created, Modified},
+        object::{Authentication, Created, Identifier, Modified},
         time::{Zone, from_unix_timestamp_in_ms},
         vault,
     };
@@ -1025,7 +1025,7 @@ mod handler_tests {
             key:        [7u8; credential::KEY_LENGTH],
         };
         let mut accepted = Vec::new();
-        3u32.encode(&mut accepted);
+        Identifier([3; 16]).encode(&mut accepted);
         1u16.encode(&mut accepted);
         9u64.encode(&mut accepted);
         vault::wrap_root(&wrap_key, &root).unwrap().encode(&mut accepted);
@@ -1240,7 +1240,7 @@ mod handler_tests {
                 assert_eq!(checked, unlocked, "{seed} {step}");
                 assert_eq!(
                     handler.keyring.session().map(|s| (s.user, s.device, s.peer, *s.root())),
-                    session.then_some((3, 1, 9, root)),
+                    session.then_some((Identifier([3; 16]), 1, 9, root)),
                     "{seed} {step}"
                 );
                 if !open {
@@ -1285,7 +1285,7 @@ mod handler_tests {
         };
         let session_body = |wrap_key: &credential::Key, root: &vault::Root| {
             let mut body = Vec::new();
-            3u32.encode(&mut body);
+            Identifier([3; 16]).encode(&mut body);
             1u16.encode(&mut body);
             9u64.encode(&mut body);
             vault::wrap_root(wrap_key, root).unwrap().encode(&mut body);

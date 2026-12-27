@@ -147,13 +147,27 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | 有効化 | 公開の登録機能は持たない([Calendar.md](./Calendar.md) の方針)。`SERVER_ALLOWLIST_PATH` に書かれた email だけが初回の `PUT /v1/account` で有効化できる。allowlist は起動時に 1 度だけ読む |
 | 再認証 | パスワード変更は現在の `authentication_key` と新しい `authentication_key`、新しい `wrapped_root` を一度に受け取る |
 
+# User
+
+`server/account.rs`の`User`は、`object::Record`の本文である。`Head`の`identifier`が利用者を表す唯一の値で、セッション、`Principal`、同期データの保存パス、ログインの応答のすべてがこれを使う。`account`の`FileStore`のid(u32)は索引の中だけで使い、外に出さない。
+
+| 項目 | 内容 |
+|-|-|
+| `identifier` | 有効化したときにサーバーが作る。以後変わらない |
+| `created`、`modified` | 有効化、パスワード変更、wrapper追加の時刻。ログインでは変えない |
+| `email` | ログインで引く値。正規化済み |
+| `wrappers` | [認証とE2EE](#認証とe2ee)のwrapper |
+| `last_device` | 最後に発行した端末番号 |
+
+同じ`identifier`のレコードが2件あれば、壊れたレコードとしてopenを拒む。
+
 # API
 
 | Method | Path | Body | Response | 前段 |
 |-|-|-|-|-|
 | GET | `/v1/health` | - | `[1: u8][uptime: u64]` | ループバックのみ許可 |
-| PUT | `/v1/account` | `[protocol: u8][email: str][authentication_key: 32][wrapped_root: bytes]` | 201 `[user: u32]`。400 protocol 1以外、403 未許可、409 有効化済み | lockout、form 制限 |
-| PUT | `/v1/session` | `[protocol: u8][identity: bytes][authentication_key: 32]`。`identity`はprotocol 1でemail、2でcredential ID | 200, `Set-Cookie`, `[user: u32][device: u16][peer: u64][wrapped_root: bytes]`。401 は不在と不一致で同一 | lockout、form 制限 |
+| PUT | `/v1/account` | `[protocol: u8][email: str][authentication_key: 32][wrapped_root: bytes]` | 201 `[user: 16]`。400 protocol 1以外、403 未許可、409 有効化済み | lockout、form 制限 |
+| PUT | `/v1/session` | `[protocol: u8][identity: bytes][authentication_key: 32]`。`identity`はprotocol 1でemail、2でcredential ID | 200, `Set-Cookie`, `[user: 16][device: u16][peer: u64][wrapped_root: bytes]`。401 は不在と不一致で同一 | lockout、form 制限 |
 | GET | `/v1/session` | - | 204 / 401 | `auth_request` 用 |
 | DELETE | `/v1/session` | - | 204 と Cookie 消去 / 401 | |
 | PUT | `/v1/account/password` | `[current: 32][next: 32][wrapped_root: bytes]` | 204 と Cookie 消去(全端末のセッションを失効) | lockout |
@@ -161,8 +175,8 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | POST | `/v1/meet/poll` | - | `[count: u16]([from: u64][kind: u8][payload: bytes])*`。待ち行列の先頭から、本文が`BODY_SIZE_MAX`に収まる分 | |
 | POST | `/v1/meet/signal` | `[target: u64][kind: u8][payload: bytes]` | 204。409 は相手の待ち行列が満杯 | |
 | GET | `/v1/meet/ice` | - | TURN 提供元の `iceServers` JSON | `auth_request` の後に提供元へ proxy。server は関与しない |
-| POST | `/v1/sync/{store}/pull` | `[since: u64]` | `[head: u64][more: u8][count: u16]([identifier: 16][version: u64][flags: u8][ciphertext: bytes])*` | |
-| POST | `/v1/sync/{store}/push` | `[count: u16]([identifier: 16][base: u64][flags: u8][ciphertext: bytes])*` | `[head: u64][count: u16]([status: u8][version: u64][flags: u8][ciphertext: bytes])*`。`status` は 1 受理 / 2 競合(サーバーの現在値を伴う)。`count`は要求の`count`以下で、要求の先頭からの結果 | |
+| POST | `/v1/sync/{store}/pull` | `[epoch: u64][since: u64]` | `[epoch: u64][head: u64][more: u8][count: u16]([identifier: 16][version: u64][flags: u8][ciphertext: bytes])*` | |
+| POST | `/v1/sync/{store}/push` | `[epoch: u64][count: u16]([identifier: 16][base: u64][flags: u8][ciphertext: bytes])*` | `[epoch: u64][head: u64][count: u16]([status: u8][version: u64][flags: u8][ciphertext: bytes])*`。`status` は 1 受理 / 2 競合(サーバーの現在値を伴う)。`count`は要求の`count`以下で、要求の先頭からの結果。`epoch`が違えば0件 | |
 
 `{store}` は英数字と `_` `-` の 32 文字以内。メソッドとパスの組が上表に無いもの、本文が上表の形式に合わないものは、いずれも `Request` の decode 失敗として 400 を返す。認証の要るリクエストで Cookie が無いものは、`Cookie::ZERO` として扱い 401 を返す。
 
@@ -192,6 +206,8 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - レコードは `identifier: [u8; 16]`(端末が生成する乱数。複数端末で衝突しない)、`version: u64`(サーバーが store ごとに単調に振る)、`flags`(bit 0 が削除)、`ciphertext: bytes`(端末が `store_key` で暗号化)。
 - app の FileStore の id(u32)はプロセス内で閉じた値なので同期の識別子には使わず、app 側は `identifier` を持たせる。
 - サーバーは `(user, store)` ごとに 1 つの FileStore を持ち、値に `[version][flags][identifier][ciphertext]` を入れる。`identifier → id` と `version → id` の索引は open 時にメモリ上で組み、`version` の重複や 0 は壊れたレコードとして open を拒む(`sync::Collection`)。
+- `Collection`はopenのたびに乱数の`epoch`(0以外)を作り、保存しない。サーバーのデータを古い複製に戻すにも、空にするにもプロセスの再起動が要るので、`epoch`が変わっていないあいだ、`head`と`version`が戻ることはない。
+- pullの要求の`epoch`が違えば、`since`を0とみなして先頭から返す。pushの要求の`epoch`が違えば、何も適用せず0件の結果を返す。
 - 往復は状態を持たない。`pull` は `since` より大きい `version` を昇順に、レコードの合計が`sync::PULL_SIZE_MAX`(応答の本文が`BODY_SIZE_MAX`に収まる大きさ)になるまで返し、続きがあれば `more` を立てる。端末は最後の `version` を次の `since` にする。
 - `push` は各レコードの `base`(端末が最後に見た `version`、未知なら 0)を持ち、サーバーの現在値と一致すれば `head + 1` を振る。不一致はサーバーの現在値を競合として返し、マージは暗号文を復号できる端末側で行う。応答の本文が`BODY_SIZE_MAX`を超える手前で処理を止め、要求の先頭からそこまでの結果だけを返す。処理しなかったレコードは変更しない。`ciphertext`は`sync::CIPHERTEXT_SIZE_MAX`まで(平文は`vault::PLAINTEXT_SIZE_MAX`まで)。`CIPHERTEXT_SIZE_MAX`は、最大のレコード1件がpullの応答、pushの要求、pushの応答のどの本文にも収まる大きさである。
 - 削除は `flags` の bit 0 を立てた tombstone で、`ciphertext` は空にして保持する。compact 方針は運用で決める。
@@ -199,28 +215,94 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 ## 端末側
 
-`src/sync.rs`の`Replica`が、store1つ分の端末側の状態を持つ。`since`のほか、`identifier`ごとに`base`、祖先(`base`の版の内容)、未送信の内容、結果の分からない送信済みの内容を持つ。I/Oと暗号は持たず、内容は不透明なバイト列(`None`は削除)。calendarとcoc7thのhandlerはまだ`Replica`を使っていない。
+`src/sync.rs`の`Replica`が、store1つ分の同期を行う。`FileStore`とアプリの型に依存しない部分だけを持ち、calendarとcoc7thで共通に使う。両アプリのhandlerはまだ`Replica`を使っていない。
 
-- `set`は内容を置き換えて未送信にする。祖先と送信済みの内容は変えない。`CIPHERTEXT_SIZE_MAX`を超える内容は受け取らない。
-- `request`は、未送信があれば`identifier`順に、本文が`BODY_SIZE_MAX`に収まるだけ(`PUSH_SIZE_MAX`)の`Request::Push`、無ければ`Request::Pull { since }`を返す。`Request::body`がAPI表の本文になる。
-- pushの結果が分からない間、`request`は後から`set`した内容ではなく、送信済みの内容を同じバイト列のまま送る。サーバーに届いた可能性のある内容は、`identifier`ごとに1つに限られる。
-- `respond`は、応答の本文を全て復号できたときだけ状態を変える。戻り値は、pullの最後のページを受け取り、未送信が無いときに`Standing::Settled`。pushの後は必ず`Unsettled`で、次のpullで他の端末の変更を受け取る。
+### 保存先
+
+同期の状態は、アプリのレコードと同じ`FileStore`に置く。`save`は全部か無しかで確定するので、レコードと状態が食い違わない。別のファイルに置くと、片方だけが古く戻ったときに、利用者が編集や削除をした場合と区別できない。
+
+| 先頭の`u8` | 本体 | 件数 |
+|-|-|-|
+| 255(`State`) | `[identifier: 16][base: u64][held: u8][祖先: option][送信済みの内容: option option]` | レコードごとに1件 |
+| 254(`Cursor`) | `[user: 16][epoch: u64][since: u64]` | storeに1件 |
+| 0〜253 | アプリのレコード(`object::Record`) | - |
+
+- `option`は`[0: u8]`または`[1: u8][値]`で、内容は`bytes`。内容の`None`は削除を表す。
+- `sync::is_state`が、同期の状態とアプリのレコードを見分ける。storeの全レコードを扱う処理は、同期の状態を除く。
+- 内容は平文で持ち、送るときに暗号化し、受け取ったときに復号する。鍵はログイン中のメモリにしか無いので、暗号文で持つとログイン前の編集を扱えない。
+- 手元の変更は、祖先と今のレコードを比べて求める。画面側はレコードを保存するだけで、変更を通知しない。
+- 祖先を持つので、保存量はレコードだけの場合の約2倍になる。
+- 手元に無く、祖先も送信済みの内容も無いレコードの`State`は消す。
+
+### 往復
+
+暗号とマージは`sync::Codec`(`seal`、`open`、`merge`)として呼び出し側が渡す。
+
+- `request`は、変更があれば`identifier`順に、本文が`BODY_SIZE_MAX`に収まるだけ(`PUSH_SIZE_MAX`)の`Request::Push`、無ければ`Request::Pull`を返す。pushする内容は、返す前に送信済みの内容として`save`する。`Request::body`がAPI表の本文になる。
+- 未保存の編集があるあいだ、`request`は`Dispatch::Unsaved`を返し、`respond`は応答を捨てる。同期の`save`が利用者の未保存の編集を確定することも、`discard`が同期の結果を失うこともない。捨てた応答は、失われた応答と同じ扱いになる。
+- pushの結果が分からない間、`request`は後の編集ではなく、送信済みの内容を送る。端末を開き直しても同じである。サーバーに届いた可能性のある内容は、`identifier`ごとに1つに限られる。
+- `respond`は、応答の本文を全て復号できたときだけ状態を変え、1回の`save`で確定する。`save`が失敗したら`discard`で戻し、エラーを返す。
 - pullしたレコードの`version`が`base`以下なら読み飛ばす。自分のpushが受理された版を、後のpullで受け取り直す場合がこれに当たる。
-- pushの応答の件数が要求より少ないときは、結果の無いレコードを未送信のまま残す。件数が0の応答は復号の失敗として扱う。
-- pushが受理されると、`base`をその版に、祖先を送った内容にする。送った後に内容が変わっていれば未送信のままにする。
-- 競合(pushの`status`2、または未送信の内容があるところへpullで新しい版が届く)は、下の規則を2回使って解く。1回目は祖先、送信済みの内容(無ければ手元の内容)、サーバーの内容から求める。2回目は送信済みの内容を祖先とし、手元の内容と1回目の結果から求める。2回目の結果を手元の内容に、サーバーの内容を祖先に、サーバーの版を`base`にし、結果がサーバーの内容と違うときだけ未送信にする。
+- pushの応答の件数が要求より少ないときは、結果の無いレコードを送信済みのまま残す。`epoch`が同じで件数が0の応答は、復号の失敗として扱う。
+- pushが受理されると、`base`をその版に、祖先を送った内容にする。送った後の編集は変更として残る。
+- 競合(pushの`status`2、または変更があるところへpullで新しい版が届く)は、下の規則を2回使って解く。1回目は祖先、送信済みの内容(無ければ手元の内容)、サーバーの内容から求める。2回目は送信済みの内容を祖先とし、手元の内容と1回目の結果から求める。2回目の結果を手元の内容に、サーバーの内容を祖先に、サーバーの版を`base`にする。
 
 | 祖先、手元、サーバーの関係 | 結果 |
 |-|-|
 | 手元とサーバーが同じ、または手元が祖先と同じ | サーバー |
 | サーバーが祖先と同じ | 手元 |
-| 上記以外 | 呼び出し側の`merge(identifier, 祖先, 手元, サーバー)`の戻り値 |
+| 上記以外 | `Codec::merge(祖先, 手元, サーバー)`の戻り値。`Conflict`があれば同じ`save`で保存する |
 
-- pushが受理されて応答だけが失われた場合、再送はサーバーの内容と同じバイト列なので、`merge`を呼ばずに解ける。その後に`set`した内容は未送信のまま残り、次のpushで送る。
-- 内容は暗号文なので、`merge`は復号して求めた結果がサーバーの平文と同じなら、サーバーの暗号文をそのまま返す。暗号化し直すと、内容の変わらない版が増える。
-- 競合の`version`が0(サーバーにレコードが無い)なら`base`を0に戻し、次のpushで作り直す。祖先は残す。
+- pushが受理されて応答だけが失われた場合、サーバーの内容は送信済みの内容と同じなので、`merge`を呼ばずに解ける。
+- 競合の`version`が0(サーバーにレコードが無い)なら`base`と祖先を消し、次のpushで作り直す。
 - `Replica`と`Collection`の間を行き来するのは`Request::body`と応答の本文だけで、HTTPのメソッド、パス、ヘッダには依存しない。
-- `sync::simulation`の5つのテストは、端末、実物の`Collection`、ワイヤの符号化を通し、seed固定の乱数で編集、往復、要求と応答の欠落、応答の遅着、サーバーの開き直しを流す。静止後に、未送信が残らないこと、全端末の`since`が`head`に等しいこと、全端末の内容と`base`がサーバーと一致することを別々に検査する。両側を残すマージでは`set`した内容が1つも失われないこと、欠落の無い単独の端末では`merge`が呼ばれずサーバーが最後の内容を持つこと、端末ごとに別の項目だけを編集すれば、欠落があっても各項目の最後の編集が残ること、端末が同じ項目を編集し、削除もするとき、どの端末も置き換えていない値がサーバーか`Conflict`のどちらかに必ず残ることも検査する。`SEED=<n>`で1件だけ再現できる。
+
+`respond`の戻り値。
+
+| `Standing` | 意味 |
+|-|-|
+| `Unsettled` | 続けて`request`を呼ぶ。pushの後は必ずこれになり、次のpullで他の端末の変更を受け取る |
+| `Settled` | 最後のページまで受け取り、変更も無い |
+| `Blocked` | 進められるものは終わったが、`Replica::blocked`の返すレコードが残っている |
+
+### 全件の確認
+
+応答の`epoch`が`Cursor`と違えば、サーバーが持つ全レコードを先頭から受け取って突き合わせる。初回の同期も`epoch`0として同じ経路を通る。サーバーを再起動するたびに、各端末は次の同期で全件を受け取る。
+
+| サーバーのレコード | 処理 |
+|-|-|
+| 祖先と同じ内容 | `version`が`base`以下なら`base`を合わせる |
+| `version`が`base`より大きい | 通常の競合の規則で解く |
+| `version`が`base`以下で、内容が祖先と違う | 祖先は無いものとして解く。値の違う項目は`Modified`が大きい側になり、もう一方は`Conflict`に残る |
+| `base`があるのに、最後まで現れない | `base`と祖先を消し、手元にあれば次のpushで作り直す |
+
+- `head`が`Cursor`の`since`より小さければ巻き戻りが確実なので、すべてのレコードを祖先が無いものとして解く。
+- 途中の進み具合はメモリだけに持ち、最後のページを終えたときに`Cursor`を進める。途中で落ちたら最初からやり直す。
+- 確認が終わるまでpushしない。
+- サーバーが巻き戻ると、失われた削除は取り消される。端末は削除したレコードの`State`を残さないためである。
+
+### 保留
+
+- 開けない、マージできない、`identifier`が合わない、または先頭が254以上のレコードは、`State`に`held`を立てて保留する。手元の内容は変えず、サーバーへも送らない。`since`は進め、他のレコードの同期は続ける。
+- 保留したレコードは、新しい版が届いたとき、全件を確認したとき、`Replica`を作り直した最初の`request`で、もう一度開く。アプリを新しい版にして開き直せば解ける。
+- 暗号化できない、または`CIPHERTEXT_SIZE_MAX`を超えるレコードは送らずに飛ばし、`request`のたびに確かめ直す。
+
+### 利用者
+
+- 最初の応答を受け取ったとき、`Cursor`に`User`の`identifier`を記録する。以後、違う利用者の`request`には`Dispatch::Stranger(記録した利用者)`を返し、応答は捨てる。別のアカウントのデータが混ざることはない。
+- `Replica::reset`は同期の状態を消し、指定した利用者に結び直す。レコードは残り、次の同期でその利用者のデータと合わせる。利用者が選んだときだけ呼ぶ。サーバーのアカウントを作り直したときも`identifier`が変わるので、この操作が要る。
+
+### 検証
+
+`sync::simulation`の5つのテストは、端末、実物の`Collection`、ワイヤの符号化を通し、seed固定の乱数で編集、往復、要求と応答の欠落、応答の遅着、端末の保存中のクラッシュ、サーバーの開き直しを流す。静止後に、変更が残らないこと、全端末の`since`が`head`に等しいこと、全端末の内容がサーバーと一致することを検査する。`SEED=<n>`で1件だけ再現できる。
+
+| 条件 | 検査 |
+|-|-|
+| サーバーを古い複製に戻す | 全端末とサーバーが一致する |
+| 両側を残すマージ | 保存した内容が1つも失われない |
+| 単独の端末 | `merge`が呼ばれず、サーバーが最後の内容を持つ |
+| 端末ごとに別の項目だけを編集する | 各項目の最後の編集が残る |
+| 同じ項目を編集し、削除もする | どの端末も置き換えていない値が、サーバーか`Conflict`のどちらかに残る |
 
 ### レコードのマージ
 
@@ -244,7 +326,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - 削除と編集が競合したときは、編集を残す。本文が祖先と同じなら`Modified`だけが違っていても削除する。
 - `Head`はサーバーのものを使い、`Modified`は大きい方にする。本文がサーバーと同じになったときは、サーバーのレコードをそのまま返す。
 - `Modified`は端末の時計による。時計のずれた端末では、両側が変えた項目の選び方が実際の順と逆になる。
-- 復号できないレコード、種類の違うレコードは`ObjectError::Merge`にする。
+- 復号できないレコード、種類の違うレコードは`ObjectError::Merge`にする。`Replica`はそのレコードを保留する。
 
 ### 選ばれなかった値
 
@@ -259,7 +341,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - 対象と同じstoreに、独立した`identifier`のレコードとして保存し、同期する。マージしなかった端末でも同じ値を示せる。
 - `kind`は`Merge::CONFLICT`で、対象の型ごとに1つ持つ(`TagConflict`、`AppointmentConflict`)。`alternative`は対象と同じ形のレコードで、`None`は0の1バイトで表す。
 - 作った後は書き換えない。解決は削除で表す。どの端末で解決しても、tombstoneで全端末から消える。
-- マージの結果、`Conflict`、`Replica`の状態は、1回の`save`で保存する。別々に保存すると、途中で止まったときに選ばれなかった値を失う。
+- マージの結果、`Conflict`、同期の状態は、1回の`save`で保存する。別々に保存すると、途中で止まったときに選ばれなかった値を失う。
 
 画面が行うこと。
 
@@ -277,13 +359,13 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 決めていないこと。
 
-- `Replica`の状態(`since`、`base`、祖先、未送信の内容、送信済みの内容)の保存先。FileStoreのレコードは`base`を持たない。
+- 画面への接続。
+- 利用者が違うとき、`Blocked`のときの表示。
 - `coc7th`のレコードの`merge`。
 - `Conflict`の印と一覧を、画面のどこに置くか。
 - 対象のレコードが上限に近い大きさのとき、`Conflict`が`vault::PLAINTEXT_SIZE_MAX`を超えて同期できない場合の扱い。
-- `merge`が失敗したとき(復号できない、版の違うレコード)に、`Replica`がそのレコードをどう扱うか。
 - 送信済みの内容がサーバーに届き、応答が失われ、別の端末がその項目を祖先の値に戻した場合の扱い。サーバーの値が祖先と同じなので、届かなかった場合と区別できず、送信済みの値に戻る。区別するには、反映済みの変更の識別子をレコードに持たせる。
-- サーバーの`head`が端末の`since`より小さいとき(サーバーのデータが巻き戻ったとき)の扱い。
+- サーバーが巻き戻り、端末が同期する前に、別の端末の書き込みで`head`がその端末の`since`を、レコードの`version`が`base`を超えた場合の扱い。巻き戻りを見分けられず、通常の競合として解くので、巻き戻りで失われた編集を手元の祖先とみなし、サーバーの値に置き換える。
 - 端末側のtombstoneを消す時期。
 
 # FileStore
@@ -300,10 +382,11 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 | Path | Content |
 |-|-|
-| `{SERVER_DATA_PATH}/account.1.{snap,log}` | ユーザー、wrapper(検証子、`wrapped_root`)、端末 |
-| `{SERVER_DATA_PATH}/session.1.{snap,log}` | セッション(ハッシュ、期限) |
-| `{SERVER_DATA_PATH}/user/{user}/{store}.1.{snap,log}` | 同期レコード |
+| `{SERVER_DATA_PATH}/account.{版}.{snap,log}` | `User` |
+| `{SERVER_DATA_PATH}/session.{版}.{snap,log}` | セッション(ハッシュ、期限) |
+| `{SERVER_DATA_PATH}/user/{Userのidentifier}/{store}.{版}.{snap,log}` | 同期レコード |
 
+- 版の選び方は端末側と同じで、majorとminorが`VERSION`と一致するもののうち最大の版を開き、無ければ`VERSION`で作る(`StoreId::find`)。
 - 変更を伴うリクエストの応答前に `save` する。`compact` は起動時と`SERVER_COMPACT_INTERVAL_SECONDS`ごと。
 - 単一 writer なので、バックアップは `compact` 直後の snapshot を別ホストへ複製する。
 - OPFS の `SyncAccessHandle` が持つ排他ロックに相当するものは置いていない。単一プロセスで、`Handler` が同じ store を 1 度しか mount しないことで単一 writer を守る。
