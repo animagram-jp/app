@@ -20,7 +20,7 @@ use crate::{
     bit::Zero,
     coc7th::investigator::{
         ArtAndCraft, Backstory, Characteristic, Fighting, Firearms, Investigator, MEMO_SLOTS, Memo,
-        Occupation, Pilot, Points, Science, Score, Skill, Specialization, Specialty, Survival,
+        Occupation, Pilot, Science, Skill, SkillValue, Specialization, Specialty, Survival,
     },
     object::{Identifier, Record, new_identifier},
 };
@@ -68,9 +68,9 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     if let Some(characteristics) = root.get("Characteristics").and_then(Value::as_object) {
         for (key, value) in characteristics {
             match Characteristic::list().iter().find(|c| c.display(EN) == key.as_str()) {
-                Some(characteristic) => match Score::decode(&mut numbers::<3>(value).as_slice()) {
-                    Some(score) => {
-                        investigator.characteristics[characteristic.index()] = score;
+                Some(characteristic) => match Input::decode(&mut numbers::<3>(value).as_slice()) {
+                    Some(numbers) => {
+                        investigator.characteristics[characteristic.index()] = numbers;
                     }
                     None => skipped.push(key.clone()),
                 },
@@ -94,7 +94,7 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
         for (key, value) in skills {
             let numbers = numbers::<5>(value);
             let mut input = numbers.as_slice();
-            let decoded = u8::decode(&mut input).zip(Points::decode(&mut input));
+            let decoded = u8::decode(&mut input).zip(SkillValue::decode(&mut input));
             if !decoded.is_some_and(|value| skill_into(investigator, key, value)) {
                 skipped.push(key.clone());
             }
@@ -160,7 +160,11 @@ fn profile_into(investigator: &mut Investigator, profile: &Value, skipped: &mut 
     read(profile, "Age", &mut investigator.age, skipped);
 }
 
-fn skill_into(investigator: &mut Investigator, key: &str, (base, points): (u8, Points)) -> bool {
+fn skill_into(
+    investigator: &mut Investigator,
+    key: &str,
+    (base, points): (u8, SkillValue),
+) -> bool {
     let (name, specialization) = split_name(key);
     let skill = match name {
         "Art/Craft" => Some(Skill::ArtAndCraft),
@@ -173,7 +177,7 @@ fn skill_into(investigator: &mut Investigator, key: &str, (base, points): (u8, P
     let Some(skill) = skill else {
         return false;
     };
-    let blank = specialization.is_none() && points == Points::ZERO;
+    let blank = specialization.is_none() && points == SkillValue::ZERO;
     let spec = specialization.unwrap_or("");
     let known = |candidates: &[Specialty]| {
         candidates.iter().find(|candidate| candidate.display(EN) == spec).copied()
@@ -208,7 +212,7 @@ fn skill_into(investigator: &mut Investigator, key: &str, (base, points): (u8, P
                 .unwrap_or(Specialty::Survival(Survival::Custom))
         }
         plain => {
-            *investigator.points_mut(&plain) = points;
+            investigator.skills[plain.index()] = points;
             return true;
         }
     };
@@ -348,14 +352,8 @@ mod tests {
     #[test]
     fn characteristics_and_secondary_attributes_are_read() {
         let sheet = imported().investigator;
-        assert_eq!(
-            Characteristic::Strength.score(&sheet),
-            Score { initial: 75, change: 0, modifier: 0 }
-        );
-        assert_eq!(
-            Characteristic::Education.score(&sheet),
-            Score { initial: 75, change: 5, modifier: 0 }
-        );
+        assert_eq!(Characteristic::Strength.project(&sheet), [75, 0, 0]);
+        assert_eq!(Characteristic::Education.project(&sheet), [75, 5, 0]);
         assert_eq!((sheet.hit_points, sheet.luck, sheet.build), (13, 35, 1));
     }
 
@@ -363,24 +361,24 @@ mod tests {
     fn skills_are_placed_by_name_and_specialization() {
         let sheet = imported().investigator;
         let dodge = Skill::Dodge.project(&sheet);
-        assert_eq!(dodge[0].points.occupation, 48);
+        assert_eq!(dodge[0].1[1], 48);
         let mythos = Skill::CthulhuMythos.project(&sheet);
-        assert_eq!(mythos[0].points, Points::from((0, 0, 24, 0)));
+        assert_eq!(mythos[0].1, [0, 0, 0, 24, 0]);
         let fighting = Skill::Fighting.project(&sheet);
-        let sword = fighting[0].specialization.unwrap();
+        let sword = fighting[0].0.unwrap();
         assert_eq!(sword.specialty, Specialty::Fighting(Fighting::Sword));
-        assert_eq!((fighting[0].base, fighting[0].points.occupation), (20, 60));
-        assert!(fighting[1].specialization.is_none());
+        assert_eq!(fighting[0].1, [20, 60, 0, 0, 0]);
+        assert!(fighting[1].0.is_none());
         let other = Skill::LanguageOther.project(&sheet);
-        let english = other[0].specialization.unwrap();
-        assert_eq!((english.name.as_str(), other[0].points.occupation), ("English", 29));
+        let english = other[0].0.unwrap();
+        assert_eq!((english.name.as_str(), other[0].1[1]), ("English", 29));
         let own = Skill::LanguageOwn.project(&sheet);
-        assert!(own[0].specialization.is_none());
-        assert_eq!(own[0].base, 80);
+        assert!(own[0].0.is_none());
+        assert_eq!(own[0].1[0], 80);
         let art = Skill::ArtAndCraft.project(&sheet);
-        assert!(art[0].specialization.is_none());
-        let origami = art[1].specialization.unwrap();
-        assert_eq!((origami.name.as_str(), art[1].points.interest), ("Origami", 10));
+        assert!(art[0].0.is_none());
+        let origami = art[1].0.unwrap();
+        assert_eq!((origami.name.as_str(), art[1].1[2]), ("Origami", 10));
     }
 
     #[test]
@@ -435,17 +433,14 @@ mod tests {
         assert!(edge.skipped.is_empty());
         let sheet = edge.investigator;
         assert_eq!((sheet.age, sheet.hit_points, sheet.luck, sheet.build), (65535, 255, 0, -128));
-        for (characteristic, score) in [
-            (Characteristic::Strength, Score { initial: 65535, change: -32768, modifier: 32767 }),
-            (Characteristic::Constitution, Score { initial: 50, ..Score::ZERO }),
-            (Characteristic::Size, Score { initial: 40, ..Score::ZERO }),
+        for (characteristic, numbers) in [
+            (Characteristic::Strength, [65535, -32768, 32767]),
+            (Characteristic::Constitution, [50, 0, 0]),
+            (Characteristic::Size, [40, 0, 0]),
         ] {
-            assert_eq!(characteristic.score(&sheet), score);
+            assert_eq!(characteristic.project(&sheet), numbers);
         }
-        assert_eq!(
-            Skill::Accounting.project(&sheet)[0].points,
-            Points::from((511, 511, -512, 511))
-        );
+        assert_eq!(Skill::Accounting.project(&sheet)[0].1, [5, 511, 511, -512, 511]);
         assert_eq!(parse::<Investigator>(&sheet.body.to_bytes()), Some(sheet.body));
     }
 

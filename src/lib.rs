@@ -30,7 +30,7 @@ use core::future::Future;
 use core::panic::PanicInfo;
 
 #[cfg(any(feature = "calendar", feature = "coc7th"))]
-use arbitrary_int::traits::Integer;
+use arbitrary_int::{i10, traits::Integer, u9};
 #[cfg(any(feature = "calendar", feature = "coc7th"))]
 use serde_json::Value;
 
@@ -287,12 +287,35 @@ macro_rules! scalar {
 scalar!(u8, u16, u32, u64, u128, i8, i16, i32, f32, f64);
 
 #[cfg(any(feature = "calendar", feature = "coc7th"))]
-impl<T: Integer> Input<'_, Value> for T {
-    fn decode(input: &mut &[Value]) -> Option<Self> {
-        let (head, tail) = input.split_first()?;
-        let number = head.as_number()?.as_i128()?;
-        *input = tail;
-        (T::MIN.as_i128()..=T::MAX.as_i128()).contains(&number).then(|| T::masked_new(number))
+macro_rules! json_integer {
+    ($($type:ty),*) => {$(
+        impl Input<'_, Value> for $type {
+            fn decode(input: &mut &[Value]) -> Option<Self> {
+                let (head, tail) = input.split_first()?;
+                let number = head.as_number()?.as_i128()?;
+                *input = tail;
+                (<$type>::MIN.as_i128()..=<$type>::MAX.as_i128())
+                    .contains(&number)
+                    .then(|| <$type>::masked_new(number))
+            }
+        }
+    )*};
+}
+
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+json_integer!(u8, u16, i8, i16, u9, i10);
+
+impl<'a, E: 'a, A: Input<'a, E>, B: Input<'a, E>, C: Input<'a, E>> Input<'a, E> for (A, B, C) {
+    fn decode(input: &mut &'a [E]) -> Option<Self> {
+        Some((A::decode(input)?, B::decode(input)?, C::decode(input)?))
+    }
+}
+
+impl<A: Output, B: Output, C: Output> Output for (A, B, C) {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.0.encode(output);
+        self.1.encode(output);
+        self.2.encode(output);
     }
 }
 

@@ -9,7 +9,7 @@ use core::{
     primitive::{f64, i8, i16, i32, str, u8, u16, usize},
 };
 
-use arbitrary_int::{i10, traits::Integer, u9};
+use arbitrary_int::{i10, u9};
 
 use crate::{
     Input, Language, Output,
@@ -356,12 +356,13 @@ impl Characteristic {
         *self as usize - 1
     }
 
-    pub fn score(&self, investigator: &Investigator) -> Score {
-        investigator.characteristics[self.index()]
+    pub fn project(&self, investigator: &Investigator) -> [i32; 3] {
+        let (initial, change, modifier) = investigator.characteristics[self.index()];
+        [initial.into(), change.into(), modifier.into()]
     }
 
     pub fn sum(&self, investigator: &Investigator) -> i32 {
-        self.score(investigator).sum()
+        self.project(investigator).iter().sum()
     }
 
     pub fn target(&self, investigator: &Investigator) -> (i32, i32, i32) {
@@ -389,45 +390,6 @@ impl Characteristic {
             }
             _ => dice::roll(&[(3, 6, 0)]) as u16 * 5,
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Score {
-    pub initial:  u16,
-    pub change:   i16,
-    pub modifier: i16,
-}
-
-impl Zero for Score {
-    const ZERO: Self = Self { initial: 0, change: 0, modifier: 0 };
-}
-
-impl Score {
-    pub fn sum(&self) -> i32 {
-        self.initial as i32 + self.change as i32 + self.modifier as i32
-    }
-}
-
-impl<'a, E: 'a> Input<'a, E> for Score
-where
-    u16: Input<'a, E>,
-    i16: Input<'a, E>,
-{
-    fn decode(input: &mut &'a [E]) -> Option<Self> {
-        Some(Self {
-            initial:  u16::decode(input)?,
-            change:   i16::decode(input)?,
-            modifier: i16::decode(input)?,
-        })
-    }
-}
-
-impl Output for Score {
-    fn encode(&self, output: &mut Vec<u8>) {
-        self.initial.encode(output);
-        self.change.encode(output);
-        self.modifier.encode(output);
     }
 }
 
@@ -501,7 +463,8 @@ pub struct Sanity;
 
 impl Sanity {
     pub fn derive(investigator: &Investigator) -> u8 {
-        Characteristic::Power.score(investigator).initial as u8
+        let [initial, ..] = Characteristic::Power.project(investigator);
+        initial as u8
     }
 }
 
@@ -529,9 +492,9 @@ impl Build {
 pub struct DamageBonus;
 
 impl DamageBonus {
-    pub fn derive(investigator: &Investigator) -> Dice {
-        match investigator.build {
-            i8::MIN..=-2 => (0, 0, -2),
+    pub fn derive(build: i32) -> Dice {
+        match build {
+            ..=-2 => (0, 0, -2),
             -1 => (0, 0, -1),
             0 => (0, 0, 0),
             1 => (1, 4, 0),
@@ -540,7 +503,7 @@ impl DamageBonus {
             4 => (3, 6, 0),
             5 => (4, 6, 0),
             6 => (5, 6, 0),
-            n => (n - 2, 6, 0),
+            n => ((n - 2) as i8, 6, 0),
         }
     }
 }
@@ -588,26 +551,27 @@ impl OccupationSkillPoints {
         }
     }
 
-    pub fn derive(investigator: &Investigator) -> (u16, u16) {
+    pub fn derive(investigator: &Investigator) -> (i32, i32) {
         let Some((c1, c2)) = investigator.occupation_skill_points else {
             return (0, 0);
         };
-        let used = 0u16;
-        let (c1, c2) = (c1.score(investigator), c2.score(investigator));
-        let total =
-            (c1.initial as i32 + c1.modifier as i32 + c2.initial as i32 + c2.modifier as i32) * 2;
-        (used, total.max(0) as u16)
+        let total = [c1, c2]
+            .iter()
+            .map(|characteristic| {
+                let [initial, _, modifier] = characteristic.project(investigator);
+                (initial + modifier) * 2
+            })
+            .sum();
+        (0, total)
     }
 }
 
 pub struct InterestSkillPoints;
 
 impl InterestSkillPoints {
-    pub fn derive(investigator: &Investigator) -> (u16, u16) {
-        let used = 0u16;
-        let score = Characteristic::Intelligence.score(investigator);
-        let total = ((score.initial as i32 + score.modifier as i32) * 2).max(0) as u16;
-        (used, total)
+    pub fn derive(investigator: &Investigator) -> (i32, i32) {
+        let [initial, _, modifier] = Characteristic::Intelligence.project(investigator);
+        (0, (initial + modifier) * 2)
     }
 }
 
@@ -923,35 +887,7 @@ bit::field! {
 }
 
 bit::composite! {
-    struct SkillValue { OccupationPoints, InterestPoints, Change, Modifier }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Points {
-    pub occupation: u16,
-    pub interest:   u16,
-    pub change:     i16,
-    pub modifier:   i16,
-}
-
-impl Zero for Points {
-    const ZERO: Self = Self { occupation: 0, interest: 0, change: 0, modifier: 0 };
-}
-
-impl Points {
-    pub fn sum(&self, base: u16) -> i32 {
-        base as i32
-            + self.occupation as i32
-            + self.interest as i32
-            + self.change as i32
-            + self.modifier as i32
-    }
-}
-
-impl From<(u16, u16, i16, i16)> for Points {
-    fn from((occupation, interest, change, modifier): (u16, u16, i16, i16)) -> Self {
-        Self { occupation, interest, change, modifier }
-    }
+    pub struct SkillValue { OccupationPoints, InterestPoints, Change, Modifier }
 }
 
 impl Input<'_> for SkillValue {
@@ -968,32 +904,6 @@ impl Input<'_, serde_json::Value> for SkillValue {
         value.set(Change(i10::decode(input)?));
         value.set(Modifier(i10::decode(input)?));
         Some(value)
-    }
-}
-
-impl<'a, E: 'a> Input<'a, E> for Points
-where
-    SkillValue: Input<'a, E>,
-{
-    fn decode(input: &mut &'a [E]) -> Option<Self> {
-        let value = SkillValue::decode(input)?;
-        Some(Self {
-            occupation: value.get::<OccupationPoints>().0.value(),
-            interest:   value.get::<InterestPoints>().0.value(),
-            change:     value.get::<Change>().0.value(),
-            modifier:   value.get::<Modifier>().0.value(),
-        })
-    }
-}
-
-impl Output for Points {
-    fn encode(&self, output: &mut Vec<u8>) {
-        let mut value = SkillValue::ZERO;
-        value.set(OccupationPoints(u9::masked_new(self.occupation)));
-        value.set(InterestPoints(u9::masked_new(self.interest)));
-        value.set(Change(i10::masked_new(self.change)));
-        value.set(Modifier(i10::masked_new(self.modifier)));
-        value.encode(output);
     }
 }
 
@@ -1139,7 +1049,7 @@ pub struct Specialization {
     pub specialty: Specialty,
     pub name:      String,
     pub base:      u8,
-    pub points:    Points,
+    pub points:    SkillValue,
 }
 
 impl Specialization {
@@ -1154,7 +1064,7 @@ impl Input<'_> for Specialization {
             specialty: Specialty::decode(input)?,
             name:      String::decode(input)?,
             base:      u8::decode(input)?,
-            points:    Points::decode(input)?,
+            points:    SkillValue::decode(input)?,
         })
     }
 }
@@ -1202,7 +1112,7 @@ pub struct Investigator {
     pub pronoun:                 String,
     pub residence:               String,
     pub age:                     u16,
-    pub characteristics:         [Score; 8],
+    pub characteristics:         [(u16, i16, i16); 8],
     pub hit_points:              u8,
     pub magic_points:            u8,
     pub luck:                    u8,
@@ -1210,7 +1120,7 @@ pub struct Investigator {
     pub build:                   i8,
     pub move_rate:               u8,
     pub occupation_skill_points: Option<(Characteristic, Characteristic)>,
-    pub skills:                  [Points; SKILL_COUNT],
+    pub skills:                  [SkillValue; SKILL_COUNT],
     pub specializations:         Vec<Specialization>,
     pub key_connection:          Option<Backstory>,
     pub backstory:               [String; BACKSTORY_COUNT],
@@ -1228,7 +1138,7 @@ impl Zero for Investigator {
         pronoun:                 String::new(),
         residence:               String::new(),
         age:                     0,
-        characteristics:         [Score::ZERO; 8],
+        characteristics:         [(0, 0, 0); 8],
         hit_points:              0,
         magic_points:            0,
         luck:                    0,
@@ -1236,18 +1146,12 @@ impl Zero for Investigator {
         build:                   0,
         move_rate:               0,
         occupation_skill_points: None,
-        skills:                  [Points::ZERO; SKILL_COUNT],
+        skills:                  [SkillValue::ZERO; SKILL_COUNT],
         specializations:         Vec::new(),
         key_connection:          None,
         backstory:               [const { String::new() }; BACKSTORY_COUNT],
         memos:                   Vec::new(),
     };
-}
-
-impl Investigator {
-    pub fn points_mut(&mut self, skill: &Skill) -> &mut Points {
-        &mut self.skills[skill.index()]
-    }
 }
 
 impl Body for Investigator {
@@ -1269,8 +1173,8 @@ impl Input<'_> for Investigator {
             age: u16::decode(input)?,
             ..Self::ZERO
         };
-        for score in &mut investigator.characteristics {
-            *score = Score::decode(input)?;
+        for characteristic in &mut investigator.characteristics {
+            *characteristic = Input::decode(input)?;
         }
         investigator.hit_points = u8::decode(input)?;
         investigator.magic_points = u8::decode(input)?;
@@ -1287,7 +1191,7 @@ impl Input<'_> for Investigator {
             )),
         };
         for points in &mut investigator.skills {
-            *points = Points::decode(input)?;
+            *points = SkillValue::decode(input)?;
         }
         investigator.specializations = Vec::decode(input)?;
         investigator.key_connection = match u8::decode(input)? {
@@ -1313,8 +1217,8 @@ impl Output for Investigator {
         self.pronoun.encode(output);
         self.residence.encode(output);
         self.age.encode(output);
-        for score in &self.characteristics {
-            score.encode(output);
+        for characteristic in &self.characteristics {
+            characteristic.encode(output);
         }
         self.hit_points.encode(output);
         self.magic_points.encode(output);
@@ -2427,31 +2331,6 @@ impl Label {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Value<'a> {
-    Text(&'a str),
-    Number(i32),
-    Dice(Dice),
-    Date(Stamp),
-    Occupation(&'a Occupation, &'a str),
-}
-
-impl Value<'_> {
-    pub fn display(&self, language: Language) -> String {
-        match *self {
-            Self::Text(text) => String::from(text),
-            Self::Number(number) => format!("{number}"),
-            Self::Dice(dice) => dice::display(&[dice]),
-            Self::Date(Stamp::ZERO) => String::new(),
-            Self::Date(stamp) => {
-                time::display(stamp, language, (Unit::Year, Unit::Day), Format::Iso)
-            }
-            Self::Occupation(Occupation::Custom, name) => String::from(name),
-            Self::Occupation(occupation, _) => String::from(occupation.display(language)),
-        }
-    }
-}
-
 impl Investigator {
     pub fn draw_option<const DIV_NUMBER: u16>(n: u16, record: Option<&Record<Self>>) -> Command {
         Command::SetText {
@@ -2473,11 +2352,7 @@ impl Investigator {
                     .flat_map(|field| field.draw::<SECTION_NUMBER>(record, language)),
             )
             .chain(Characteristic::list().iter().flat_map(|c| c.draw::<SECTION_NUMBER>(record)))
-            .chain(
-                SecondaryAttribute::list()
-                    .iter()
-                    .map(|a| a.draw::<SECTION_NUMBER>(record, language)),
-            )
+            .chain(SecondaryAttribute::list().iter().map(|a| a.draw::<SECTION_NUMBER>(record)))
             .collect();
         commands.extend(
             Skill::list()
@@ -2615,22 +2490,21 @@ impl Profile {
         dom
     }
 
-    pub fn project<'a>(&self, record: &'a Record<Investigator>) -> Vec<Value<'a>> {
-        match self {
-            Self::Created => vec![Value::Date(record.head.get::<Created>().0)],
-            Self::Modified => vec![Value::Date(record.head.get::<Modified>().0)],
-            Self::Name => {
-                vec![Value::Text(&record.name), Value::Text(&record.pronunciation)]
-            }
-            Self::Birthplace => vec![Value::Text(&record.birthplace)],
-            Self::Pronoun => vec![Value::Text(&record.pronoun)],
-            Self::Occupation => vec![
-                Value::Occupation(&record.occupation, &record.occupation_name),
-                Value::Text(&record.title),
+    pub fn project(record: &Record<Investigator>) -> ([Stamp; 2], Occupation, [&str; 7], u16) {
+        (
+            [record.head.get::<Created>().0, record.head.get::<Modified>().0],
+            record.occupation,
+            [
+                &record.name,
+                &record.pronunciation,
+                &record.occupation_name,
+                &record.title,
+                &record.birthplace,
+                &record.pronoun,
+                &record.residence,
             ],
-            Self::Residence => vec![Value::Text(&record.residence)],
-            Self::Age => vec![Value::Number(record.age.into())],
-        }
+            record.age,
+        )
     }
 
     pub fn draw<const SECTION_NUMBER: u16>(
@@ -2638,12 +2512,37 @@ impl Profile {
         record: &Record<Investigator>,
         language: Language,
     ) -> Vec<Command> {
+        let (
+            [created, modified],
+            occupation,
+            [name, pronunciation, occupation_name, title, birthplace, pronoun, residence],
+            age,
+        ) = Self::project(record);
+        let date = |stamp| match stamp {
+            Stamp::ZERO => String::new(),
+            stamp => time::display(stamp, language, (Unit::Year, Unit::Day), Format::Iso),
+        };
+        let values = match self {
+            Self::Created => vec![date(created)],
+            Self::Modified => vec![date(modified)],
+            Self::Name => vec![String::from(name), String::from(pronunciation)],
+            Self::Birthplace => vec![String::from(birthplace)],
+            Self::Pronoun => vec![String::from(pronoun)],
+            Self::Occupation => {
+                let occupation = match occupation {
+                    Occupation::Custom => occupation_name,
+                    occupation => occupation.display(language),
+                };
+                vec![String::from(occupation), String::from(title)]
+            }
+            Self::Residence => vec![String::from(residence)],
+            Self::Age => vec![format!("{age}")],
+        };
         self.dom::<SECTION_NUMBER>()
             .into_iter()
             .skip(1)
-            .zip(self.project(record))
+            .zip(values)
             .map(|(id, value)| {
-                let value = value.display(language);
                 if self.editable() {
                     Command::SetValue { id, value }
                 } else {
@@ -2675,13 +2574,14 @@ impl Characteristic {
     }
 
     pub fn draw<const SECTION_NUMBER: u16>(&self, investigator: &Investigator) -> [Command; 4] {
-        let score = self.score(investigator);
         let [_, initial, change, modifier, sum] = self.dom::<SECTION_NUMBER>();
+        let numbers = self.project(investigator).map(|number| format!("{number}"));
+        let [initial_value, change_value, modifier_value] = numbers;
         [
-            Command::SetValue { id: initial, value: format!("{}", score.initial) },
-            Command::SetValue { id: change, value: format!("{}", score.change) },
-            Command::SetValue { id: modifier, value: format!("{}", score.modifier) },
-            Command::SetText { id: sum, value: format!("{}", score.sum()) },
+            Command::SetValue { id: initial, value: initial_value },
+            Command::SetValue { id: change, value: change_value },
+            Command::SetValue { id: modifier, value: modifier_value },
+            Command::SetText { id: sum, value: format!("{}", self.sum(investigator)) },
         ]
     }
 }
@@ -2718,41 +2618,32 @@ impl SecondaryAttribute {
         ]
     }
 
-    pub fn project(&self, investigator: &Investigator) -> Value<'static> {
-        Value::Number(match self {
+    pub fn project(&self, investigator: &Investigator) -> i32 {
+        match self {
             Self::HitPoints => investigator.hit_points.into(),
             Self::MagicPoints => investigator.magic_points.into(),
             Self::Luck => investigator.luck.into(),
             Self::Sanity => investigator.sanity.into(),
-            Self::Build => investigator.build.into(),
-            Self::DamageBonus => return Value::Dice(DamageBonus::derive(investigator)),
+            Self::Build | Self::DamageBonus => investigator.build.into(),
             Self::MoveRate => investigator.move_rate.into(),
-            Self::OccupationSkillPoints => OccupationSkillPoints::derive(investigator).1.into(),
-            Self::InterestSkillPoints => InterestSkillPoints::derive(investigator).1.into(),
-        })
+            Self::OccupationSkillPoints => OccupationSkillPoints::derive(investigator).1,
+            Self::InterestSkillPoints => InterestSkillPoints::derive(investigator).1,
+        }
     }
 
-    pub fn draw<const SECTION_NUMBER: u16>(
-        &self,
-        investigator: &Investigator,
-        language: Language,
-    ) -> Command {
+    pub fn draw<const SECTION_NUMBER: u16>(&self, investigator: &Investigator) -> Command {
         let [_, id] = self.dom::<SECTION_NUMBER>();
-        let value = self.project(investigator).display(language);
+        let number = self.project(investigator);
+        let value = match self {
+            Self::DamageBonus => dice::display(&[DamageBonus::derive(number)]),
+            _ => format!("{number}"),
+        };
         if self.editable() {
             Command::SetValue { id, value }
         } else {
             Command::SetText { id, value }
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SkillRow<'a> {
-    pub row:            u16,
-    pub specialization: Option<&'a Specialization>,
-    pub base:           u16,
-    pub points:         Points,
 }
 
 enum SpecializationCell {
@@ -2840,22 +2731,24 @@ impl Skill {
         }
     }
 
-    fn derive(&self, investigator: &Investigator) -> u16 {
-        let base = match self {
+    fn derive(&self, investigator: &Investigator) -> i32 {
+        match self {
             Self::Dodge => Characteristic::Dexterity.target(investigator).1,
             Self::LanguageOwn => Characteristic::Education.sum(investigator),
-            _ => return self.base_percent(),
-        };
-        u16::try_from(base).unwrap_or(0)
+            _ => self.base_percent().into(),
+        }
     }
 
-    pub fn project<'a>(&self, investigator: &'a Investigator) -> Vec<SkillRow<'a>> {
+    pub fn project<'a>(
+        &self,
+        investigator: &'a Investigator,
+    ) -> Vec<(Option<&'a Specialization>, [i32; 5])> {
         let (known, custom): (Vec<_>, Vec<_>) = investigator
             .specializations
             .iter()
             .filter(|found| found.specialty.skill() == *self)
             .partition(|found| found.specialty.known());
-        let mut known = known.into_iter().filter(|found| found.points != Points::ZERO);
+        let mut known = known.into_iter().filter(|found| found.points != SkillValue::ZERO);
         let mut custom = custom.into_iter();
         let first = if self.free_row().is_some() && *self != Self::LanguageOther {
             known.next()
@@ -2865,15 +2758,25 @@ impl Skill {
         self.rows()
             .into_iter()
             .zip([first, custom.next()])
-            .map(|(row, specialization)| SkillRow {
-                row,
-                specialization,
-                base: specialization
-                    .map_or_else(|| self.derive(investigator), |found| u16::from(found.base)),
-                points: specialization
-                    .map_or(investigator.skills[self.index()], |found| found.points),
+            .map(|(_, specialization)| {
+                let (base, points) = specialization.map_or_else(
+                    || (self.derive(investigator), investigator.skills[self.index()]),
+                    |found| (i32::from(found.base), found.points),
+                );
+                let numbers = [
+                    base,
+                    points.get::<OccupationPoints>().0.value().into(),
+                    points.get::<InterestPoints>().0.value().into(),
+                    points.get::<Change>().0.value().into(),
+                    points.get::<Modifier>().0.value().into(),
+                ];
+                (specialization, numbers)
             })
             .collect()
+    }
+
+    pub fn sum(&self, investigator: &Investigator) -> Vec<i32> {
+        self.project(investigator).into_iter().map(|(_, numbers)| numbers.iter().sum()).collect()
     }
 
     pub fn draw<const SECTION_NUMBER: u16>(
@@ -2882,22 +2785,23 @@ impl Skill {
         language: Language,
     ) -> Vec<Command> {
         let mut commands = Vec::new();
-        for SkillRow { row, specialization, base, points } in self.project(investigator) {
+        for ((row, (specialization, numbers)), sum) in
+            self.rows().into_iter().zip(self.project(investigator)).zip(self.sum(investigator))
+        {
+            let [base, occupation, interest, change, modifier] =
+                numbers.map(|number| format!("{number}"));
             let cells = Self::cells::<SECTION_NUMBER>(row);
             if let SpecializationCell::Input(id) = cells.specialization {
                 let value = specialization.map_or("", |found| found.display(language));
                 commands.push(Command::SetValue { id, value: String::from(value) });
             }
             commands.extend([
-                Command::SetText { id: cells.base, value: format!("{base}") },
-                Command::SetValue {
-                    id:    cells.occupation,
-                    value: format!("{}", points.occupation),
-                },
-                Command::SetValue { id: cells.interest, value: format!("{}", points.interest) },
-                Command::SetValue { id: cells.change, value: format!("{}", points.change) },
-                Command::SetValue { id: cells.modifier, value: format!("{}", points.modifier) },
-                Command::SetText { id: cells.sum, value: format!("{}", points.sum(base)) },
+                Command::SetText { id: cells.base, value: base },
+                Command::SetValue { id: cells.occupation, value: occupation },
+                Command::SetValue { id: cells.interest, value: interest },
+                Command::SetValue { id: cells.change, value: change },
+                Command::SetValue { id: cells.modifier, value: modifier },
+                Command::SetText { id: cells.sum, value: format!("{sum}") },
             ]);
         }
         commands
@@ -3215,6 +3119,12 @@ pub fn every_dom<const SECTION_NUMBER: u16>() -> Vec<Id> {
 }
 
 #[cfg(test)]
+fn points(occupation: i32, interest: i32, change: i32, modifier: i32) -> SkillValue {
+    let numbers = [occupation, interest, change, modifier].map(serde_json::Value::from);
+    SkillValue::decode(&mut numbers.as_slice()).unwrap()
+}
+
+#[cfg(test)]
 mod dom_tests {
     use alloc::{format, vec::Vec};
     use std::fs;
@@ -3322,15 +3232,14 @@ mod dom_tests {
     #[test]
     fn a_skill_draws_the_base_and_the_sum_of_its_projection() {
         let mut investigator = Investigator::ZERO;
-        investigator.characteristics[Characteristic::Dexterity.index()].initial = 45;
-        investigator.characteristics[Characteristic::Education.index()] =
-            Score { initial: 75, change: 5, modifier: 0 };
-        *investigator.points_mut(&Skill::Dodge) = Points::from((48, 0, 0, 0));
+        investigator.characteristics[Characteristic::Dexterity.index()] = (45, 0, 0);
+        investigator.characteristics[Characteristic::Education.index()] = (75, 5, 0);
+        investigator.skills[Skill::Dodge.index()] = points(48, 0, 0, 0);
         investigator.specializations.push(Specialization {
             specialty: Specialty::Fighting(Fighting::Sword),
             name:      String::new(),
             base:      20,
-            points:    Points::from((60, 0, 0, 0)),
+            points:    points(60, 0, 0, 0),
         });
         for (skill, specialization, base, occupation, sum) in [
             (Skill::Dodge, None, "22", "48", "70"),
@@ -3361,9 +3270,18 @@ mod dom_tests {
     }
 
     #[test]
-    fn a_score_sums_to_zero_and_below_without_a_floor() {
-        assert_eq!(Score::ZERO.sum(), 0);
-        assert_eq!(Score { initial: 50, change: -60, modifier: 5 }.sum(), -5);
+    fn a_sum_and_what_it_derives_reach_zero_and_below_without_a_floor() {
+        let mut investigator = Investigator::ZERO;
+        investigator.characteristics = [(50, 0, -60); 8];
+        investigator.occupation_skill_points =
+            Some((Characteristic::Education, Characteristic::Education));
+        investigator.skills[Skill::Accounting.index()] = points(0, 0, -10, 0);
+        assert_eq!(Characteristic::Strength.sum(&investigator), -10);
+        assert_eq!(OccupationSkillPoints::derive(&investigator), (0, -40));
+        assert_eq!(InterestSkillPoints::derive(&investigator), (0, -20));
+        assert_eq!(Skill::Accounting.sum(&investigator), [-5]);
+        assert_eq!(Skill::Dodge.sum(&investigator), [-5]);
+        assert_eq!(Skill::LanguageOwn.sum(&investigator), [-10]);
         let investigator = Investigator::ZERO;
         let [.., Command::SetText { value, .. }] =
             Characteristic::Strength.draw::<SHEET>(&investigator)
@@ -3377,7 +3295,7 @@ mod dom_tests {
     fn the_derived_attributes_accept_a_sum_of_zero_and_below() {
         let derived = |initial, change| {
             let mut investigator = Investigator::ZERO;
-            investigator.characteristics = [Score { initial, change, modifier: 0 }; 8];
+            investigator.characteristics = [(initial, change, 0); 8];
             (
                 HitPoints::derive(&investigator),
                 MagicPoints::derive(&investigator),
@@ -3496,20 +3414,19 @@ mod record_tests {
             memos: vec![Memo { title: "Scenarios".to_string(), body: "A\nB".to_string() }],
             ..Investigator::ZERO
         };
-        investigator.characteristics[Characteristic::Strength.index()] =
-            Score { initial: 75, change: -5, modifier: 10 };
-        *investigator.points_mut(&Skill::Dodge) = Points::from((48, 0, 0, 0));
+        investigator.characteristics[Characteristic::Strength.index()] = (75, -5, 10);
+        investigator.skills[Skill::Dodge.index()] = points(48, 0, 0, 0);
         investigator.specializations.push(Specialization {
             specialty: Specialty::Fighting(Fighting::Sword),
             name:      String::new(),
             base:      20,
-            points:    Points::from((60, 0, -512, 511)),
+            points:    points(60, 0, -512, 511),
         });
         investigator.specializations.push(Specialization {
             specialty: Specialty::ArtAndCraft(ArtAndCraft::Custom),
             name:      "Origami".to_string(),
             base:      5,
-            points:    Points::from((0, 10, 0, 0)),
+            points:    points(0, 10, 0, 0),
         });
         investigator.backstory[Backstory::Trait.index().unwrap()] = "低音声".to_string();
         investigator
@@ -3569,15 +3486,21 @@ mod record_tests {
                 1 => high,
                 _ => low + rng.below((high - low + 1) as usize) as i32,
             };
-            let points = Points::from((
-                extreme(&mut rng, 0, 511) as u16,
-                extreme(&mut rng, 0, 511) as u16,
-                extreme(&mut rng, -512, 511) as i16,
-                extreme(&mut rng, -512, 511) as i16,
-            ));
+            let numbers = [
+                extreme(&mut rng, 0, 511),
+                extreme(&mut rng, 0, 511),
+                extreme(&mut rng, -512, 511),
+                extreme(&mut rng, -512, 511),
+            ];
+            let [occupation, interest, change, modifier] = numbers;
+            let points = points(occupation, interest, change, modifier);
             let bytes = points.to_bytes();
             assert_eq!(bytes.len(), SkillValue::BYTES);
-            assert_eq!(parse::<Points>(&bytes), Some(points), "seed {seed}");
+            assert_eq!(parse::<SkillValue>(&bytes), Some(points), "seed {seed}");
+            let mut investigator = Investigator::ZERO;
+            investigator.skills[Skill::Dodge.index()] = points;
+            let (_, [_, read @ ..]) = Skill::Dodge.project(&investigator)[0];
+            assert_eq!(read, numbers, "seed {seed}");
         }
     }
 
