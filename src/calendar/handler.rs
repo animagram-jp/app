@@ -1205,19 +1205,11 @@ impl<S: FileStore> Handler<S> {
             return Ok(vec![]);
         };
         let imported = import::import(body, self.now_in_ms)?;
-        let replaced: Vec<u32> = store.range(0, u32::MAX).map(|(id, _)| id).collect();
-        for id in replaced {
-            store.delete(id);
+        if import::overwrite(store, imported)? {
+            Ok(self.preservation.mark(Persistence::Unsaved))
+        } else {
+            Ok(vec![])
         }
-        for tag in imported.tags {
-            let id = store.issue_id();
-            store.encode(id, &tag);
-        }
-        for appointment in imported.appointments {
-            let id = store.issue_id();
-            store.encode(id, &appointment);
-        }
-        Ok(self.preservation.mark(Persistence::Unsaved))
     }
 
     fn persist(&mut self, id: u32, mut entry: Record<Appointment>) {
@@ -2211,7 +2203,7 @@ mod tests {
     }
 
     #[test]
-    fn an_imported_calendar_replaces_the_store_unsaved_until_synced() {
+    fn an_imported_calendar_is_unsaved_until_synced_and_adds_nothing_when_read_again() {
         let (mut handler, disk) = with_store();
         let (_, commands) = read_sample(&mut handler);
         assert_eq!(
@@ -2253,6 +2245,23 @@ mod tests {
             store::list::<Appointment>(&MemoryStore::new(disk).unwrap()).unwrap().len(),
             1116
         );
+        read_sample(&mut handler);
+        assert_eq!(appointments(&handler).len(), 1116);
+        assert!(!handler.dirty());
+    }
+
+    #[test]
+    fn an_import_keeps_the_records_the_file_does_not_name() {
+        let (mut handler, _) = with_store();
+        import_saved(&mut handler);
+        let store = handler.store.as_mut().unwrap();
+        let mut kept = Record::new(Tag::new(Parent::Type, 9, "kept"));
+        kept.head.set(new_identifier(1));
+        let id = store.issue_id();
+        store.encode(id, &kept);
+        read_sample(&mut handler);
+        assert_eq!(handler.tags(Parent::Type).len(), 5);
+        assert_eq!(handler.store.as_ref().unwrap().decode(id), Some(kept));
     }
 
     #[test]
@@ -2315,40 +2324,39 @@ mod tests {
     ) -> (u32, Record<Appointment>) {
         let cells: Vec<Cell> = cells
             .iter()
-            .map(|(day, spatial)| Cell { day: *day, spatial: Spatial(identifier(*spatial)) })
+            .map(|(day, spatial)| Cell {
+                day:     *day,
+                spatial: Spatial(Identifier(spatial.to_le_bytes())),
+            })
             .collect();
         let appointment = Appointment::new(
             &cells,
             at(start),
             at(end),
             &format!("t{id}"),
-            &[identifier(TYPE_IDENTIFIER)],
-            identifier(STATUS_IDENTIFIER),
+            &[TYPE_IDENTIFIER],
+            STATUS_IDENTIFIER,
             "",
         );
         (id, Record::new(appointment))
     }
     const STATUS_KEY: u32 = 900;
     const TYPE_KEY: u32 = 901;
-    const STATUS_IDENTIFIER: u128 = 900;
-    const TYPE_IDENTIFIER: u128 = 901;
+    const STATUS_IDENTIFIER: Identifier = Identifier(900u128.to_le_bytes());
+    const TYPE_IDENTIFIER: Identifier = Identifier(901u128.to_le_bytes());
 
     fn appointments<S: Mount>(handler: &Handler<S>) -> Vec<Record<Appointment>> {
         handler.store.as_ref().and_then(|store| store::list(store).ok()).unwrap_or_default()
     }
 
-    fn identifier(value: u128) -> Identifier {
-        Identifier::from(value.to_le_bytes())
-    }
-
-    fn tag(parent: Parent, value: u128, title: &str) -> Record<Tag> {
+    fn tag(parent: Parent, identifier: Identifier, title: &str) -> Record<Tag> {
         let mut record = Record::new(Tag::new(parent, 0, title));
-        record.head.set(identifier(value));
+        record.head.set(identifier);
         record
     }
 
     fn location(id: u32, title: &str) -> Record<Tag> {
-        tag(Parent::Location, u128::from(id), title)
+        tag(Parent::Location, Identifier(u128::from(id).to_le_bytes()), title)
     }
 
     fn load(handler: &mut Handler<MemoryStore>, appointments: Vec<(u32, Record<Appointment>)>) {
@@ -2720,7 +2728,7 @@ mod tests {
         let commands = drag_end(&mut handler);
         let moved = &appointments(&handler)[0];
         assert_eq!(moved.cells[0].day, after(base, 2));
-        assert_eq!(moved.cells[0].spatial, Spatial(identifier(103)));
+        assert_eq!(moved.cells[0].spatial, Spatial(Identifier(103u128.to_le_bytes())));
         assert_eq!((moved.start, moved.end), (at(540 + 150), at(540 + 210)));
         assert_eq!(
             page_states(&commands, Attribute::Hidden)
@@ -2779,7 +2787,7 @@ mod tests {
             let unchanged = &appointments(&handler)[0];
             assert_eq!(
                 (unchanged.cells[0].day, unchanged.cells[0].spatial, unchanged.start),
-                (base, Spatial(identifier(101)), at(600))
+                (base, Spatial(Identifier(101u128.to_le_bytes())), at(600))
             );
             assert_eq!(translate_of(&commands, 1), Some((0.0, 112.0)));
             press(1);
@@ -2826,7 +2834,10 @@ mod tests {
         drag(&mut handler, ox + column_in_px * 3.0 + 5.0, oy + 4.0 * ROW_PX + GRAB_Y);
         drag_end(&mut handler);
         let moved = &appointments(&handler)[0];
-        assert_eq!((moved.cells[0].day, moved.cells[0].spatial), (base, Spatial(identifier(104))));
+        assert_eq!(
+            (moved.cells[0].day, moved.cells[0].spatial),
+            (base, Spatial(Identifier(104u128.to_le_bytes())))
+        );
     }
 
     #[test]
@@ -2861,7 +2872,7 @@ mod tests {
                 );
                 assert_eq!(
                     moved.cells[0].spatial,
-                    Spatial(identifier(101 + u128::from(cell.spatial))),
+                    Spatial(Identifier((101 + u128::from(cell.spatial)).to_le_bytes())),
                     "view {days} unit {unit}"
                 );
                 assert_eq!(moved.start, at(600));
@@ -2979,7 +2990,10 @@ mod tests {
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         let (id, mut crossing) = appointment(1, &[(base, 104)], 600, 660);
         let mut cells = crossing.cells.clone();
-        cells.push(Cell { day: after(base, 1), spatial: Spatial(identifier(101)) });
+        cells.push(Cell {
+            day:     after(base, 1),
+            spatial: Spatial(Identifier(101u128.to_le_bytes())),
+        });
         crossing.cells = cells;
         load(&mut handler, vec![(id, crossing)]);
         process_element(
@@ -3256,7 +3270,10 @@ mod tests {
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
             let (id, mut crossing) = appointment(1, &[(base, 104)], 600, 660);
             let mut cells = crossing.cells.clone();
-            cells.push(Cell { day: after(base, 1), spatial: Spatial(identifier(101)) });
+            cells.push(Cell {
+                day:     after(base, 1),
+                spatial: Spatial(Identifier(101u128.to_le_bytes())),
+            });
             crossing.cells = cells;
             load(&mut handler, vec![(id, crossing)]);
             process_element(
@@ -3732,8 +3749,14 @@ mod tests {
             panic!("no new form");
         };
         assert_eq!(cells.len(), 4);
-        assert_eq!(cells[0], Cell { day: base, spatial: Spatial(identifier(103)) });
-        assert_eq!(cells[3], Cell { day: after(base, 1), spatial: Spatial(identifier(102)) });
+        assert_eq!(
+            cells[0],
+            Cell { day: base, spatial: Spatial(Identifier(103u128.to_le_bytes())) }
+        );
+        assert_eq!(
+            cells[3],
+            Cell { day: after(base, 1), spatial: Spatial(Identifier(102u128.to_le_bytes())) }
+        );
         let query = form_query(
             "Span",
             &display(base, Language::Ja, YEAR_DAY, Format::Iso),
@@ -4435,8 +4458,14 @@ mod tests {
         assert_eq!(
             moved.cells.clone(),
             [
-                Cell { day: after(base, 9), spatial: Spatial(identifier(101)) },
-                Cell { day: after(base, 10), spatial: Spatial(identifier(102)) },
+                Cell {
+                    day:     after(base, 9),
+                    spatial: Spatial(Identifier(101u128.to_le_bytes())),
+                },
+                Cell {
+                    day:     after(base, 10),
+                    spatial: Spatial(Identifier(102u128.to_le_bytes())),
+                },
             ]
         );
         assert_eq!((moved.start, moved.end), (at(600), at(660)));
@@ -4921,7 +4950,10 @@ mod tests {
             process_element(&mut handler, EventType::Submit, Page::Form.to_dom(), &query).1;
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         let cells = handler.appointment(1).unwrap().body.cells;
-        assert_eq!(cells, [Cell { day: today(), spatial: Spatial(identifier(103)) }]);
+        assert_eq!(
+            cells,
+            [Cell { day: today(), spatial: Spatial(Identifier(103u128.to_le_bytes())) }]
+        );
     }
 
     #[test]

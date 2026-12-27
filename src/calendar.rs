@@ -133,7 +133,10 @@ mod tests {
     use super::*;
     use crate::{
         Output,
-        calendar::{appointment::Spatial, import::import},
+        calendar::{
+            appointment::Spatial,
+            import::{import, overwrite},
+        },
         event::store::list,
         file_store::{MemoryHandles, MemoryStore},
         object::Identifier,
@@ -144,13 +147,9 @@ mod tests {
         Length::new(Unit::Hour, hour).with(Unit::Minute, minute)
     }
 
-    fn identifier(value: u128) -> Identifier {
-        Identifier::from(value.to_le_bytes())
-    }
-
-    fn location(value: u128, label: &str) -> Record<Tag> {
+    fn location(value: u8, label: &str) -> Record<Tag> {
         let mut record = Record::new(Tag::new(Parent::Location, 0, label));
-        record.head.set(identifier(value));
+        record.head.set(Identifier([value; 16]));
         record
     }
 
@@ -161,19 +160,21 @@ mod tests {
     #[test]
     fn the_stored_layout_is_frozen_for_the_store_version() {
         let mut tag = Record::new(Tag::new(Parent::Status, 3, "済"));
-        tag.head.set(identifier(1));
-        let cell =
-            Cell { day: pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), spatial: Spatial(identifier(2)) };
+        tag.head.set(Identifier(1u128.to_le_bytes()));
+        let cell = Cell {
+            day:     pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+            spatial: Spatial(Identifier(2u128.to_le_bytes())),
+        };
         let mut appointment = Record::new(Appointment::new(
             &[cell, cell],
             at(9, 30),
             at(10, 0),
             "題",
-            &[identifier(3)],
-            identifier(4),
+            &[Identifier(3u128.to_le_bytes())],
+            Identifier(4u128.to_le_bytes()),
             "note",
         ));
-        appointment.head.set(identifier(5));
+        appointment.head.set(Identifier(5u128.to_le_bytes()));
         let bytes = [tag.to_bytes(), appointment.to_bytes()].concat();
         let [_, minor, major] = handler::STORE.version.0;
         assert_eq!(
@@ -184,15 +185,7 @@ mod tests {
 
     pub(super) fn stored(body: &[u8]) -> MemoryStore {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        let imported = import(body, 0).unwrap();
-        for tag in imported.tags {
-            let id = store.issue_id();
-            store.encode(id, &tag);
-        }
-        for appointment in imported.appointments {
-            let id = store.issue_id();
-            store.encode(id, &appointment);
-        }
+        assert!(overwrite(&mut store, import(body, 0).unwrap()).unwrap());
         store
     }
 
@@ -210,18 +203,18 @@ mod tests {
             &[
                 Cell {
                     day:     pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
-                    spatial: Spatial(identifier(1)),
+                    spatial: Spatial(Identifier([1; 16])),
                 },
                 Cell {
                     day:     pack(0, 0, 0, 0, 3, 10, 2026, 0, 0),
-                    spatial: Spatial(identifier(u128::MAX)),
+                    spatial: Spatial(Identifier([u8::MAX; 16])),
                 },
             ],
             at(9, 30),
             at(24, 0),
             "t",
-            &[identifier(3), identifier(5)],
-            identifier(4),
+            &[Identifier([3; 16]), Identifier([5; 16])],
+            Identifier([4; 16]),
             "note\n",
         ));
         appointment.head.stamp(946684800000);
@@ -281,10 +274,14 @@ mod tests {
 
     #[test]
     fn a_broken_place_rejects_the_whole_record() {
-        let valid =
-            Cell { day: pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), spatial: Spatial(identifier(1)) };
-        let broken =
-            Cell { day: pack(0, 0, 0, 0, 2, 13, 2026, 0, 0), spatial: Spatial(identifier(2)) };
+        let valid = Cell {
+            day:     pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+            spatial: Spatial(Identifier([1; 16])),
+        };
+        let broken = Cell {
+            day:     pack(0, 0, 0, 0, 2, 13, 2026, 0, 0),
+            spatial: Spatial(Identifier([2; 16])),
+        };
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         let id = store.issue_id();
         let appointment =
@@ -302,12 +299,15 @@ mod tests {
         let mut store = MemoryStore::new(disk.clone()).unwrap();
         let (booked, gone) = (store.issue_id(), store.issue_id());
         let mut booking = Record::new(Appointment::new(
-            &[Cell { day: pack(1, 0, 0, 0, 0, 0, 0, 0, 0), spatial: Spatial(identifier(42)) }],
+            &[Cell {
+                day:     pack(1, 0, 0, 0, 0, 0, 0, 0, 0),
+                spatial: Spatial(Identifier([42; 16])),
+            }],
             at(10, 0),
             at(11, 0),
             "t",
-            &[identifier(3)],
-            identifier(4),
+            &[Identifier([3; 16])],
+            Identifier([4; 16]),
             "",
         ));
         booking.head.stamp(0);

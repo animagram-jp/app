@@ -2,6 +2,7 @@ use alloc::{format, string::String, vec, vec::Vec};
 use core::{
     option::Option::{None, Some},
     primitive::{f64, i32, u8, u32, u64},
+    slice::from_mut,
 };
 
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, Command, ElementEvent, EventType},
-    object::{self, Created, Form, Identifier, List, Preservation, Record, Toast, ToastPart},
+    object::{self, Form, List, Preservation, Record, Toast, ToastPart},
 };
 
 pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: VERSION };
@@ -109,22 +110,17 @@ impl<S: FileStore> Handler<S> {
             }
         };
         self.investigator = imported.investigator;
-        if let Some(store) = self.investigators.as_mut() {
-            let identifier = self.investigator.head.get::<Identifier>();
-            let id = match store::find::<Investigator>(store, identifier) {
-                Some((id, existing)) => {
-                    self.investigator.head.set(existing.head.get::<Created>());
-                    id
-                }
-                None => store.issue_id(),
-            };
-            store.encode(id, &self.investigator);
-        }
+        let changed = self
+            .investigators
+            .as_mut()
+            .is_none_or(|store| store::import(store, from_mut(&mut self.investigator)));
         let mut commands = Investigator::draw::<
             { Header::Investigator.number()[0] },
             { MainSection::Sheet.number()[0] },
         >(&self.investigator, self.language);
-        commands.extend(self.preservation.mark(Persistence::Unsaved));
+        if changed {
+            commands.extend(self.preservation.mark(Persistence::Unsaved));
+        }
         if !imported.skipped.is_empty() {
             let message = format!(
                 "{}: {}",
@@ -429,7 +425,7 @@ mod handler_tests {
         },
         file_store::{FileStoreError, MemoryStore, Mount, cases::mount},
         host::{Flags, FnName, KeyName, Method, dom, states},
-        object::{Authentication, Modified},
+        object::{Authentication, Created, Modified},
         time::{Zone, from_unix_timestamp_in_ms},
         vault,
     };
@@ -761,6 +757,30 @@ mod handler_tests {
         assert_eq!(handler.investigator, saved[0]);
         read(&mut handler, 946771200000, SAMPLE);
         assert_eq!(handler.saved_investigators().len(), 2);
+    }
+
+    #[test]
+    fn a_sheet_already_held_is_shown_as_stored_and_writes_nothing() {
+        const SHEET: &str =
+            r#"{ "identifier": "01a225ea48597af5aa3b601e309f1071", "Profile": { "Name": "a" } }"#;
+        let read = |handler: &mut Handler<MemoryStore>, now_in_ms: u64| {
+            handler.now_in_ms = now_in_ms;
+            let request = start(handler);
+            let bytes = SHEET.as_bytes().to_vec();
+            handler.process_file(request, FileEvent::Part { size: bytes.len() as u32, bytes }).1
+        };
+        let mut handler = ready();
+        read(&mut handler, 946684800000);
+        handler.save();
+        assert!(handler.preservation.saved());
+        let commands = read(&mut handler, 946771200000);
+        for field in [Profile::Created, Profile::Modified] {
+            let id = field.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
+            assert!(commands.contains(&Command::SetText { id, value: String::from("2000-01-01") }));
+        }
+        assert!(handler.preservation.saved());
+        assert!(handler.investigators.as_ref().unwrap().pending().is_empty());
+        assert_eq!(handler.saved_investigators(), [handler.investigator.clone()]);
     }
 
     #[test]

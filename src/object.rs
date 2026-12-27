@@ -169,6 +169,10 @@ impl<B: Body> Output for Record<B> {
     }
 }
 
+pub fn identify(bytes: &[u8]) -> Option<Identifier> {
+    Identifier::decode(&mut bytes.get(1..)?)
+}
+
 pub fn new_identifier(now_in_ms: u64) -> Identifier {
     let unix_timestamp_in_ms = u128::from(now_in_ms);
     let mut bytes = [0u8; 10];
