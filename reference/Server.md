@@ -306,7 +306,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 ### レコードのマージ
 
-`object::merge`は、平文のレコード3つ(祖先、手元、サーバー)から1つを求める。項目の分け方は`object::Merge`を実装する型が決める。`calendar::merge`は`Tag`と`Appointment`を扱う。
+`object::merge`は、平文のレコード3つ(祖先、手元、サーバー)から1つを求める。項目の分け方は`object::Merge`を実装する型が決める。`calendar::merge`は`Tag`と`Appointment`を、`coc7th::merge`は`Investigator`を扱う。
 
 | 型 | `Merge::Item` | 1つの単位として選ぶ項目 |
 |-|-|-|
@@ -318,10 +318,20 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | | `Types` | `types` |
 | | `Status` | `status` |
 | | `Note` | `note` |
+| `Investigator` | `Occupation` | `occupation`、`occupation_name`、`occupation_skill_points` |
+| | `Strength`などの能力値8つ | 能力値ごとの3つの数値 |
+| | `Accounting`などの技能47個 | 技能ごとの`SkillValue`と、その技能の`specializations`の全件 |
+| | `PersonalDescription`などの背景10個 | 項目ごとの本文 |
+| | `KeyConnection` | `key_connection` |
+| | `Memos` | `memos`の全件 |
+| | 上記以外 | 同名のフィールド1つ |
 
 - `Merge::merge`は、両側が違う値に変えた項目でだけ、その`Item`を引数にして`choose`を呼ぶ。マージでの選択、選ばれなかった項目の記録、一覧、採用は、すべてこの1つの関数で行う。
 - 片側だけが祖先から変えた項目は、変えた側の値にする。両側が違う値に変えた項目は、`Modified`が大きい側の値にする。同じ時刻ならサーバーの値にする。祖先が無いときは、値の違う項目をすべて両側が変えたものとして扱う。
 - 日と場所と時刻は1つの単位にする。別々に選ぶと、どちらの端末も入力していない日時や場所の予約ができる。
+- 職業の名前と、職業技能ポイントを求める能力値は、職業で決まるので1つの単位にする。
+- `specializations`は技能ごとに分けて選ぶ。技能の間の並びは意味を持たない。片側と同じ内容になればその側の並びを保ち、どちらとも違えば技能の順に並べる。
+- `memos`の各件には識別子が無く、増減すると位置がずれて対応が付かないので、全件を1つの単位にする。
 - `types`は先頭が主となる種別で、並びに意味があるため、要素ごとには合わせない。
 - 削除と編集が競合したときは、編集を残す。本文が祖先と同じなら`Modified`だけが違っていても削除する。
 - `Head`はサーバーのものを使い、`Modified`は大きい方にする。本文がサーバーと同じになったときは、サーバーのレコードをそのまま返す。
@@ -339,7 +349,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | `alternative` | 選ばれなかった側のレコード全体。有効なのは`items`の項目だけで、`Modified`はその編集の時刻を示す。編集が削除に優先されたときは`None`で、`items`は空 |
 
 - 対象と同じstoreに、独立した`identifier`のレコードとして保存し、同期する。マージしなかった端末でも同じ値を示せる。
-- `kind`は`Merge::CONFLICT`で、対象の型ごとに1つ持つ(`TagConflict`、`AppointmentConflict`)。`alternative`は対象と同じ形のレコードで、`None`は0の1バイトで表す。
+- `kind`は`Merge::CONFLICT`で、対象の型ごとに1つ持つ(`TagConflict`、`AppointmentConflict`、`InvestigatorConflict`)。`alternative`は対象と同じ形のレコードで、`None`は0の1バイトで表す。
 - 作った後は書き換えない。解決は削除で表す。どの端末で解決しても、tombstoneで全端末から消える。
 - マージの結果、`Conflict`、同期の状態は、1回の`save`で保存する。別々に保存すると、途中で止まったときに選ばれなかった値を失う。
 
@@ -361,7 +371,6 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 - 画面への接続。
 - 利用者が違うとき、`Blocked`のときの表示。
-- `coc7th`のレコードの`merge`。
 - `Conflict`の印と一覧を、画面のどこに置くか。
 - 対象のレコードが上限に近い大きさのとき、`Conflict`が`vault::PLAINTEXT_SIZE_MAX`を超えて同期できない場合の扱い。
 - 送信済みの内容がサーバーに届き、応答が失われ、別の端末がその項目を祖先の値に戻した場合の扱い。サーバーの値が祖先と同じなので、届かなかった場合と区別できず、送信済みの値に戻る。区別するには、反映済みの変更の識別子をレコードに持たせる。

@@ -1,5 +1,6 @@
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{
+    array::from_fn,
     clone::Clone,
     cmp::{Eq, PartialEq},
     fmt::Debug,
@@ -19,7 +20,7 @@ use crate::{
         Attribute, Command,
         dom::{Id, Tag},
     },
-    object::{Body, Created, Modified, Record},
+    object::{Body, Created, Merge, Modified, Record, Side, select},
     take,
     time::{self, Format, Stamp, Unit},
 };
@@ -1241,6 +1242,195 @@ impl Output for Investigator {
             text.encode(output);
         }
         self.memos.encode(output);
+    }
+}
+
+crate::enumerate! {
+    pub InvestigatorItem(u8) {
+        Other,
+        Name,
+        Pronunciation,
+        Occupation,
+        Title,
+        Birthplace,
+        Pronoun,
+        Residence,
+        Age,
+        Strength,
+        Constitution,
+        Size,
+        Dexterity,
+        Appearance,
+        Intelligence,
+        Power,
+        Education,
+        HitPoints,
+        MagicPoints,
+        Luck,
+        Sanity,
+        Build,
+        MoveRate,
+        Accounting,
+        Anthropology,
+        Appraise,
+        Archaeology,
+        ArtAndCraft,
+        Charm,
+        Climb,
+        ComputerUse,
+        CreditRating,
+        CthulhuMythos,
+        Disguise,
+        Dodge,
+        DriveAuto,
+        ElectricalRepair,
+        Electronics,
+        FastTalk,
+        Fighting,
+        Firearms,
+        FirstAid,
+        History,
+        Intimidate,
+        Jump,
+        LanguageOther,
+        LanguageOwn,
+        Law,
+        LibraryUse,
+        Listen,
+        Locksmith,
+        MechanicalRepair,
+        Medicine,
+        NaturalWorld,
+        Navigate,
+        Occult,
+        Persuade,
+        Pilot,
+        Psychoanalysis,
+        Psychology,
+        Ride,
+        Science,
+        SleightOfHand,
+        SpotHidden,
+        Stealth,
+        Survival,
+        Swim,
+        Throw,
+        Track,
+        Custom,
+        KeyConnection,
+        PersonalDescription,
+        IdeologyAndBeliefs,
+        SignificantPeople,
+        MeaningfulLocation,
+        TreasuredPossession,
+        Trait,
+        InjuresAndScars,
+        PhobiasAndManias,
+        ArcaneTomesAndSpells,
+        EncountersWithStrangeEntities,
+        Memos,
+    }
+}
+
+impl InvestigatorItem {
+    fn offset(self, index: usize) -> Self {
+        Self::LIST[self as usize + index]
+    }
+}
+
+impl Merge for Investigator {
+    type Item = InvestigatorItem;
+    const CONFLICT: Kind = Kind::InvestigatorConflict;
+
+    fn merge(
+        ancestor: Option<&Self>,
+        local: &Self,
+        remote: &Self,
+        mut choose: impl FnMut(Self::Item) -> Side,
+    ) -> Self {
+        macro_rules! pick {
+            ($item:expr, $investigator:ident => $value:expr) => {
+                select(
+                    ancestor.map(|$investigator| $value),
+                    {
+                        let $investigator = local;
+                        $value
+                    },
+                    {
+                        let $investigator = remote;
+                        $value
+                    },
+                    || choose($item),
+                )
+            };
+        }
+        let mut specializations = Vec::new();
+        let ordered = |investigator: &Self| {
+            let mut ordered = investigator.specializations.clone();
+            ordered.sort_by_key(|specialization| specialization.specialty.skill().index());
+            ordered
+        };
+        let (occupation, occupation_name, occupation_skill_points);
+        Self {
+            name: pick!(InvestigatorItem::Name, i => &i.name).clone(),
+            pronunciation: pick!(InvestigatorItem::Pronunciation, i => &i.pronunciation).clone(),
+            occupation: {
+                (occupation, occupation_name, occupation_skill_points) = pick!(
+                    InvestigatorItem::Occupation,
+                    i => (i.occupation, &i.occupation_name, i.occupation_skill_points)
+                );
+                occupation
+            },
+            occupation_name: occupation_name.clone(),
+            title: pick!(InvestigatorItem::Title, i => &i.title).clone(),
+            birthplace: pick!(InvestigatorItem::Birthplace, i => &i.birthplace).clone(),
+            pronoun: pick!(InvestigatorItem::Pronoun, i => &i.pronoun).clone(),
+            residence: pick!(InvestigatorItem::Residence, i => &i.residence).clone(),
+            age: pick!(InvestigatorItem::Age, i => i.age),
+            characteristics: from_fn(
+                |index| pick!(InvestigatorItem::Strength.offset(index), i => i.characteristics[index]),
+            ),
+            hit_points: pick!(InvestigatorItem::HitPoints, i => i.hit_points),
+            magic_points: pick!(InvestigatorItem::MagicPoints, i => i.magic_points),
+            luck: pick!(InvestigatorItem::Luck, i => i.luck),
+            sanity: pick!(InvestigatorItem::Sanity, i => i.sanity),
+            build: pick!(InvestigatorItem::Build, i => i.build),
+            move_rate: pick!(InvestigatorItem::MoveRate, i => i.move_rate),
+            occupation_skill_points,
+            skills: from_fn(|index| {
+                let row = |investigator: &Self| {
+                    let specializations = investigator.specializations.iter();
+                    let specializations: Vec<Specialization> = specializations
+                        .filter(|specialization| specialization.specialty.skill().index() == index)
+                        .cloned()
+                        .collect();
+                    (investigator.skills[index], specializations)
+                };
+                let rows = (ancestor.map(row), row(local), row(remote));
+                let (points, row) = select(rows.0.as_ref(), &rows.1, &rows.2, || {
+                    choose(InvestigatorItem::Accounting.offset(index))
+                });
+                specializations.extend_from_slice(row);
+                *points
+            }),
+            specializations: [remote, local]
+                .into_iter()
+                .find(|investigator| ordered(investigator) == specializations)
+                .map_or(specializations, |investigator| investigator.specializations.clone()),
+            key_connection: pick!(
+                InvestigatorItem::KeyConnection,
+                i => i.key_connection.as_ref()
+            )
+            .cloned(),
+            backstory: from_fn(|index| {
+                pick!(
+                    InvestigatorItem::PersonalDescription.offset(index),
+                    i => &i.backstory[index]
+                )
+                .clone()
+            }),
+            memos: pick!(InvestigatorItem::Memos, i => &i.memos).clone(),
+        }
     }
 }
 
@@ -3119,7 +3309,7 @@ pub fn every_dom<const SECTION_NUMBER: u16>() -> Vec<Id> {
 }
 
 #[cfg(test)]
-fn points(occupation: i32, interest: i32, change: i32, modifier: i32) -> SkillValue {
+pub(super) fn points(occupation: i32, interest: i32, change: i32, modifier: i32) -> SkillValue {
     let numbers = [occupation, interest, change, modifier].map(serde_json::Value::from);
     SkillValue::decode(&mut numbers.as_slice()).unwrap()
 }
