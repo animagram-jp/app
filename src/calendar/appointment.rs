@@ -30,7 +30,7 @@ use crate::{
         dom::{self, Id},
         parse_url_search_params,
     },
-    object::{Body, Identifier, Record},
+    object::{Body, Identifier, Merge, Record, Side, select},
     time::{Format, Length, Stamp, Unit, add, diff, display, shift},
 };
 
@@ -205,6 +205,15 @@ fn item<const OL_NUMBER: u16>(n: u16, tail: &[(dom::Tag, u16)]) -> Id {
     Id::new(&path)
 }
 
+crate::enumerate! {
+    pub TagItem(u8) {
+        Other,
+        Parent,
+        Position,
+        Title,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     pub parent:   Parent,
@@ -273,6 +282,31 @@ impl Body for Tag {
     const KIND: Kind = Kind::Tag;
 }
 
+impl Merge for Tag {
+    type Item = TagItem;
+    const CONFLICT: Kind = Kind::TagConflict;
+
+    fn merge(
+        ancestor: Option<&Self>,
+        local: &Self,
+        remote: &Self,
+        mut choose: impl FnMut(Self::Item) -> Side,
+    ) -> Self {
+        Self {
+            parent:   select(ancestor.map(|a| a.parent), local.parent, remote.parent, || {
+                choose(Self::Item::Parent)
+            }),
+            position: select(ancestor.map(|a| a.position), local.position, remote.position, || {
+                choose(Self::Item::Position)
+            }),
+            title:    select(ancestor.map(|a| &a.title), &local.title, &remote.title, || {
+                choose(Self::Item::Title)
+            })
+            .clone(),
+        }
+    }
+}
+
 impl Input<'_> for Tag {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         Some(Self {
@@ -336,6 +370,17 @@ impl Output for Cell {
     fn encode(&self, output: &mut Vec<u8>) {
         self.day.encode(output);
         self.spatial.encode(output);
+    }
+}
+
+crate::enumerate! {
+    pub AppointmentItem(u8) {
+        Other,
+        Place,
+        Title,
+        Types,
+        Status,
+        Note,
     }
 }
 
@@ -668,6 +713,44 @@ impl Appointment {
 impl Body for Appointment {
     type Kind = Kind;
     const KIND: Kind = Kind::Appointment;
+}
+
+impl Merge for Appointment {
+    type Item = AppointmentItem;
+    const CONFLICT: Kind = Kind::AppointmentConflict;
+
+    fn merge(
+        ancestor: Option<&Self>,
+        local: &Self,
+        remote: &Self,
+        mut choose: impl FnMut(Self::Item) -> Side,
+    ) -> Self {
+        fn place(appointment: &Appointment) -> (&[Cell], Length, Length) {
+            (&appointment.cells, appointment.start, appointment.end)
+        }
+        let (cells, start, end) =
+            select(ancestor.map(place), place(local), place(remote), || choose(Self::Item::Place));
+        Self {
+            cells: cells.to_vec(),
+            start,
+            end,
+            title: select(ancestor.map(|a| &a.title), &local.title, &remote.title, || {
+                choose(Self::Item::Title)
+            })
+            .clone(),
+            types: select(ancestor.map(|a| &a.types), &local.types, &remote.types, || {
+                choose(Self::Item::Types)
+            })
+            .clone(),
+            status: select(ancestor.map(|a| a.status), local.status, remote.status, || {
+                choose(Self::Item::Status)
+            }),
+            note: select(ancestor.map(|a| &a.note), &local.note, &remote.note, || {
+                choose(Self::Item::Note)
+            })
+            .clone(),
+        }
+    }
 }
 
 impl Input<'_> for Appointment {

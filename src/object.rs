@@ -24,6 +24,7 @@ use crate::{
         dom::{Id, Segment, Tag},
         parse_url_search_params,
     },
+    parse,
     time::{Stamp, Zone, from_unix_timestamp_in_ms},
 };
 
@@ -31,6 +32,7 @@ use crate::{
 pub enum ObjectError {
     Decode(u32),
     Identifier,
+    Merge,
 }
 
 bit::field! {
@@ -171,6 +173,186 @@ impl<B: Body> Output for Record<B> {
 
 pub fn identify(bytes: &[u8]) -> Option<Identifier> {
     Identifier::decode(&mut bytes.get(1..)?)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Local,
+    Remote,
+}
+
+/// ```
+/// # use app::object::{Side, select};
+/// assert_eq!(select(Some(1), 1, 2, || unreachable!()), 2);
+/// assert_eq!(select(Some(1), 2, 1, || unreachable!()), 2);
+/// assert_eq!(select(None, 2, 2, || unreachable!()), 2);
+/// assert_eq!(select(Some(1), 2, 3, || Side::Local), 2);
+/// assert_eq!(select(None, 2, 3, || Side::Remote), 3);
+/// ```
+pub fn select<T: Copy + PartialEq>(
+    ancestor: Option<T>,
+    local: T,
+    remote: T,
+    choose: impl FnOnce() -> Side,
+) -> T {
+    if local == remote || ancestor == Some(local) {
+        remote
+    } else if ancestor == Some(remote) {
+        local
+    } else {
+        match choose() {
+            Side::Local => local,
+            Side::Remote => remote,
+        }
+    }
+}
+
+pub trait Merge: Body + Clone + PartialEq {
+    type Item: Bits<Value = u8> + Debug + PartialEq;
+    const CONFLICT: Self::Kind;
+
+    fn merge(
+        ancestor: Option<&Self>,
+        local: &Self,
+        remote: &Self,
+        choose: impl FnMut(Self::Item) -> Side,
+    ) -> Self;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflict<B: Merge> {
+    pub subject:     Identifier,
+    pub items:       Vec<B::Item>,
+    pub alternative: Option<Record<B>>,
+}
+
+impl<B: Merge> Conflict<B> {
+    pub fn differences(&self, current: &B) -> Vec<B::Item> {
+        let mut differences = Vec::new();
+        if let Some(alternative) = &self.alternative {
+            B::merge(None, current, &alternative.body, |item| {
+                if self.items.contains(&item) {
+                    differences.push(item);
+                }
+                Side::Local
+            });
+        }
+        differences
+    }
+
+    pub fn adopt(&self, current: &B, items: &[B::Item]) -> Option<B> {
+        let alternative = self.alternative.as_ref()?;
+        Some(B::merge(None, current, &alternative.body, |item| {
+            if self.items.contains(&item) && items.contains(&item) {
+                Side::Remote
+            } else {
+                Side::Local
+            }
+        }))
+    }
+}
+
+impl<B: Merge> Body for Conflict<B> {
+    type Kind = B::Kind;
+    const KIND: B::Kind = B::CONFLICT;
+}
+
+impl<B: Merge> Input<'_> for Conflict<B> {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        let subject = Identifier::decode(input)?;
+        let items = Vec::<u8>::decode(input)?.into_iter().map(B::Item::from).collect();
+        let alternative = if input.first() == Some(&0) {
+            u8::decode(input)?;
+            None
+        } else {
+            Some(Record::decode(input)?)
+        };
+        Some(Self { subject, items, alternative })
+    }
+}
+
+impl<B: Merge> Output for Conflict<B> {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.subject.encode(output);
+        let items: Vec<u8> = self.items.iter().map(|&item| item.into()).collect();
+        items.encode(output);
+        match &self.alternative {
+            Some(alternative) => alternative.encode(output),
+            None => 0u8.encode(output),
+        }
+    }
+}
+
+impl<B: Merge> Record<B> {
+    pub fn merge(
+        ancestor: Option<&Self>,
+        local: Option<&Self>,
+        remote: Option<&Self>,
+    ) -> (Option<Self>, Option<Conflict<B>>) {
+        let ancestor = ancestor.map(|record| &record.body);
+        let (local, remote) = match (local, remote) {
+            (Some(local), Some(remote)) => (local, remote),
+            (Some(record), None) | (None, Some(record)) => {
+                if ancestor == Some(&record.body) {
+                    return (None, None);
+                }
+                let conflict = ancestor.map(|_| Conflict {
+                    subject:     record.head.get(),
+                    items:       Vec::new(),
+                    alternative: None,
+                });
+                return (Some(record.clone()), conflict);
+            }
+            (None, None) => return (None, None),
+        };
+        let modified = (local.head.get::<Modified>(), remote.head.get::<Modified>());
+        let (latest, alternative) =
+            if modified.0 > modified.1 { (Side::Local, remote) } else { (Side::Remote, local) };
+        let mut items = Vec::new();
+        let body = B::merge(ancestor, &local.body, &remote.body, |item| {
+            items.push(item);
+            latest
+        });
+        let conflict = (!items.is_empty()).then(|| Conflict {
+            subject: remote.head.get(),
+            items,
+            alternative: Some(alternative.clone()),
+        });
+        if body == remote.body {
+            return (Some(remote.clone()), conflict);
+        }
+        let mut head = remote.head;
+        head.set(modified.0.max(modified.1));
+        (Some(Self { head, body }), conflict)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Merged {
+    pub record:   Option<Vec<u8>>,
+    pub conflict: Option<(Identifier, Vec<u8>)>,
+}
+
+pub fn merge<B: Merge>(
+    ancestor: Option<&[u8]>,
+    local: Option<&[u8]>,
+    remote: Option<&[u8]>,
+    now_in_ms: u64,
+) -> Result<Merged, ObjectError> {
+    let decode = |bytes: Option<&[u8]>| {
+        bytes.map(|bytes| parse::<Record<B>>(bytes).ok_or(ObjectError::Merge)).transpose()
+    };
+    let (ancestor, local, remote) = (decode(ancestor)?, decode(local)?, decode(remote)?);
+    let (record, conflict) = Record::merge(ancestor.as_ref(), local.as_ref(), remote.as_ref());
+    Ok(Merged {
+        record:   record.map(|record| record.to_bytes()),
+        conflict: conflict.map(|conflict| {
+            let mut record = Record::new(conflict);
+            record.head.set(new_identifier(now_in_ms));
+            record.head.stamp(now_in_ms);
+            (record.head.get(), record.to_bytes())
+        }),
+    })
 }
 
 pub fn new_identifier(now_in_ms: u64) -> Identifier {

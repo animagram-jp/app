@@ -38,29 +38,59 @@ pub enum Standing {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Item {
-    base:    u64,
+struct Change {
     content: Option<Vec<u8>>,
-    unsent:  bool,
+    sent:    Option<Option<Vec<u8>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Item {
+    base:     u64,
+    ancestor: Option<Vec<u8>>,
+    change:   Option<Change>,
 }
 
 impl Item {
+    fn content(&self) -> Option<&[u8]> {
+        self.change.as_ref().map_or(&self.ancestor, |change| &change.content).as_deref()
+    }
+
+    fn agree(&mut self, version: u64, ancestor: Option<Vec<u8>>, content: Option<Vec<u8>>) {
+        self.change = (content != ancestor).then_some(Change { content, sent: None });
+        self.ancestor = ancestor;
+        self.base = version;
+    }
+
     fn meet(
         &mut self,
         identifier: &Identifier,
         version: u64,
-        content: Option<Vec<u8>>,
-        merge: &mut impl FnMut(&Identifier, Option<&[u8]>, Option<&[u8]>) -> Option<Vec<u8>>,
+        remote: Option<Vec<u8>>,
+        merge: &mut impl FnMut(
+            &Identifier,
+            Option<&[u8]>,
+            Option<&[u8]>,
+            Option<&[u8]>,
+        ) -> Option<Vec<u8>>,
     ) {
-        if self.unsent && self.content != content {
-            let merged = merge(identifier, self.content.as_deref(), content.as_deref());
-            self.unsent = merged != content;
-            self.content = merged;
-        } else {
-            self.unsent = false;
-            self.content = content;
-        }
-        self.base = version;
+        let mut resolve = |ancestor: Option<&[u8]>, local: Option<&[u8]>, remote: Option<&[u8]>| {
+            if local == remote || local == ancestor {
+                remote.map(<[u8]>::to_vec)
+            } else if remote == ancestor {
+                local.map(<[u8]>::to_vec)
+            } else {
+                merge(identifier, ancestor, local, remote)
+            }
+        };
+        let local = self.content();
+        let sent = self
+            .change
+            .as_ref()
+            .and_then(|change| change.sent.as_ref())
+            .map_or(local, |sent| sent.as_deref());
+        let settled = resolve(self.ancestor.as_deref(), sent, remote.as_deref());
+        let content = resolve(sent, local, settled.as_deref());
+        self.agree(version, remote, content);
     }
 }
 
@@ -88,7 +118,7 @@ impl Replica {
     }
 
     pub fn get(&self, identifier: &Identifier) -> Option<&[u8]> {
-        self.items.get(identifier)?.content.as_deref()
+        self.items.get(identifier)?.content()
     }
 
     pub fn identifiers(&self) -> impl Iterator<Item = &Identifier> {
@@ -96,7 +126,7 @@ impl Replica {
     }
 
     pub fn is_unsent(&self) -> bool {
-        self.items.values().any(|item| item.unsent)
+        self.items.values().any(|item| item.change.is_some())
     }
 
     pub fn set(
@@ -108,31 +138,40 @@ impl Replica {
         if size > CIPHERTEXT_SIZE_MAX {
             return Err(SyncError::Ciphertext(size));
         }
-        let base = self.base(&identifier);
-        self.items.insert(identifier, Item { base, content, unsent: true });
+        let item = self.items.entry(identifier).or_insert(Item {
+            base:     0,
+            ancestor: None,
+            change:   None,
+        });
+        let sent = item.change.take().and_then(|change| change.sent);
+        item.change = Some(Change { content, sent });
         Ok(())
     }
 
-    pub fn request(&self) -> Request {
+    pub fn request(&mut self) -> Request {
         let mut size = 0;
-        let entries: Vec<Entry> = self
-            .items
-            .iter()
-            .filter(|(_, item)| item.unsent)
-            .map(|(identifier, item)| Entry {
+        let mut entries = Vec::new();
+        for (identifier, item) in &mut self.items {
+            let Some(change) = &mut item.change else { continue };
+            let content = change.sent.as_ref().unwrap_or(&change.content);
+            let entry = Entry {
                 identifier: *identifier,
                 base:       item.base,
-                flags:      match item.content {
+                flags:      match content {
                     Some(_) => Flags::ZERO,
                     None => Flags::tombstone(),
                 },
-                ciphertext: item.content.clone().unwrap_or(Vec::new()),
-            })
-            .take_while(|entry| {
-                size += entry.size();
-                size <= PUSH_SIZE_MAX
-            })
-            .collect();
+                ciphertext: content.clone().unwrap_or(Vec::new()),
+            };
+            size += entry.size();
+            if size > PUSH_SIZE_MAX {
+                break;
+            }
+            if change.sent.is_none() {
+                change.sent = Some(change.content.clone());
+            }
+            entries.push(entry);
+        }
         if entries.is_empty() {
             Request::Pull { since: self.since }
         } else {
@@ -144,7 +183,12 @@ impl Replica {
         &mut self,
         request: &Request,
         body: &[u8],
-        mut merge: impl FnMut(&Identifier, Option<&[u8]>, Option<&[u8]>) -> Option<Vec<u8>>,
+        mut merge: impl FnMut(
+            &Identifier,
+            Option<&[u8]>,
+            Option<&[u8]>,
+            Option<&[u8]>,
+        ) -> Option<Vec<u8>>,
     ) -> Option<Standing> {
         let input = &mut { body };
         let more = match request {
@@ -164,7 +208,11 @@ impl Replica {
                         None => {
                             self.items.insert(
                                 record.identifier,
-                                Item { base: record.version, content, unsent: false },
+                                Item {
+                                    base:     record.version,
+                                    ancestor: content,
+                                    change:   None,
+                                },
                             );
                         }
                     }
@@ -181,10 +229,15 @@ impl Replica {
                     match outcome {
                         Outcome::Accepted(version) => {
                             let sent = content(entry.flags, entry.ciphertext.clone());
-                            item.unsent = item.content != sent;
-                            item.base = version;
+                            let content = item.content().map(<[u8]>::to_vec);
+                            item.agree(version, sent, content);
                         }
-                        Outcome::Conflict(record) if record.version == 0 => item.base = 0,
+                        Outcome::Conflict(record) if record.version == 0 => {
+                            item.base = 0;
+                            if let Some(change) = &mut item.change {
+                                change.sent = None;
+                            }
+                        }
                         Outcome::Conflict(record) => item.meet(
                             &entry.identifier,
                             record.version,
@@ -216,11 +269,21 @@ mod tests {
         identifier
     }
 
-    fn greater(_: &Identifier, local: Option<&[u8]>, remote: Option<&[u8]>) -> Option<Vec<u8>> {
+    fn greater(
+        _: &Identifier,
+        _: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
         local.max(remote).map(<[u8]>::to_vec)
     }
 
-    fn unreachable(_: &Identifier, _: Option<&[u8]>, _: Option<&[u8]>) -> Option<Vec<u8>> {
+    fn unreachable(
+        _: &Identifier,
+        _: Option<&[u8]>,
+        _: Option<&[u8]>,
+        _: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
         panic!("merge is not expected")
     }
 
@@ -340,6 +403,70 @@ mod tests {
         assert_eq!((replica.get(&identifier(1)), replica.is_unsent()), (Some(&b"b"[..]), false));
     }
 
+    fn join(
+        _: &Identifier,
+        ancestor: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
+        Some([ancestor, local, remote].map(Option::unwrap_or_default).join(&b'|'))
+    }
+
+    #[test]
+    fn a_merge_receives_the_content_of_the_base_as_the_ancestor() {
+        let mut replica = Replica::new();
+        let body = encode_pull(1, &[record(1, 1, Some(b"a".as_slice()))], false);
+        replica.respond(&Request::Pull { since: 0 }, &body, unreachable).unwrap();
+        replica.set(identifier(1), Some(b"b".to_vec())).unwrap();
+        let request = replica.request();
+        let body = encode_push(2, &[Outcome::Conflict(record(1, 2, Some(b"c".as_slice())))]);
+        replica.respond(&request, &body, join).unwrap();
+        assert_eq!(replica.get(&identifier(1)), Some(&b"a|b|c"[..]));
+    }
+
+    #[test]
+    fn a_side_equal_to_the_ancestor_yields_without_a_merge() {
+        let mut replica = Replica::new();
+        let body = encode_pull(1, &[record(1, 1, Some(b"a".as_slice()))], false);
+        replica.respond(&Request::Pull { since: 0 }, &body, unreachable).unwrap();
+        for (local, remote, expected) in [(b"a", b"b", (b"b", false)), (b"c", b"b", (b"c", true))] {
+            replica.set(identifier(1), Some(local.to_vec())).unwrap();
+            let request = replica.request();
+            let version = replica.base(&identifier(1)) + 1;
+            let body = encode_push(version, &[Outcome::Conflict(record(1, version, Some(remote)))]);
+            replica.respond(&request, &body, unreachable).unwrap();
+            assert_eq!(
+                (replica.get(&identifier(1)), replica.is_unsent()),
+                (Some(&expected.0[..]), expected.1)
+            );
+        }
+    }
+
+    #[test]
+    fn content_whose_push_got_no_response_is_pushed_again_before_a_later_content() {
+        let mut replica = Replica::new();
+        replica.set(identifier(1), Some(b"a".to_vec())).unwrap();
+        let lost = replica.request();
+        replica.set(identifier(1), Some(b"b".to_vec())).unwrap();
+        let request = replica.request();
+        assert_eq!(request, lost);
+        let body = encode_push(1, &[Outcome::Conflict(record(1, 1, Some(b"a".as_slice())))]);
+        replica.respond(&request, &body, unreachable).unwrap();
+        let Request::Push(entries) = replica.request() else { panic!() };
+        assert_eq!((entries[0].base, &entries[0].ciphertext[..]), (1, &b"b"[..]));
+    }
+
+    #[test]
+    fn a_later_content_is_merged_on_what_the_pushed_content_and_the_remote_settle_on() {
+        let mut replica = Replica::new();
+        replica.set(identifier(1), Some(b"a".to_vec())).unwrap();
+        let request = replica.request();
+        replica.set(identifier(1), Some(b"b".to_vec())).unwrap();
+        let body = encode_push(2, &[Outcome::Conflict(record(1, 2, Some(b"c".as_slice())))]);
+        replica.respond(&request, &body, join).unwrap();
+        assert_eq!(replica.get(&identifier(1)), Some(&b"a|b||a|c"[..]));
+    }
+
     #[test]
     fn a_record_the_server_does_not_hold_is_pushed_again_on_no_version() {
         let mut replica = Replica::new();
@@ -389,8 +516,8 @@ mod tests {
     fn a_body_that_does_not_decode_changes_nothing() {
         let mut replica = Replica::new();
         replica.set(identifier(1), Some(b"a".to_vec())).unwrap();
-        let before = replica.clone();
         let request = replica.request();
+        let before = replica.clone();
         let body = encode_push(1, &[Outcome::Accepted(1)]);
         assert_eq!(replica.respond(&request, &body[..body.len() - 1], unreachable), None);
         assert_eq!(replica.respond(&request, &encode_push(1, &[]), unreachable), None);
@@ -407,6 +534,7 @@ mod tests {
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 mod simulation {
     use alloc::{boxed::Box, collections::BTreeSet, format, string::String, vec::Vec};
+    use core::array;
     use std::env;
 
     use super::*;
@@ -414,6 +542,8 @@ mod simulation {
         Input, Rng, VERSION, block_on,
         event::store,
         file_store::{MemoryStore, StoreId},
+        object::{self, Body, Conflict, Merge, Record, Side, select},
+        parse,
         server::sync::{Collection, PULL_SIZE_MAX, encode_pull, encode_push},
     };
 
@@ -427,7 +557,12 @@ mod simulation {
         identifier
     }
 
-    fn greater(_: &Identifier, local: Option<&[u8]>, remote: Option<&[u8]>) -> Option<Vec<u8>> {
+    fn greater(
+        _: &Identifier,
+        _: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
         local.max(remote).map(<[u8]>::to_vec)
     }
 
@@ -463,15 +598,19 @@ mod simulation {
             .collect()
     }
 
-    type Merge = fn(&Identifier, Option<&[u8]>, Option<&[u8]>) -> Option<Vec<u8>>;
     type View = Vec<(Identifier, u64, Option<Vec<u8>>)>;
 
     fn simulate(
         seed: u64,
         devices: usize,
         loss: u64,
-        merge: Merge,
-        mut edit: impl FnMut(&mut Rng, usize, Identifier, Option<&[u8]>) -> Option<Vec<u8>>,
+        mut merge: impl FnMut(
+            &Identifier,
+            Option<&[u8]>,
+            Option<&[u8]>,
+            Option<&[u8]>,
+        ) -> Option<Vec<u8>>,
+        mut edit: impl FnMut(&mut Rng, usize, usize, Identifier, Option<&[u8]>) -> Option<Vec<u8>>,
     ) -> View {
         let mut rng = Rng::new(seed);
         let id = StoreId {
@@ -488,11 +627,11 @@ mod simulation {
             let replica = &mut replicas[device];
             if rng.chance(45) {
                 let identifier = identifier(rng.below(IDENTIFIERS) as u8);
-                let content = edit(&mut rng, step, identifier, replica.get(&identifier));
+                let content = edit(&mut rng, device, step, identifier, replica.get(&identifier));
                 replica.set(identifier, content).unwrap();
             } else if let Some((request, response)) = flights[device].take() {
                 if !rng.chance(loss) {
-                    replica.respond(&request, &response, merge).unwrap();
+                    replica.respond(&request, &response, &mut merge).unwrap();
                 }
             } else {
                 let request = replica.request();
@@ -510,7 +649,7 @@ mod simulation {
         }
         for (replica, flight) in replicas.iter_mut().zip(flights) {
             if let Some((request, response)) = flight {
-                replica.respond(&request, &response, merge).unwrap();
+                replica.respond(&request, &response, &mut merge).unwrap();
             }
         }
 
@@ -522,7 +661,7 @@ mod simulation {
                 loop {
                     let request = replica.request();
                     let response = serve(&mut collection, &request, PULL_SIZE_MAX);
-                    if replica.respond(&request, &response, merge) == Some(Standing::Settled) {
+                    if replica.respond(&request, &response, &mut merge) == Some(Standing::Settled) {
                         break;
                     }
                     exchanges += 1;
@@ -545,7 +684,7 @@ mod simulation {
             })
             .collect();
         server.sort();
-        for (device, replica) in replicas.iter().enumerate() {
+        for (device, replica) in replicas.iter_mut().enumerate() {
             assert!(!replica.is_unsent(), "seed {seed} device {device}: unsent content remains");
             assert_eq!(replica.since(), collection.head(), "seed {seed} device {device}");
             assert_eq!(replica.request(), Request::Pull { since: collection.head() });
@@ -567,14 +706,19 @@ mod simulation {
     #[test]
     fn replicas_settle_on_what_the_server_holds_after_lost_requests_and_responses() {
         seeds(|seed| {
-            simulate(seed, 3, 15, greater, |rng, _, _, _| {
+            simulate(seed, 3, 15, greater, |rng, _, _, _, _| {
                 let length = rng.below(8);
                 (!rng.chance(20)).then(|| rng.bytes(length))
             });
         });
     }
 
-    fn union(_: &Identifier, local: Option<&[u8]>, remote: Option<&[u8]>) -> Option<Vec<u8>> {
+    fn union(
+        _: &Identifier,
+        _: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
         let tokens: BTreeSet<[u8; 2]> = [local, remote]
             .into_iter()
             .flatten()
@@ -588,12 +732,16 @@ mod simulation {
     fn no_content_a_replica_set_is_lost_when_the_merge_keeps_both_sides() {
         seeds(|seed| {
             let mut added: BTreeMap<Identifier, Vec<u8>> = BTreeMap::new();
-            let server = simulate(seed, 3, 15, union, |_, step, identifier, content| {
+            let server = simulate(seed, 3, 15, union, |_, _, step, identifier, content| {
                 let token = (step as u16).to_le_bytes();
-                let all =
-                    union(&identifier, added.get(&identifier).map(Vec::as_slice), Some(&token));
+                let all = union(
+                    &identifier,
+                    None,
+                    added.get(&identifier).map(Vec::as_slice),
+                    Some(&token),
+                );
                 added.insert(identifier, all.unwrap());
-                union(&identifier, content, Some(&token))
+                union(&identifier, None, content, Some(&token))
             });
             let held: BTreeMap<Identifier, Vec<u8>> = server
                 .into_iter()
@@ -603,7 +751,12 @@ mod simulation {
         });
     }
 
-    fn unreachable(_: &Identifier, _: Option<&[u8]>, _: Option<&[u8]>) -> Option<Vec<u8>> {
+    fn unreachable(
+        _: &Identifier,
+        _: Option<&[u8]>,
+        _: Option<&[u8]>,
+        _: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
         panic!("merge is not expected")
     }
 
@@ -612,7 +765,7 @@ mod simulation {
      {
         seeds(|seed| {
             let mut last: BTreeMap<Identifier, Option<Vec<u8>>> = BTreeMap::new();
-            let server = simulate(seed, 1, 0, unreachable, |rng, _, identifier, _| {
+            let server = simulate(seed, 1, 0, unreachable, |rng, _, _, identifier, _| {
                 let length = rng.below(8);
                 let content = (!rng.chance(20)).then(|| rng.bytes(length));
                 last.insert(identifier, content.clone());
@@ -621,6 +774,166 @@ mod simulation {
             let held: BTreeMap<Identifier, Option<Vec<u8>>> =
                 server.into_iter().map(|(identifier, _, content)| (identifier, content)).collect();
             assert_eq!(held, last, "seed {seed}");
+        });
+    }
+
+    const FIELDS: usize = 3;
+
+    fn fields(content: Option<&[u8]>) -> [[u8; 2]; FIELDS] {
+        content.map_or([[0; 2]; FIELDS], |content| content.as_chunks().0.try_into().unwrap())
+    }
+
+    fn by_field(
+        _: &Identifier,
+        ancestor: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
+        let (ancestor, local, remote) = (fields(ancestor), fields(local), fields(remote));
+        let merged: [[u8; 2]; FIELDS] = array::from_fn(|field| {
+            if local[field] == ancestor[field] {
+                return remote[field];
+            }
+            assert!(
+                [ancestor[field], local[field]].contains(&remote[field]),
+                "a field one device edits conflicts"
+            );
+            local[field]
+        });
+        Some(merged.concat())
+    }
+
+    #[test]
+    fn the_last_edit_of_each_field_survives_when_each_device_edits_its_own_field() {
+        seeds(|seed| {
+            let mut last: BTreeMap<Identifier, [[u8; 2]; FIELDS]> = BTreeMap::new();
+            let server =
+                simulate(seed, FIELDS, 30, by_field, |_, device, step, identifier, content| {
+                    let token = (step as u16 + 1).to_le_bytes();
+                    last.entry(identifier).or_default()[device] = token;
+                    let mut edited = fields(content);
+                    edited[device] = token;
+                    Some(edited.concat())
+                });
+            let held: BTreeMap<Identifier, [[u8; 2]; FIELDS]> = server
+                .into_iter()
+                .map(|(identifier, _, content)| (identifier, fields(content.as_deref())))
+                .collect();
+            assert_eq!(held, last, "seed {seed}");
+        });
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Triple([[u8; 2]; FIELDS]);
+
+    crate::enumerate! {
+        TripleKind(u8) { Other, Triple, Conflict }
+    }
+
+    crate::enumerate! {
+        TripleItem(u8) { First, Second, Third }
+    }
+
+    impl Body for Triple {
+        type Kind = TripleKind;
+        const KIND: TripleKind = TripleKind::Triple;
+    }
+
+    impl Input<'_> for Triple {
+        fn decode(input: &mut &[u8]) -> Option<Self> {
+            Some(Self([Input::decode(input)?, Input::decode(input)?, Input::decode(input)?]))
+        }
+    }
+
+    impl Output for Triple {
+        fn encode(&self, output: &mut Vec<u8>) {
+            self.0.concat().iter().for_each(|byte| byte.encode(output));
+        }
+    }
+
+    impl Merge for Triple {
+        type Item = TripleItem;
+        const CONFLICT: TripleKind = TripleKind::Conflict;
+
+        fn merge(
+            ancestor: Option<&Self>,
+            local: &Self,
+            remote: &Self,
+            mut choose: impl FnMut(TripleItem) -> Side,
+        ) -> Self {
+            Self(array::from_fn(|field| {
+                let read = |triple: &Self| triple.0[field];
+                select(ancestor.map(read), read(local), read(remote), || {
+                    choose(TripleItem::LIST[field])
+                })
+            }))
+        }
+    }
+
+    type Token = (Identifier, usize, [u8; 2]);
+
+    fn tokens(identifier: Identifier, triple: &Triple) -> impl Iterator<Item = Token> {
+        triple
+            .0
+            .into_iter()
+            .enumerate()
+            .filter(|(_, token)| *token != [0; 2])
+            .map(move |(field, token)| (identifier, field, token))
+    }
+
+    #[test]
+    fn a_value_no_one_replaced_is_held_by_the_server_or_by_a_conflict() {
+        seeds(|seed| {
+            let mut written: BTreeSet<Token> = BTreeSet::new();
+            let mut replaced: BTreeSet<Token> = BTreeSet::new();
+            let mut held: BTreeSet<Token> = BTreeSet::new();
+            let server = simulate(
+                seed,
+                FIELDS,
+                30,
+                |identifier, ancestor, local, remote| {
+                    let merged = object::merge::<Triple>(ancestor, local, remote, 0).unwrap();
+                    if let Some((_, bytes)) = merged.conflict {
+                        let conflict = parse::<Record<Conflict<Triple>>>(&bytes).unwrap();
+                        assert_eq!(conflict.subject, *identifier);
+                        if let Some(alternative) = &conflict.alternative {
+                            held.extend(tokens(*identifier, alternative).filter(
+                                |(_, field, _)| conflict.items.contains(&TripleItem::LIST[*field]),
+                            ));
+                        }
+                    }
+                    merged.record
+                },
+                |rng, _, step, identifier, content| {
+                    let mut record = content.map_or_else(
+                        || {
+                            let mut record = Record::new(Triple([[0; 2]; FIELDS]));
+                            record.head.stamp(0);
+                            record.head.set(identifier);
+                            record
+                        },
+                        |content| parse::<Record<Triple>>(content).unwrap(),
+                    );
+                    if rng.chance(10) {
+                        replaced.extend(tokens(identifier, &record));
+                        return None;
+                    }
+                    let (field, token) = (rng.below(FIELDS), (step as u16 + 1).to_le_bytes());
+                    replaced.insert((identifier, field, record.0[field]));
+                    written.insert((identifier, field, token));
+                    record.0[field] = token;
+                    record.head.touch(1000 * rng.below(STEPS) as u64);
+                    Some(record.to_bytes())
+                },
+            );
+            for (identifier, _, content) in server {
+                if let Some(content) = content {
+                    held.extend(tokens(identifier, &parse::<Record<Triple>>(&content).unwrap()));
+                }
+            }
+            let gone: Vec<&Token> =
+                written.difference(&replaced).filter(|token| !held.contains(*token)).collect();
+            assert!(gone.is_empty(), "seed {seed}: {gone:?}");
         });
     }
 }

@@ -142,7 +142,7 @@ pub fn overwrite(store: &mut impl FileStore, mut imported: Imported) -> Result<b
                 parse::<Record<Tag>>(bytes).is_none_or(|present| present.parent == parent)
             }),
             Kind::Appointment => schema.is_none(),
-            Kind::Other => true,
+            Kind::Other | Kind::TagConflict | Kind::AppointmentConflict => true,
         };
         if !agrees {
             return Err(format_error("identifier", &identifier.to_string()));
