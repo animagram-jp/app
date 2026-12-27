@@ -215,7 +215,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 ## 端末側
 
-`src/sync.rs`の`Replica`が、store1つ分の同期を行う。`FileStore`とアプリの型に依存しない部分だけを持ち、calendarとcoc7thで共通に使う。両アプリのhandlerはまだ`Replica`を使っていない。使い方は[画面への接続](#画面への接続)に定める。
+`src/sync.rs`の`Replica`が、store1つ分の同期を行う。`FileStore`とアプリの型に依存しない部分だけを持ち、calendarとcoc7thで共通に使う。handlerとの間は`Link`が受け持つ([画面への接続](#画面への接続))。両アプリのhandlerはまだ`Link`を使っていない。
 
 ### 保存先
 
@@ -257,7 +257,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - 競合の`version`が0(サーバーにレコードが無い)なら`base`と祖先を消し、次のpushで作り直す。
 - `Replica`と`Collection`の間を行き来するのは`Request::body`と応答の本文だけで、HTTPのメソッド、パス、ヘッダには依存しない。
 
-`respond`の戻り値。
+`respond`は`Answer`を返す。`changed`は、アプリのレコードが変わったかを表す。`standing`は次のとおり。
 
 | `Standing` | 意味 |
 |-|-|
@@ -369,7 +369,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 ### 画面への接続
 
-`Replica`と両アプリのhandlerの間に`sync::Link`を置く。`Meet`と同じく、`Fetch`と`SetTimeout`の番号、応答の対応付け、次に送る時機を持ち、`Notice`と`Command`を返す。storeとDOMの操作はhandlerが行う。
+`Replica`と両アプリのhandlerの間に`sync::link::Link`を置く。`Meet`と同じく、`Fetch`と`SetTimeout`の番号、応答の対応付け、次に送る時機を持ち、`Notice`と`Command`を返す。storeの編集とDOMの操作はhandlerが行う。
 
 ```
 handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
@@ -382,16 +382,42 @@ handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
 | `Link`が持つ値 | 内容 |
 |-|-|
 | `replica` | `Replica`。storeを開き直したら作り直す |
-| `flight` | 応答を待っている`Request`、その番号、送った時刻。同時に1つだけ |
+| `flight` | 応答を待っている`Request`と、送った時刻。同時に1つだけ |
+| `current` | 今の番号。送るたび、待つたびに進め、`Fetch`とその`SetTimeout`で同じ番号を使う。違う番号の`Response`と`Timeout`は捨てる |
 | `deferred` | 編集中のために見送った同期があるか |
 | `standing` | 最後の`Standing`。失敗したら消す |
+| `blocked` | 最後に数えた、同期できない件数 |
+| `renewing` | 401を受けてから、200を受けるまで |
+| `visible` | ページが表示中か |
 
 - `Fetch`のパスは`/api/v1/sync/{store}/pull`と`push`で、`{store}`は`StoreId`の`name`(`calendar`、`coc7th`)。版は含めない。
-- `Codec`の実装は1つで、`vault::store_key(root, name)`の鍵、`generation`、アプリの`merge`(`calendar::merge`、`coc7th::merge`)を受け取る。鍵は`Keyring`の`Session`から求め、ログアウトで捨てる。
+- `Codec`の実装は`sync::Cipher`で、`Session`の`Root`、storeの名前、アプリの`merge`(`calendar::merge`、`coc7th::merge`)、現在時刻から作る。鍵は`vault::store_key`で求める。
+
+handlerは、storeを開いていてログイン中なら`Context`(store、利用者、`Codec`、編集中か、現在時刻)を、そうでなければ`None`を渡す。
+
+| 関数 | 呼ぶとき |
+|-|-|
+| `start` | [契機](#契機)のうち、下の関数に当たらないもの |
+| `resume` | イベントを1つ処理し終えるたび。編集が終わり、`deferred`が立っているときだけ始める |
+| `process_attached` | `Event::StoreAttached`。待っていた応答を捨てて始める |
+| `process_visibility`、`process_timeout`、`process_response` | 同名のイベント。後の2つは、番号が`link::REQUESTS`の外なら`None`を返す |
+| `reset` | 別の利用者のstoreを、今のアカウントに移すと選んだ |
+| `stop` | ログアウトした。待っていた応答を捨て、`visible`以外を最初の値に戻す |
+
+| `Notice` | handlerの処理 |
+|-|-|
+| `Changed` | レコードが変わったので描き直す |
+| `Settled` | `Persistence::Synced`にする |
+| `Blocked { count, grown }` | `Persistence::Stored`にする。`grown`なら件数を示す |
+| `Failed` | `Persistence::Stored`にする |
+| `Unauthorized` | `Session`を捨て、`Keyring`の`Unlocked`でログインする |
+| `Expired` | `Keyring::LOCKED`にして、ログインが必要と示す |
+| `Stranger(user)` | 移すか、やめるかを選ばせる |
+| `Store(error)` | `save`の失敗と同じく`store::failed`に渡す |
 
 #### 契機
 
-ログイン中に限り、次のときに同期を始める。応答待ちがあれば始めない。
+ログイン中に限り、次のときに同期を始める。送ってから30秒経たない応答待ちがあれば始めない。
 
 | 契機 | 理由 |
 |-|-|
@@ -399,13 +425,14 @@ handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
 | `save`が成功した | 編集を送る |
 | 応答が`Unsettled`だった | 続きを送受信する。間を置かない |
 | ページが表示に戻った | 離れていた間の変更を受け取る |
-| 60秒ごと、表示中だけ | 他の端末の変更を受け取る。変更が無い往復の本文は、要求16バイト、応答19バイト |
+| 終わるか失敗してから60秒後、表示中だけ | 他の端末の変更を受け取る。変更が無い往復の本文は、要求16バイト、応答19バイト |
 | 再読み込みボタンを押した | `discard`の後に始める |
 | 編集が終わり、`deferred`が立っている | 見送った同期をやり直す |
+| storeを開き直した | 他のページが書いた内容から始める |
 
 #### 編集中
 
-予約のフォームを開いている間、ドラッグの間、範囲を選んで予約を作っている間は、未保存の編集がある場合と同じく、要求を送らず、届いた応答を捨てて`deferred`を立てる。
+予約のフォームなどのダイアログを開いている間、ドラッグの間、範囲を選んで予約を作っている間は、要求を送らず、届いた応答を捨てて`deferred`を立てる。
 
 - フォームは全項目を書き戻す。開いている間に他の端末の変更を適用すると、送信したときに古い値で上書きし、`Conflict`にも残らない。
 - 種別と状態の選択肢は並びの位置で送られるので、開いている間に`Tag`が増減すると別の値を指す。
@@ -415,10 +442,10 @@ handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
 
 | 結果 | 処理 |
 |-|-|
-| 200 | `Replica::respond`に渡す。レコードが変わったら、`Notice`を受けたhandlerが場所の数、表、カード、選択肢を描き直す |
-| 401 | `Keyring`の`Unlocked`で1度だけログインし直す。それも401なら`Keyring::LOCKED`にして、ログインが必要と示す |
+| 200 | `Replica::respond`に渡す。`Answer::changed`なら、`Notice`を受けたhandlerが場所の数、表、カード、選択肢を描き直す |
+| 401 | `Keyring`の`Unlocked`でログインし直す。ログインの応答が失われたら、次の契機でまたログインする。ログインできた後の同期も401なら`Keyring::LOCKED`にして、ログインが必要と示す |
 | それ以外、30秒応答が無い、本文を復号できない | `standing`を消し、次の契機を待つ。続けて再送しない |
-| `FileStoreError` | `save`の失敗と同じく`store::failed`に渡す |
+| `FileStoreError` | `save`の失敗と同じく`store::failed`に渡す。60秒後の契機は作らない |
 
 ログインの失敗も同じ規則で扱う。401は`Keyring::LOCKED`にして、ログインの表示を外し、メールアドレスかパスワードが違うと示す。それ以外は接続できないと示し、次の契機でログインし直す。
 
@@ -453,7 +480,7 @@ handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
 
 #### 検証
 
-`sync::simulation`の端末を実物のhandlerに置き換え、`Command::Fetch`を`Collection`に渡す。編集、フォームを開いたままの受信、往復の欠落、401、storeの失効、画面の非表示を流し、静止後に全端末の内容と表示がサーバーと一致することを検査する。
+`sync::link::simulation`は、`Command::Fetch`を`Collection`に渡し、仮想の時刻で複数の端末を動かす。編集、フォームを開いたままの受信、往復の欠落と30秒を超える遅れ、サーバーの失敗、401、storeの開き直し、画面の非表示を流し、静止後に、どの端末の内容と表示も、項目ごとの最後の編集になることを検査する。`Link`をhandlerにつないだら、この端末を実物のhandlerに置き換える。
 
 決めていないこと。
 

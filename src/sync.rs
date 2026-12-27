@@ -18,6 +18,13 @@ use crate::{
         CIPHERTEXT_SIZE_MAX, Entry, Flags, Outcome, PUSH_SIZE_MAX, Record, decode_pull, decode_push,
     },
 };
+#[cfg(feature = "vault")]
+use crate::{
+    credential::Key,
+    vault::{self, Root},
+};
+
+pub mod link;
 
 const STATE: u8 = u8::MAX;
 const CURSOR: u8 = STATE - 1;
@@ -40,6 +47,46 @@ pub trait Codec {
         local: Option<&[u8]>,
         remote: Option<&[u8]>,
     ) -> Option<Merged>;
+}
+
+#[cfg(feature = "vault")]
+pub struct Cipher<E> {
+    key:        Key,
+    generation: u8,
+    merge:      Merger<E>,
+    now_in_ms:  u64,
+}
+
+#[cfg(feature = "vault")]
+type Merger<E> =
+    fn(Option<&[u8]>, Option<&[u8]>, Option<&[u8]>, now_in_ms: u64) -> Result<Merged, E>;
+
+#[cfg(feature = "vault")]
+impl<E> Cipher<E> {
+    pub fn new(root: &Root, name: &str, merge: Merger<E>, now_in_ms: u64) -> Self {
+        let key = vault::store_key(&root.key, name);
+        Self { key, generation: root.generation, merge, now_in_ms }
+    }
+}
+
+#[cfg(feature = "vault")]
+impl<E> Codec for Cipher<E> {
+    fn seal(&mut self, identifier: &Identifier, content: &[u8]) -> Option<Vec<u8>> {
+        vault::encrypt_record(&self.key, self.generation, &identifier.0, content).ok()
+    }
+
+    fn open(&mut self, identifier: &Identifier, ciphertext: &[u8]) -> Option<Vec<u8>> {
+        vault::decrypt_record(&self.key, &identifier.0, ciphertext).ok()
+    }
+
+    fn merge(
+        &mut self,
+        ancestor: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+    ) -> Option<Merged> {
+        (self.merge)(ancestor, local, remote, self.now_in_ms).ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +124,16 @@ pub enum Standing {
     Unsettled,
     Blocked,
     Settled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub standing: Standing,
+    pub changed:  bool,
+}
+
+impl Answer {
+    const IGNORED: Self = Self { standing: Standing::Unsettled, changed: false };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,6 +207,7 @@ struct Shelf<'a, S: FileStore> {
     cursor:  Option<u32>,
     records: BTreeMap<Identifier, u32>,
     states:  BTreeMap<Identifier, u32>,
+    changed: bool,
 }
 
 impl<'a, S: FileStore> Shelf<'a, S> {
@@ -163,7 +221,7 @@ impl<'a, S: FileStore> Shelf<'a, S> {
                 index.insert(identifier, id);
             }
         }
-        Self { store, cursor, records, states }
+        Self { store, cursor, records, states, changed: false }
     }
 
     fn cursor(&self) -> Option<Cursor> {
@@ -213,10 +271,12 @@ impl<'a, S: FileStore> Shelf<'a, S> {
         let id = self.records.get(identifier).copied();
         match (id, content) {
             (_, Some(bytes)) => {
+                self.changed |= self.content(identifier) != Some(&bytes);
                 let id = self.set(id, bytes);
                 self.records.insert(*identifier, id);
             }
             (Some(id), None) => {
+                self.changed = true;
                 self.store.delete(id);
                 self.records.remove(identifier);
             }
@@ -458,15 +518,15 @@ impl Replica {
         request: &Request,
         body: &[u8],
         codec: &mut impl Codec,
-    ) -> Result<Option<Standing>, FileStoreError> {
+    ) -> Result<Option<Answer>, FileStoreError> {
         let input = &mut { body };
         if !store.is_saved() {
-            return Ok(Some(Standing::Unsettled));
+            return Ok(Some(Answer::IGNORED));
         }
         let mut shelf = Shelf::new(store);
         let cursor = shelf.cursor().unwrap_or(Cursor { user, epoch: 0, since: 0 });
         if cursor.user != user {
-            return Ok(Some(Standing::Unsettled));
+            return Ok(Some(Answer::IGNORED));
         }
         let position = self.position(&cursor);
         let more = match request {
@@ -475,7 +535,7 @@ impl Replica {
                     return Ok(None);
                 };
                 if (*epoch, *since) != position {
-                    return Ok(Some(Standing::Unsettled));
+                    return Ok(Some(Answer::IGNORED));
                 }
                 let more = answer.3;
                 self.accept_pull(&mut shelf, cursor, answer, codec);
@@ -488,7 +548,7 @@ impl Replica {
                     return Ok(None);
                 };
                 if self.survey.is_some() || *epoch != cursor.epoch {
-                    return Ok(Some(Standing::Unsettled));
+                    return Ok(Some(Answer::IGNORED));
                 }
                 if answered != *epoch {
                     self.survey = Some(Survey::new(answered, head < cursor.since));
@@ -506,13 +566,14 @@ impl Replica {
             || states().any(|state| {
                 shelf.change(&state).is_some() && !self.refused.contains(&state.identifier)
             });
-        Ok(Some(if pending {
+        let standing = if pending {
             Standing::Unsettled
         } else if !self.refused.is_empty() || states().any(|state| state.held) {
             Standing::Blocked
         } else {
             Standing::Settled
-        }))
+        };
+        Ok(Some(Answer { standing, changed: shelf.changed }))
     }
 
     fn accept_pull(
@@ -564,6 +625,51 @@ impl Replica {
             }
         }
         shelf.write_cursor(cursor);
+    }
+}
+
+#[cfg(all(test, feature = "vault"))]
+mod cipher_tests {
+    use super::*;
+    use crate::object::ObjectError;
+
+    const IDENTIFIER: Identifier = Identifier([7; 16]);
+
+    fn merge(
+        ancestor: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+        now_in_ms: u64,
+    ) -> Result<Merged, ObjectError> {
+        let sides = [ancestor, local, remote].map(Option::unwrap_or_default).concat();
+        if sides.is_empty() {
+            return Err(ObjectError::Merge);
+        }
+        Ok(Merged { record: Some(sides), conflict: Some(now_in_ms.to_le_bytes().to_vec()) })
+    }
+
+    #[test]
+    fn a_cipher_opens_what_the_same_root_and_store_sealed_for_the_same_record() {
+        let root = Root { generation: 3, key: [9; 32] };
+        let mut cipher = Cipher::new(&root, "calendar", merge, 5);
+        let sealed = cipher.seal(&IDENTIFIER, b"content").unwrap();
+        assert_eq!(vault::read_generation(&sealed), Ok(3));
+        let mut again = Cipher::new(&root, "calendar", merge, 6);
+        assert_eq!(again.open(&IDENTIFIER, &sealed), Some(b"content".to_vec()));
+        assert_eq!(again.open(&Identifier([8; 16]), &sealed), None);
+        assert_eq!(Cipher::new(&root, "coc7th", merge, 5).open(&IDENTIFIER, &sealed), None);
+        let other = Root { key: [8; 32], ..root };
+        assert_eq!(Cipher::new(&other, "calendar", merge, 5).open(&IDENTIFIER, &sealed), None);
+    }
+
+    #[test]
+    fn a_cipher_merges_with_the_function_of_the_app_at_the_time_of_the_exchange() {
+        let root = Root { generation: 1, key: [9; 32] };
+        let mut cipher = Cipher::new(&root, "calendar", merge, 5);
+        let merged = cipher.merge(Some(b"a"), Some(b"b"), Some(b"c")).unwrap();
+        assert_eq!(merged.record, Some(b"abc".to_vec()));
+        assert_eq!(merged.conflict, Some(5u64.to_le_bytes().to_vec()));
+        assert_eq!(cipher.merge(None, None, None), None);
     }
 }
 
@@ -749,7 +855,9 @@ mod tests {
         }
 
         fn respond(&mut self, request: &Request, body: &[u8]) -> Option<Standing> {
-            self.replica.respond(&mut self.store, USER, request, body, &mut self.codec).unwrap()
+            let answer =
+                self.replica.respond(&mut self.store, USER, request, body, &mut self.codec);
+            answer.unwrap().map(|answer| answer.standing)
         }
 
         fn answer(&mut self, request: &Request, head: u64, outcomes: &[Outcome]) {
@@ -1015,7 +1123,7 @@ mod tests {
         let body = encode_pull(EPOCH, 2, &[record(1, 2, Some(b"z"))], false);
         assert_eq!(
             replica.respond(store, stranger, &request, &body, codec),
-            Ok(Some(Standing::Unsettled))
+            Ok(Some(Answer::IGNORED))
         );
         assert_eq!(device.dump(), before);
 
@@ -1123,6 +1231,31 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_a_change_exactly_when_it_alters_a_record() {
+        let mut device = Device::joined(&[record(1, 1, Some(b"a")), record(2, 2, Some(b"b"))], 2);
+        let mut head = 2;
+        let mut answer = |device: &mut Device, record: Record| {
+            head += 1;
+            let request = device.request();
+            let body = encode_pull(EPOCH, head, &[Record { version: head, ..record }], false);
+            let Device { store, replica, codec, .. } = device;
+            let before = Shelf::new(store).records.into_values().collect::<Vec<u32>>();
+            let before: Vec<_> =
+                before.iter().map(|id| store.get(*id).map(<[u8]>::to_vec)).collect();
+            let answer = replica.respond(store, USER, &request, &body, codec).unwrap().unwrap();
+            let after = Shelf::new(store).records.into_values().collect::<Vec<u32>>();
+            let after: Vec<_> = after.iter().map(|id| store.get(*id).map(<[u8]>::to_vec)).collect();
+            assert_eq!(answer.changed, before != after, "{head}");
+            answer.changed
+        };
+        assert!(!answer(&mut device, record(1, 0, Some(b"a"))));
+        assert!(answer(&mut device, record(1, 0, Some(b"c"))));
+        assert!(answer(&mut device, record(3, 0, Some(b"d"))));
+        assert!(answer(&mut device, record(2, 0, None)));
+        assert!(!answer(&mut device, record(2, 0, None)));
+    }
+
+    #[test]
     fn a_failed_save_leaves_the_store_as_it_was_and_the_exchange_is_repeated() {
         let id = StoreId { name: "sync_failed_save", version: VERSION };
         let mut store = block_on(store::open::<cases::FaultInjector<MemoryStore>>(id)).unwrap();
@@ -1139,7 +1272,7 @@ mod tests {
         assert_eq!(replica.request(&mut store, USER, &mut codec), Ok(Dispatch::Send(pull.clone())));
         assert_eq!(
             replica.respond(&mut store, USER, &pull, &body, &mut codec),
-            Ok(Some(Standing::Settled))
+            Ok(Some(Answer { standing: Standing::Settled, changed: true }))
         );
     }
 }
@@ -1237,6 +1370,7 @@ mod simulation {
                 .respond(&mut self.store, USER, request, body, &mut Sealed(scenario))
                 .unwrap()
                 .unwrap()
+                .standing
         }
 
         fn records(&mut self) -> BTreeMap<Identifier, Vec<u8>> {
