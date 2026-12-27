@@ -341,15 +341,12 @@ mod tests {
     use super::*;
     use crate::{
         VERSION, block_on,
-        file_store::{MemoryStore, StoreId, cases::mount},
+        event::store,
+        file_store::{MemoryStore, StoreId},
     };
 
     const INACTIVITY_SECONDS: NonZeroU64 = NonZeroU64::new(7 * 24 * 3600).unwrap();
     const LIFETIME_SECONDS: NonZeroU64 = NonZeroU64::new(30 * 24 * 3600).unwrap();
-
-    fn cookie() -> (CookieName, CookiePath) {
-        (CookieName::parse("session").unwrap(), CookiePath::parse("/api").unwrap())
-    }
 
     #[test]
     fn a_record_round_trips_through_the_wire() {
@@ -424,7 +421,8 @@ mod tests {
 
     #[test]
     fn a_cookie_round_trips_through_its_header() {
-        let (name, path) = cookie();
+        let (name, path) =
+            (CookieName::parse("session").unwrap(), CookiePath::parse("/api").unwrap());
         let cookie = [0xabu8; COOKIE_LENGTH];
         let header = set_cookie(&cookie, LIFETIME_SECONDS, &name, &path);
         assert!(header.starts_with("session=abab"));
@@ -447,7 +445,7 @@ mod tests {
             name:    "session_an_issued_token_authenticates_until_revoked",
             version: VERSION,
         };
-        let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
+        let mut sessions = Session::new(block_on(store::open::<MemoryStore>(id)).unwrap()).unwrap();
         let (cookie, issued) = sessions.issue(100, 7, 1).unwrap();
         let (other, _) = sessions.issue(100, 8, 1).unwrap();
         assert_ne!(cookie, other);
@@ -473,13 +471,13 @@ mod tests {
             name:    "session_purge_removes_expired_sessions_and_the_rest_survive_reopen",
             version: VERSION,
         };
-        let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
+        let mut sessions = Session::new(block_on(store::open::<MemoryStore>(id)).unwrap()).unwrap();
         let (fresh, _) = sessions.issue(1000, 1, 1).unwrap();
         let (idle, _) = sessions.issue(1000, 1, 2).unwrap();
         let (old, _) = sessions.issue(1000, 2, 1).unwrap();
         sessions.save().unwrap();
 
-        let mut reopened = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
+        let mut reopened = Session::new(block_on(store::open::<MemoryStore>(id)).unwrap()).unwrap();
         assert_eq!(reopened.by_digest.len(), 3);
         assert!(
             reopened
@@ -522,7 +520,7 @@ mod tests {
     #[test]
     fn revoke_user_drops_every_device() {
         let id = StoreId { name: "session_revoke_user_drops_every_device", version: VERSION };
-        let mut sessions = Session::new(block_on(mount::<MemoryStore>(id))).unwrap();
+        let mut sessions = Session::new(block_on(store::open::<MemoryStore>(id)).unwrap()).unwrap();
         let (a, _) = sessions.issue(1, 5, 1).unwrap();
         let (b, _) = sessions.issue(1, 5, 2).unwrap();
         let (c, _) = sessions.issue(1, 6, 1).unwrap();
@@ -535,10 +533,10 @@ mod tests {
     #[test]
     fn open_rejects_a_corrupt_record() {
         let id = StoreId { name: "session_open_rejects_a_corrupt_record", version: VERSION };
-        let mut store = block_on(mount::<MemoryStore>(id));
+        let mut store = block_on(store::open::<MemoryStore>(id)).unwrap();
         store.set(1, alloc::vec![1, 2, 3]);
         store.save().unwrap();
-        let store = block_on(mount::<MemoryStore>(id));
+        let store = block_on(store::open::<MemoryStore>(id)).unwrap();
         assert!(matches!(Session::new(store), Err(SessionError::Record(1))));
     }
 }

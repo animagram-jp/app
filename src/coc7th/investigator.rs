@@ -679,7 +679,7 @@ impl Skill {
         ]
     }
 
-    pub const fn row(&self) -> u16 {
+    pub const fn number(&self) -> u16 {
         const BASE: u16 = Section::Skill.number();
         match self {
             Self::Accounting => BASE + 1, // 1 slot (minimum)
@@ -2665,26 +2665,26 @@ struct SkillCells {
 impl Skill {
     pub fn free_row(&self) -> Option<u16> {
         match self {
-            Self::ArtAndCraft => Some(self.row() + ArtAndCraft::Custom.number()),
-            Self::Fighting => Some(self.row() + Fighting::Custom.number()),
-            Self::Firearms => Some(self.row() + Firearms::Custom.number()),
-            Self::LanguageOther => Some(self.row() + 1),
-            Self::Pilot => Some(self.row() + Pilot::Custom.number()),
-            Self::Science => Some(self.row() + Science::Custom.number()),
-            Self::Survival => Some(self.row() + Survival::Custom.number()),
+            Self::ArtAndCraft => Some(self.number() + ArtAndCraft::Custom.number()),
+            Self::Fighting => Some(self.number() + Fighting::Custom.number()),
+            Self::Firearms => Some(self.number() + Firearms::Custom.number()),
+            Self::LanguageOther => Some(self.number() + 1),
+            Self::Pilot => Some(self.number() + Pilot::Custom.number()),
+            Self::Science => Some(self.number() + Science::Custom.number()),
+            Self::Survival => Some(self.number() + Survival::Custom.number()),
             _ => None,
         }
     }
 
     pub fn rows(&self) -> Vec<u16> {
-        let mut rows = Vec::from([self.row()]);
+        let mut rows = Vec::from([self.number()]);
         rows.extend(self.free_row());
         rows
     }
 
     pub fn from_row(row: u16) -> Option<(Self, bool)> {
         Self::list().iter().find_map(|skill| {
-            if skill.row() == row {
+            if skill.number() == row {
                 Some((skill.clone(), false))
             } else if skill.free_row() == Some(row) {
                 Some((skill.clone(), true))
@@ -2841,7 +2841,7 @@ impl Skill {
     fn options<const SECTION_NUMBER: u16>(&self, language: Language) -> Vec<(Id, String)> {
         let named = |n: u16, name: &str| {
             let tail = [(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)];
-            (join(Self::row_path::<SECTION_NUMBER>(self.row()), &tail), String::from(name))
+            (join(Self::row_path::<SECTION_NUMBER>(self.number()), &tail), String::from(name))
         };
         match self {
             Self::ArtAndCraft => ArtAndCraft::list()
@@ -3259,7 +3259,7 @@ mod dom_tests {
                     _ => None,
                 })
             };
-            let cells = Skill::cells::<SHEET>(skill.row());
+            let cells = Skill::cells::<SHEET>(skill.number());
             let (SpecializationCell::Input(id) | SpecializationCell::Hidden(id)) =
                 &cells.specialization;
             assert_eq!(shown(id), specialization, "{skill:?}");

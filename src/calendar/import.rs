@@ -415,16 +415,12 @@ mod tests {
         store.range(0, u32::MAX).map(|(id, bytes)| (id, bytes.to_vec())).collect()
     }
 
-    fn empty() -> MemoryStore {
-        MemoryStore::new(MemoryHandles::new()).unwrap()
-    }
-
     const EARLIER: u64 = 946684800000;
     const LATER: u64 = 946771200000;
 
     #[test]
     fn a_record_of_the_same_schema_and_identifier_is_overwritten_in_place() {
-        let mut store = empty();
+        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         assert!(read(&mut store, &document(|_| {}), EARLIER).unwrap());
         let before = contents(&store);
         let body = document(|document| {
@@ -452,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_record_of_a_new_identifier_is_added_and_an_unnamed_one_stays() {
-        let mut store = empty();
+        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         read(&mut store, &document(|_| {}), EARLIER).unwrap();
         let before = contents(&store);
         let body = document(|document| {
@@ -472,7 +468,7 @@ mod tests {
 
     #[test]
     fn a_document_already_held_changes_nothing() {
-        let mut store = empty();
+        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         assert!(read(&mut store, &sample(), EARLIER).unwrap());
         store.save().unwrap();
         let before = contents(&store);
@@ -498,7 +494,7 @@ mod tests {
             }),
         ];
         for body in swapped {
-            let mut store = empty();
+            let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
             read(&mut store, &document(|_| {}), EARLIER).unwrap();
             let before = contents(&store);
             assert!(matches!(
@@ -511,7 +507,7 @@ mod tests {
 
     #[test]
     fn a_damaged_record_is_overwritten_and_other_records_are_left_alone() {
-        let mut store = empty();
+        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
         read(&mut store, &document(|_| {}), EARLIER).unwrap();
         let ids: Vec<u32> = contents(&store).into_iter().map(|(id, _)| id).collect();
         for id in [ids[0], ids[3]] {

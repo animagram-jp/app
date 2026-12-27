@@ -307,14 +307,17 @@ impl Meet {
         let mut commands = self.discard(peer);
         let (connection, create) = self.create(peer, SdpType::Offer, 0, now_in_ms);
         commands.push(create);
-        commands.push(command(connection, ConnectionCommand::Negotiate));
+        commands.push(Command::Connection { connection, command: ConnectionCommand::Negotiate });
         commands
     }
 
     pub fn discard(&mut self, peer: u64) -> Vec<Command> {
         self.wanted.retain(|wanted| *wanted != peer);
         match self.peers.remove(&peer) {
-            Some(entry) => vec![command(entry.connection, ConnectionCommand::Discard)],
+            Some(entry) => vec![Command::Connection {
+                connection: entry.connection,
+                command:    ConnectionCommand::Discard,
+            }],
             None => Vec::new(),
         }
     }
@@ -326,7 +329,10 @@ impl Meet {
         match self.peers.get(&peer) {
             Some(entry) if entry.open => Ok(split(message)
                 .into_iter()
-                .map(|data| command(entry.connection, ConnectionCommand::Data(data)))
+                .map(|data| Command::Connection {
+                    connection: entry.connection,
+                    command:    ConnectionCommand::Data(data),
+                })
                 .collect()),
             _ => Err(SendError::NotOpen(peer)),
         }
@@ -500,8 +506,14 @@ impl Meet {
                 let (connection, create) =
                     self.create(peer, SdpType::Answer, from_connection, now_in_ms);
                 commands.push(create);
-                commands.push(command(connection, ConnectionCommand::Description(description)));
-                commands.push(command(connection, ConnectionCommand::Negotiate));
+                commands.push(Command::Connection {
+                    connection,
+                    command: ConnectionCommand::Description(description),
+                });
+                commands.push(Command::Connection {
+                    connection,
+                    command: ConnectionCommand::Negotiate,
+                });
                 commands.extend(self.take_candidates(peer, from_connection, connection));
             }
             Payload::Description(description) if description.sdp_type == SdpType::Answer => {
@@ -514,14 +526,19 @@ impl Meet {
                 }
                 entry.remote_connection = from_connection;
                 let connection = entry.connection;
-                commands.push(command(connection, ConnectionCommand::Description(description)));
+                commands.push(Command::Connection {
+                    connection,
+                    command: ConnectionCommand::Description(description),
+                });
                 commands.extend(self.take_candidates(peer, from_connection, connection));
             }
             Payload::Description(_) => {}
             Payload::Candidate(candidate) => match self.peers.get(&peer) {
                 Some(entry) if entry.remote_connection == from_connection => {
-                    commands
-                        .push(command(entry.connection, ConnectionCommand::Candidate(candidate)));
+                    commands.push(Command::Connection {
+                        connection: entry.connection,
+                        command:    ConnectionCommand::Candidate(candidate),
+                    });
                 }
                 _ => {
                     if self.candidates.len() == CANDIDATE_MAX {
@@ -542,10 +559,9 @@ impl Meet {
         let (taken, rest): (Vec<_>, Vec<_>) =
             mem::take(&mut self.candidates).into_iter().partition(|held| held.0 == peer);
         self.candidates = rest.into();
-        taken
-            .into_iter()
-            .filter(move |held| held.1 == from_connection)
-            .map(move |held| command(connection, ConnectionCommand::Candidate(held.2)))
+        taken.into_iter().filter(move |held| held.1 == from_connection).map(move |held| {
+            Command::Connection { connection, command: ConnectionCommand::Candidate(held.2) }
+        })
     }
 
     fn create(
@@ -572,7 +588,13 @@ impl Meet {
             .configuration
             .as_ref()
             .map_or_else(String::new, |configuration| configuration.content.clone());
-        (connection, command(connection, ConnectionCommand::Create { configuration }))
+        (
+            connection,
+            Command::Connection {
+                connection,
+                command: ConnectionCommand::Create { configuration },
+            },
+        )
     }
 
     fn fetch(&mut self, fetch: Fetch, body: Vec<u8>, now_in_ms: u64) -> Command {
@@ -596,10 +618,6 @@ impl Meet {
     const fn timeout() -> Command {
         Command::SetTimeout { request: TIMEOUT_REQUEST, delay_in_ms: POLL_INTERVAL_IN_MS }
     }
-}
-
-const fn command(connection: u32, command: ConnectionCommand) -> Command {
-    Command::Connection { connection, command }
 }
 
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]

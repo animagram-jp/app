@@ -327,10 +327,6 @@ mod ring_tests {
         guard
     }
 
-    fn frame_of(seed: u32, length: usize) -> Vec<u8> {
-        (0..length).map(|index| (seed as usize * 31 + index) as u8).collect()
-    }
-
     fn js_number(object: &str, field: &str) -> usize {
         let (_, value) = js::object(object)
             .into_iter()
@@ -452,7 +448,8 @@ mod ring_tests {
                 assert!(TEST_ARENA.write_ring(TEST_RING, &[]));
                 assert!(TEST_ARENA.read_ring(TEST_RING, <[u8]>::to_vec).is_some());
             }
-            let largest = frame_of(5, TEST_RING.frame_max);
+            let largest: Vec<u8> =
+                (0..TEST_RING.frame_max).map(|index| (5 * 31 + index) as u8).collect();
             let mut attempts = 0;
             while !TEST_ARENA.write_ring(TEST_RING, &largest) {
                 attempts += 1;
