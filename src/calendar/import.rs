@@ -9,21 +9,22 @@ use core::{
     iter::Iterator,
     primitive::{str, u8, u16, u64},
     result::Result::{self, Err, Ok},
+    slice::from_ref,
 };
 
 use serde_json::{Value, json};
 
 use crate::{
-    Language,
-    bit::Zero,
+    Input, Language,
     calendar::{
-        Appointment, Cell, HOUR_MINUTE, Parent, Spatial, Tag, YEAR_DAY, parse_date, parse_time,
-        tags,
+        YEAR_DAY,
+        appointment::{Appointment, Cell, Parent, Spatial, Tag},
+        parse_date, parse_time, tags,
     },
     event::store,
     file_store::FileStore,
     object::{Identifier, ObjectError, Record},
-    time::{Format, Length, Stamp, add, display},
+    time::{Format, Length, Stamp, display},
 };
 
 #[derive(Debug)]
@@ -64,9 +65,7 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
                 return Err(format_error("identifier", &identifier.to_string()));
             }
             let position = field(item, "position")?;
-            let position = position
-                .as_u64()
-                .and_then(|position| u8::try_from(position).ok())
+            let position = u8::decode(&mut from_ref(position))
                 .ok_or_else(|| format_error("position", &position.to_string()))?;
             let mut record = Record::new(Tag::new(parent, position, title));
             record.head.stamp(now_in_ms);
@@ -144,7 +143,7 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, ObjectError> {
     let appointments: Vec<Value> = store::list::<Appointment>(store)?
         .iter()
         .map(|a| {
-            let anchor = a.cells.first().map_or(Stamp::ZERO, |c| c.day);
+            let [start, end] = a.format_times(Language::Ja);
             let cells: Vec<Value> = a
                 .cells
                 .iter()
@@ -153,12 +152,8 @@ pub fn export(store: &impl FileStore) -> Result<Vec<u8>, ObjectError> {
             json!({
                 "identifier": a.head.get::<Identifier>().to_string(),
                 "cells": cells,
-                "start": add(anchor, a.start).map_or_else(String::new, |stamp| {
-                    display(stamp, Language::Ja, HOUR_MINUTE, Format::Iso)
-                }),
-                "end": add(anchor, a.end).map_or_else(String::new, |stamp| {
-                    display(stamp, Language::Ja, HOUR_MINUTE, Format::Iso)
-                }),
+                "start": start,
+                "end": end,
                 "title": a.title,
                 "type": a.types.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
                 "status": a.status.to_string(),
@@ -226,6 +221,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        bit::Zero,
         calendar::tests::{at, imported, sample, stored},
         event::store::{ids, list},
         object::{Created, Modified},

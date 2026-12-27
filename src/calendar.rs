@@ -1,28 +1,29 @@
+pub mod appointment;
 pub mod grid;
 pub mod handler;
 pub mod import;
 pub mod page;
 
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
     fmt::Debug,
     iter::Iterator,
     marker::Copy,
-    option::Option::{self, None, Some},
-    primitive::{i64, str, u8, u16, u32, u64},
+    option::Option::{None, Some},
+    primitive::{i64, str, u8, u32, u64},
     result::Result::{self, Err, Ok},
 };
 
 use arbitrary_int::{traits::Integer, u4, u5, u13};
 
 use crate::{
-    Input, Output,
     bit::Zero,
+    calendar::appointment::{Appointment, Cell, Parent, Tag},
     event::store,
     file_store::FileStore,
-    object::{Body, Identifier, ObjectError, Record},
+    object::{ObjectError, Record},
     parse,
     time::{Day, Length, Month, Stamp, Unit, YEARS, Year, days_in_month},
 };
@@ -45,158 +46,10 @@ crate::enumerate! {
     }
 }
 
-crate::enumerate! {
-    pub Parent(u8) {
-        Other,
-        Location,
-        Status,
-        Type,
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tag {
-    pub parent:   Parent,
-    pub position: u8,
-    pub title:    String,
-}
-
-impl Tag {
-    pub fn new(parent: Parent, position: u8, title: &str) -> Self {
-        Self { parent, position, title: String::from(title) }
-    }
-}
-
-impl Body for Tag {
-    type Kind = Kind;
-    const KIND: Kind = Kind::Tag;
-}
-
-impl Input<'_> for Tag {
-    fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self {
-            parent:   Parent::from(u8::decode(input)?),
-            position: u8::decode(input)?,
-            title:    String::decode(input)?,
-        })
-    }
-}
-
-impl Output for Tag {
-    fn encode(&self, output: &mut Vec<u8>) {
-        u8::from(self.parent).encode(output);
-        self.position.encode(output);
-        self.title.encode(output);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Spatial(pub Identifier);
-
-impl Input<'_> for Spatial {
-    fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self(Identifier::decode(input)?))
-    }
-}
-
-impl Output for Spatial {
-    fn encode(&self, output: &mut Vec<u8>) {
-        self.0.encode(output);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cell {
-    pub day:     Stamp,
-    pub spatial: Spatial,
-}
-
-impl Input<'_> for Cell {
-    fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self { day: Stamp::decode(input)?, spatial: Spatial::decode(input)? })
-    }
-}
-
-impl Output for Cell {
-    fn encode(&self, output: &mut Vec<u8>) {
-        self.day.encode(output);
-        self.spatial.encode(output);
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     Existing(u32),
     New(Vec<Cell>),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Appointment {
-    pub cells:  Vec<Cell>,
-    pub start:  Length,
-    pub end:    Length,
-    pub title:  String,
-    pub types:  Vec<Identifier>,
-    pub status: Identifier,
-    pub note:   String,
-}
-
-impl Appointment {
-    pub fn new(
-        cells: &[Cell],
-        start: Length,
-        end: Length,
-        title: &str,
-        types: &[Identifier],
-        status: Identifier,
-        note: &str,
-    ) -> Self {
-        Self {
-            cells: cells.to_vec(),
-            start,
-            end,
-            title: String::from(title),
-            types: types.to_vec(),
-            status,
-            note: String::from(note),
-        }
-    }
-}
-
-impl Body for Appointment {
-    type Kind = Kind;
-    const KIND: Kind = Kind::Appointment;
-}
-
-impl Input<'_> for Appointment {
-    fn decode(input: &mut &[u8]) -> Option<Self> {
-        let minutes =
-            |input: &mut &[u8]| Some(Length::new(Unit::Minute, u64::from(u16::decode(input)?)));
-        Some(Self {
-            cells:  Vec::decode(input)?,
-            start:  minutes(input)?,
-            end:    minutes(input)?,
-            title:  String::decode(input)?,
-            types:  Vec::decode(input)?,
-            status: Identifier::decode(input)?,
-            note:   String::decode(input)?,
-        })
-    }
-}
-
-impl Output for Appointment {
-    fn encode(&self, output: &mut Vec<u8>) {
-        self.cells.encode(output);
-        let minutes = |length: Length| {
-            length.total(Unit::Minute).and_then(|m| u16::try_from(m).ok()).unwrap_or(u16::MAX)
-        };
-        minutes(self.start).encode(output);
-        minutes(self.end).encode(output);
-        self.title.encode(output);
-        self.types.encode(output);
-        self.status.encode(output);
-        self.note.encode(output);
-    }
 }
 
 pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
@@ -279,9 +132,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        calendar::import::import,
+        Output,
+        calendar::{appointment::Spatial, import::import},
         event::store::list,
         file_store::{MemoryHandles, MemoryStore},
+        object::Identifier,
         time::pack,
     };
 

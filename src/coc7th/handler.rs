@@ -10,23 +10,16 @@ use crate::{
     coc7th::{
         Entry,
         import::{self, ImportError},
-        investigator::{
-            Backstory, Characteristic, DamageBonus, InterestSkillPoints, Investigator, MEMO_SLOTS,
-            Management, Memo, Occupation, OccupationSkillPoints, Possession, Profile,
-            SecondaryAttribute, Section, Skill, WealthField,
-        },
-        page::{self, Dialog, Header, INVESTIGATOR_OPTIONS, Page},
+        investigator::Investigator,
+        page::{Dialog, Header, INVESTIGATOR_OPTIONS, MainSection, Page},
     },
     event::{
         self, Event, FileEvent, Handler as _, Keyring, Opened, file,
         store::{self, Persistence},
     },
     file_store::{FileStore, Mount, StoreId},
-    host::{Attribute, Command, ElementEvent, EventType, dom::Id},
-    object::{
-        self, Created, Form, Identifier, List, Modified, Preservation, Record, Toast, ToastPart,
-    },
-    time::{Format, Stamp, Unit, display},
+    host::{Attribute, Command, ElementEvent, EventType},
+    object::{self, Created, Form, Identifier, List, Preservation, Record, Toast, ToastPart},
 };
 
 pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: VERSION };
@@ -84,10 +77,9 @@ impl<S: FileStore> Handler<S> {
         let saved = self.saved_investigators();
         let mut commands: Vec<Command> = (1..=INVESTIGATOR_OPTIONS)
             .map(|n| {
-                let found = saved.get(n as usize - 1);
-                text(
-                    INVESTIGATOR_LIST.to_dom(n),
-                    found.map(|record| record.name.clone()).unwrap_or_default(),
+                Investigator::draw_option::<{ Header::Investigator.number()[1] }>(
+                    n,
+                    saved.get(n as usize - 1),
                 )
             })
             .collect();
@@ -100,7 +92,10 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         };
         self.investigator = record;
-        sheet_commands(&self.investigator, self.language)
+        Investigator::draw::<{ Header::Investigator.number()[0] }, { MainSection::Sheet.number()[0] }>(
+            &self.investigator,
+            self.language,
+        )
     }
 
     fn import(&mut self, body: &[u8]) -> Vec<Command> {
@@ -125,7 +120,10 @@ impl<S: FileStore> Handler<S> {
             };
             store.encode(id, &self.investigator);
         }
-        let mut commands = sheet_commands(&self.investigator, self.language);
+        let mut commands = Investigator::draw::<
+            { Header::Investigator.number()[0] },
+            { MainSection::Sheet.number()[0] },
+        >(&self.investigator, self.language);
         commands.extend(self.preservation.mark(Persistence::Unsaved));
         if !imported.skipped.is_empty() {
             let message = format!(
@@ -252,8 +250,12 @@ impl<S: Mount> event::Handler for Handler<S> {
                     { Header::Language.number()[0] },
                     { Header::Language.number()[1] },
                 >::draw(l)];
-                commands.extend(label_commands(l));
-                commands.extend(sheet_commands(&self.investigator, l));
+                commands.extend(Page::draw_label(l));
+                commands.extend(Investigator::draw_label::<{ MainSection::Sheet.number()[0] }>(l));
+                commands.extend(Investigator::draw::<
+                    { Header::Investigator.number()[0] },
+                    { MainSection::Sheet.number()[0] },
+                >(&self.investigator, self.language));
                 (vec![], commands)
             }
             (EventType::Click, Some(Page::InvestigatorOption(n))) => (vec![], self.choose(n)),
@@ -311,8 +313,9 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Language.number()[0] },
             { Header::Language.number()[1] },
         >::draw_options());
-        commands.extend(label_commands(self.language));
-        commands.extend(span_commands());
+        commands.extend(Page::draw_label(self.language));
+        commands
+            .extend(Investigator::draw_label::<{ MainSection::Sheet.number()[0] }>(self.language));
         commands.extend(object::Appearance::<
             { Header::Appearance.number()[0] },
             { Header::Appearance.number()[1] },
@@ -346,224 +349,6 @@ impl Notice {
             (Self::Skipped, Language::Ja) => "取り込めなかった項目",
         }
     }
-}
-
-fn text(id: Id, value: impl Into<String>) -> Command {
-    Command::SetText { id, value: value.into() }
-}
-
-fn value(id: Id, value: impl Into<String>) -> Command {
-    Command::SetValue { id, value: value.into() }
-}
-
-fn skill_sum(base: u16, (occupation, interest, change, modifier): (u16, u16, i16, i16)) -> i32 {
-    base as i32 + occupation as i32 + interest as i32 + change as i32 + modifier as i32
-}
-
-fn known_specialization(
-    skill: &Skill,
-    investigator: &Investigator,
-    language: Language,
-) -> Option<(String, (u16, u16, i16, i16))> {
-    let found = investigator.known_specialization(skill)?;
-    Some((String::from(found.specialty.display(language)), found.points.tuple()))
-}
-
-fn free_specialization(skill: &Skill, investigator: &Investigator) -> (u16, u16, i16, i16, String) {
-    let index = usize::from(*skill == Skill::LanguageOther);
-    match investigator.custom_specialization(skill, index) {
-        Some(found) => {
-            let (o, i, c, m) = found.points.tuple();
-            (o, i, c, m, found.name.clone())
-        }
-        None => (0, 0, 0, 0, String::new()),
-    }
-}
-
-fn skill_commands(investigator: &Investigator, language: Language) -> Vec<Command> {
-    let mut commands = Vec::new();
-    for skill in Skill::list() {
-        if *skill == Skill::Custom {
-            continue;
-        }
-        let base = skill.base_percent();
-        let rows = skill.rows();
-        let (name, points) = match skill {
-            Skill::LanguageOwn | Skill::LanguageOther => {
-                match investigator.custom_specialization(skill, 0) {
-                    Some(found) => (found.name.clone(), found.points.tuple()),
-                    None => (String::new(), (0, 0, 0, 0)),
-                }
-            }
-            specialized if specialized.free_row().is_some() => {
-                known_specialization(specialized, investigator, language)
-                    .unwrap_or((String::new(), (0, 0, 0, 0)))
-            }
-            plain => (String::new(), investigator.points(plain).tuple()),
-        };
-        let mut rows_values = Vec::from([(rows[0], name, points)]);
-        if let Some(free) = rows.get(1) {
-            let (o, i, c, m, name) = free_specialization(skill, investigator);
-            rows_values.push((*free, name, (o, i, c, m)));
-        }
-        for (row, name, points) in rows_values {
-            let cells = Skill::cells(row);
-            commands.push(value(cells.specialization, name));
-            commands.push(text(cells.base, format!("{base}")));
-            commands.push(value(cells.occupation, format!("{}", points.0)));
-            commands.push(value(cells.interest, format!("{}", points.1)));
-            commands.push(value(cells.change, format!("{}", points.2)));
-            commands.push(value(cells.modifier, format!("{}", points.3)));
-            commands.push(text(cells.sum, format!("{}", skill_sum(base, points))));
-        }
-    }
-    commands
-}
-
-fn span_commands() -> Vec<Command> {
-    let mut commands = Vec::new();
-    for skill in Skill::list().iter().filter(|skill| !skill.specialized()) {
-        for row in skill.rows() {
-            let cells = Skill::cells(row);
-            commands.push(Command::SetAttribute {
-                id:        cells.name,
-                attribute: Attribute::Colspan,
-                value:     String::from("2"),
-            });
-            commands.push(Command::SetAttribute {
-                id:        cells.specialization_cell,
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            });
-        }
-    }
-    commands
-}
-
-fn label_commands(language: Language) -> Vec<Command> {
-    let mut commands: Vec<Command> =
-        page::every_label(language).into_iter().map(|(id, label)| text(id, label)).collect();
-    commands
-        .extend(Management::list().iter().map(|m| text(m.dom()[0].clone(), m.display(language))));
-    commands.extend(
-        Section::list().iter().map(|part| text(part.dom()[0].clone(), part.display(language))),
-    );
-    commands.extend(
-        Profile::list().iter().map(|field| text(field.dom()[0].clone(), field.display(language))),
-    );
-    commands.extend(
-        Characteristic::list().iter().map(|c| text(c.dom()[0].clone(), c.display(language))),
-    );
-    commands.extend(
-        SecondaryAttribute::list().iter().map(|a| text(a.dom()[0].clone(), a.display(language))),
-    );
-    for skill in Skill::list() {
-        for row in skill.rows() {
-            commands.push(text(Skill::cells(row).name, skill.display(language)));
-        }
-        commands.extend(skill.options(language).into_iter().map(|(id, name)| text(id, name)));
-    }
-    commands
-        .extend(Possession::list().iter().map(|p| text(p.dom()[0].clone(), p.display(language))));
-    commands
-        .extend(WealthField::list().iter().map(|f| text(f.dom()[0].clone(), f.display(language))));
-    commands.extend(
-        Backstory::list()
-            .iter()
-            .map(|entry| text(entry.dom().swap_remove(0), entry.display(language))),
-    );
-    commands
-}
-
-fn sheet_commands(investigator: &Record<Investigator>, language: Language) -> Vec<Command> {
-    let mut commands = Vec::new();
-    commands.push(text(Page::Investigator.to_dom(), investigator.name.clone()));
-    let date = |stamp: Stamp| {
-        if stamp == Stamp::ZERO {
-            String::new()
-        } else {
-            display(stamp, language, (Unit::Year, Unit::Day), Format::Iso)
-        }
-    };
-    commands.push(text(
-        Management::Created.dom()[1].clone(),
-        date(investigator.head.get::<Created>().0),
-    ));
-    commands.push(text(
-        Management::Modified.dom()[1].clone(),
-        date(investigator.head.get::<Modified>().0),
-    ));
-
-    let name_dom = Profile::Name.dom();
-    commands.push(value(name_dom[1].clone(), investigator.name.clone()));
-    commands.push(value(name_dom[2].clone(), investigator.pronunciation.clone()));
-    let occupation_dom = Profile::Occupation.dom();
-    let custom =
-        (!investigator.occupation_name.is_empty()).then_some(investigator.occupation_name.as_str());
-    commands.push(value(
-        occupation_dom[1].clone(),
-        Occupation::display(&investigator.occupation, custom, None, language),
-    ));
-    commands.push(value(occupation_dom[2].clone(), investigator.title.clone()));
-    commands.push(value(Profile::Birthplace.dom()[1].clone(), investigator.birthplace.clone()));
-    commands.push(value(Profile::Pronoun.dom()[1].clone(), investigator.pronoun.clone()));
-    commands.push(value(Profile::Residence.dom()[1].clone(), investigator.residence.clone()));
-    commands.push(value(Profile::Age.dom()[1].clone(), format!("{}", investigator.age)));
-
-    for characteristic in Characteristic::list() {
-        let score = characteristic.score(investigator);
-        let [_, initial_dom, change_dom, modifier_dom, sum_dom] = characteristic.dom();
-        commands.push(value(initial_dom, format!("{}", score.initial)));
-        commands.push(value(change_dom, format!("{}", score.change)));
-        commands.push(value(modifier_dom, format!("{}", score.modifier)));
-        commands.push(text(sum_dom, format!("{}", score.sum())));
-    }
-
-    for attribute in SecondaryAttribute::list() {
-        let shown = match attribute {
-            SecondaryAttribute::HitPoints => format!("{}", investigator.hit_points),
-            SecondaryAttribute::MagicPoints => format!("{}", investigator.magic_points),
-            SecondaryAttribute::Luck => format!("{}", investigator.luck),
-            SecondaryAttribute::Sanity => format!("{}", investigator.sanity),
-            SecondaryAttribute::Build => format!("{}", investigator.build),
-            SecondaryAttribute::DamageBonus => DamageBonus::display(investigator),
-            SecondaryAttribute::MoveRate => format!("{}", investigator.move_rate),
-            SecondaryAttribute::OccupationSkillPoints => {
-                format!("{}", OccupationSkillPoints::derive(investigator).1)
-            }
-            SecondaryAttribute::InterestSkillPoints => {
-                format!("{}", InterestSkillPoints::derive(investigator).1)
-            }
-        };
-        let [_, slot] = attribute.dom();
-        commands.push(if attribute.editable() { value(slot, shown) } else { text(slot, shown) });
-    }
-
-    commands.extend(skill_commands(investigator, language));
-
-    for entry in Backstory::list() {
-        let textarea = entry.dom().swap_remove(1);
-        commands.push(value(textarea, investigator.text(&entry)));
-        let checkbox =
-            Backstory::KeyConnection(alloc::boxed::Box::new(entry.clone())).dom().swap_remove(0);
-        commands.push(if investigator.key_connection.as_ref() == Some(&entry) {
-            Command::SetAttribute {
-                id:        checkbox,
-                attribute: Attribute::Checked,
-                value:     String::new(),
-            }
-        } else {
-            Command::RemoveAttribute { id: checkbox, attribute: Attribute::Checked }
-        });
-    }
-
-    for slot in 0..MEMO_SLOTS {
-        let memo = investigator.memos.get(slot).cloned().unwrap_or(Memo::ZERO);
-        let [title_dom, body_dom] = Memo::dom(slot);
-        commands.push(value(title_dom, memo.title));
-        commands.push(value(body_dom, memo.body));
-    }
-    commands
 }
 
 #[cfg(all(test, target_arch = "wasm32"))]
@@ -635,63 +420,19 @@ mod handler_tests {
     use crate::{
         En, Input, Output, Rng, Version,
         bit::Zero,
-        block_on, credential,
+        block_on,
+        coc7th::investigator::{Profile, Section},
+        credential,
         event::{
             CREATE_CREDENTIAL_REQUEST, GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST,
             REGISTER_REQUEST, Response, WRAPPER_REQUEST,
         },
         file_store::{FileStoreError, MemoryStore, Mount, cases::mount},
         host::{Flags, FnName, KeyName, Method, dom, states},
-        object::Authentication,
+        object::{Authentication, Modified},
         time::{Zone, from_unix_timestamp_in_ms},
         vault,
     };
-
-    #[test]
-    fn the_management_data_shows_the_head_dates_and_nothing_before_a_stamp() {
-        let shown = |investigator: &Record<Investigator>, management: Management| {
-            sheet_commands(investigator, Language::Ja).into_iter().find_map(|command| match command
-            {
-                Command::SetText { id, value } if id == management.dom()[1] => Some(value),
-                _ => None,
-            })
-        };
-        let mut investigator = Record::new(Investigator::ZERO);
-        assert_eq!(shown(&investigator, Management::Created), Some(String::new()));
-        assert_eq!(shown(&investigator, Management::Modified), Some(String::new()));
-        investigator.head.stamp(946684800000);
-        investigator.head.touch(946771200000);
-        assert_eq!(shown(&investigator, Management::Created), Some(String::from("2000-01-01")));
-        assert_eq!(shown(&investigator, Management::Modified), Some(String::from("2000-01-02")));
-    }
-
-    #[test]
-    fn a_skill_with_a_disabled_specialization_spans_its_name_over_the_hidden_cell() {
-        let html = fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/distribution/coc7th/index.html"
-        ))
-        .unwrap();
-        let commands = span_commands();
-        for skill in Skill::list() {
-            for row in skill.rows() {
-                let cells = Skill::cells(row);
-                let disabled =
-                    dom::opening_tag(&html, &cells.specialization).ends_with(" disabled");
-                let expected = Vec::from_iter(disabled.then_some(true));
-                assert_eq!(states(&commands, &cells.name, Attribute::Colspan), expected, "{row}");
-                assert_eq!(
-                    states(&commands, &cells.specialization_cell, Attribute::Hidden),
-                    expected,
-                    "{row}"
-                );
-            }
-        }
-        assert!(commands.iter().all(|command| !matches!(
-            command,
-            Command::SetAttribute { attribute: Attribute::Colspan, value, .. } if value != "2"
-        )));
-    }
 
     fn hidden_change(command: &Command) -> (bool, dom::Id) {
         match command {
@@ -790,15 +531,14 @@ mod handler_tests {
             .chain(Language::list().iter().flat_map(|&l| labelled(Page::LanguageOption(l), l)))
             .collect();
         assert_eq!(texts[..expected.len()].iter().map(written).collect::<Vec<_>>(), expected);
-        let (labels, appearance) =
-            texts[expected.len()..].split_at(label_commands(Language::Ja).len());
-        assert!(labels.iter().all(|command| matches!(command, Command::SetText { .. })));
+        let mut drawn = Page::draw_label(Language::Ja);
+        drawn.extend(Investigator::draw_label::<{ MainSection::Sheet.number()[0] }>(Language::Ja));
+        let (labels, appearance) = texts[expected.len()..].split_at(drawn.len());
+        assert_eq!(labels, drawn);
         assert!(labels.iter().any(|command| matches!(
             command,
             Command::SetText { value, .. } if value == Section::Skill.display(Language::Ja)
         )));
-        let (span, appearance) = appearance.split_at(span_commands().len());
-        assert_eq!(span, span_commands());
         let (appearance, store) = appearance.split_at(2);
         assert_eq!(
             appearance.iter().map(written).collect::<Vec<_>>(),
@@ -997,7 +737,7 @@ mod handler_tests {
             handler.now_in_ms = now_in_ms;
             let request = start(handler);
             let bytes = text.as_bytes().to_vec();
-            handler.process_file(request, FileEvent::Part { size: bytes.len() as u32, bytes });
+            handler.process_file(request, FileEvent::Part { size: bytes.len() as u32, bytes }).1
         };
         let sheet = |name: &str| {
             format!(
@@ -1007,7 +747,11 @@ mod handler_tests {
         let at = |now_in_ms: i64| from_unix_timestamp_in_ms(now_in_ms, Zone::ZERO);
         let mut handler = ready();
         read(&mut handler, 946684800000, &sheet("a"));
-        read(&mut handler, 946771200000, &sheet("b"));
+        let commands = read(&mut handler, 946771200000, &sheet("b"));
+        for (field, date) in [(Profile::Created, "2000-01-01"), (Profile::Modified, "2000-01-02")] {
+            let id = field.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
+            assert!(commands.contains(&Command::SetText { id, value: String::from(date) }));
+        }
         let saved = handler.saved_investigators();
         assert_eq!(saved.iter().map(|record| record.name.as_str()).collect::<Vec<_>>(), ["b"]);
         assert_eq!(
@@ -1058,7 +802,7 @@ mod handler_tests {
                 _ => None,
             })
             .collect();
-        let name_input = Profile::Name.dom()[1].clone();
+        let name_input = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
         assert!(written.contains(&(name_input, String::from("鏖"))));
 
         let (events, commands) = process_element(

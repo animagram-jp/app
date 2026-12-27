@@ -8,7 +8,12 @@ use core::{
 
 use rectgrid::{BBox, Unit};
 
-use crate::{Language, time, time::Length};
+use crate::{
+    Language,
+    host::{Command, StyleProperty, StyleValue, Unit as StyleUnit, dom::Id},
+    time,
+    time::Length,
+};
 
 pub const CLOCK: Clock = Clock::new(
     Length::new(time::Unit::Hour, 9),
@@ -425,6 +430,29 @@ pub fn lane_box(logical: &BBox<2>, lane: u16, count: u16) -> BBox<2> {
         [Unit::new(logical.base()[0].get() + lane as f64 * width), logical.base()[1]],
         [Unit::new(width), logical.offset()[1]],
     )
+}
+
+/// ```
+/// # use app::calendar::grid::draw_box;
+/// # use app::host::{Command, StyleProperty, StyleValue, Unit, dom::{Id, Tag}};
+/// let id = Id::new(&[(Tag::Main, 0)]);
+/// let style = |property, value| Command::SetStyle { id: id.clone(), property, value };
+/// let rem = |length| StyleValue::Length(length, Unit::Rem);
+/// assert_eq!(draw_box(&id, [1.0, 2.0], [3.0, 4.0]), [
+///     style(StyleProperty::Translate, StyleValue::List(vec![rem(1.0), rem(2.0)])),
+///     style(StyleProperty::Width, rem(3.0)),
+///     style(StyleProperty::Height, rem(4.0)),
+/// ]);
+/// ```
+pub fn draw_box(id: &Id, base_in_rem: [f64; 2], size_in_rem: [f64; 2]) -> [Command; 3] {
+    let rem = |length: f64| StyleValue::Length(length as f32, StyleUnit::Rem);
+    let style =
+        |property: StyleProperty, value| Command::SetStyle { id: id.clone(), property, value };
+    [
+        style(StyleProperty::Translate, StyleValue::List(base_in_rem.map(rem).to_vec())),
+        style(StyleProperty::Width, rem(size_in_rem[0])),
+        style(StyleProperty::Height, rem(size_in_rem[1])),
+    ]
 }
 
 #[cfg(test)]
