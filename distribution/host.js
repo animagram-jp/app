@@ -275,10 +275,10 @@ class Event {
                 break;
             }
             case Event.IDENTIFIER.FILE_PART: {
-                const [request, size, part] = fields;
+                const [request, size, file_bytes] = fields;
                 u32.encode(frame, request);
                 u32.encode(frame, size);
-                bytes.encode(frame, part);
+                bytes.encode(frame, file_bytes);
                 break;
             }
             case Event.IDENTIFIER.FILE_UNREADABLE: u32.encode(frame, fields[0]); break;
@@ -678,9 +678,9 @@ const style_value = {
             }
             case style_value.IDENTIFIER.LIST: {
                 const count = u8.decode(frame);
-                const parts = [];
-                for (let index = 0; index < count; index++) parts.push(style_value.decode(frame));
-                return parts.join(" ");
+                const items = [];
+                for (let index = 0; index < count; index++) items.push(style_value.decode(frame));
+                return items.join(" ");
             }
             case style_value.IDENTIFIER.NUMBER:
                 return String(f32.decode(frame));
@@ -1160,18 +1160,18 @@ async function fetch_request(request, method, path, body) {
 async function read_file(request, offset, element) {
     const file = element.files?.[0];
     if (!file) return;
-    let part;
+    let file_bytes;
     try {
         if (file.size > 0xFFFFFFFF) throw new RangeError(`file size: ${file.size}`);
-        part = new Uint8Array(await file.slice(offset, offset + FILE_PART_SIZE_MAX).arrayBuffer());
+        file_bytes = new Uint8Array(await file.slice(offset, offset + FILE_PART_SIZE_MAX).arrayBuffer());
     } catch (error) {
         console.warn("[host] read_file:", error);
     }
-    const ended = part === undefined || offset + part.length >= file.size;
+    const ended = file_bytes === undefined || offset + file_bytes.length >= file.size;
     if (ended && element.files?.[0] === file) element.value = "";
-    await (part === undefined
+    await (file_bytes === undefined
         ? host.queue(Event.IDENTIFIER.FILE_UNREADABLE, request)
-        : host.queue(Event.IDENTIFIER.FILE_PART, request, file.size, part));
+        : host.queue(Event.IDENTIFIER.FILE_PART, request, file.size, file_bytes));
 }
 
 class Credential {
