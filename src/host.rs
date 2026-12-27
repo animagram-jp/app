@@ -472,12 +472,12 @@ bit::field! {
 }
 
 bit::composite! {
-    /// host.js::key_flags
+    /// host.js::flags
     ///
     /// ```
     /// # use app::host::js;
     /// # use app::{bit::Composite, host::{Alt, Ctrl, Flags, Meta, PointerButton, Repeat, Shift}};
-    /// let body = js::function("key_flags");
+    /// let body = js::function("flags");
     /// let shifts: Vec<u32> = body
     ///     .split("<< ")
     ///     .skip(1)
@@ -745,21 +745,39 @@ pub enum Unit {
 ///     StyleValue::Number(0.0),
 ///     StyleValue::Text(String::new()),
 /// ];
-/// let tags: BTreeSet<u8> = values
+/// let name = |value: &StyleValue| match value {
+///     StyleValue::Integer(_) => "INTEGER",
+///     StyleValue::Keyword(_) => "KEYWORD",
+///     StyleValue::Length(..) => "LENGTH",
+///     StyleValue::List(_) => "LIST",
+///     StyleValue::Number(_) => "NUMBER",
+///     StyleValue::Text(_) => "TEXT",
+/// };
+/// let identifiers: Vec<(String, u8)> = values
 ///     .iter()
 ///     .map(|value| {
 ///         let mut frame = Vec::new();
 ///         value.encode(&mut frame);
-///         frame[0]
+///         (String::from(name(value)), frame[0])
 ///     })
 ///     .collect();
-/// let cases: BTreeSet<u8> = js::namespace("style_value")
-///     .split("case ")
+/// let body = js::namespace("style_value");
+/// let table = &body[body.find("IDENTIFIER: Object.freeze({\n").unwrap()..];
+/// let js: Vec<(String, u8)> = table[..table.find("\n    }),").unwrap()]
+///     .lines()
 ///     .skip(1)
-///     .map(|rest| rest[..rest.find(':').unwrap()].parse().unwrap())
+///     .map(|line| {
+///         let (name, number) = line.trim().trim_end_matches(',').split_once(": ").unwrap();
+///         (String::from(name), number.parse().unwrap())
+///     })
 ///     .collect();
-/// assert_eq!(tags.len(), values.len());
-/// assert_eq!(tags, cases);
+/// assert_eq!(identifiers, js);
+/// let cases: BTreeSet<&str> = body
+///     .split("case style_value.IDENTIFIER.")
+///     .skip(1)
+///     .map(|rest| &rest[..rest.find(':').unwrap()])
+///     .collect();
+/// assert_eq!(cases, js.iter().map(|(name, _)| name.as_str()).collect());
 /// ```
 #[derive(Clone, PartialEq, Debug)]
 pub enum StyleValue {

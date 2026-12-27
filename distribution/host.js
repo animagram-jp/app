@@ -193,7 +193,7 @@ class Command {
 }
 
 /**
- * Event to app. Mirrors `Input for host::Event`.
+ * Event to app. Mirrors `Input for Event`.
  */
 class Event {
     static IDENTIFIER = Object.freeze({
@@ -235,7 +235,7 @@ class Event {
                 u8.encode(frame, find_number(EVENT_TYPE, event.type));
                 id.encode(frame, event.target.id ?? "");
                 u8.encode(frame, key_number(event));
-                u8.encode(frame, key_flags(event));
+                u8.encode(frame, flags(event));
                 const value = TEXT_ENCODER.encode(event_value(event));
                 const value_max = frame.bytes.length - frame.offset - u16.size - 4 * f32.size - f64.size - u32.size;
                 if (value.length > value_max) {
@@ -251,21 +251,26 @@ class Event {
                 u32.encode(frame, event.pointerId ?? 0);
                 break;
             }
-            case Event.IDENTIFIER.WINDOW_RESIZE:
+            case Event.IDENTIFIER.WINDOW_RESIZE: {
+                const [width_in_px, height_in_px] = fields;
+                f32.encode(frame, width_in_px);
+                f32.encode(frame, height_in_px);
+                break;
+            }
             case Event.IDENTIFIER.WINDOW_SCROLL:
             case Event.IDENTIFIER.VISUAL_VIEWPORT_SCROLL: {
-                const [x, y] = fields;
-                f32.encode(frame, x);
-                f32.encode(frame, y);
+                const [x_in_px, y_in_px] = fields;
+                f32.encode(frame, x_in_px);
+                f32.encode(frame, y_in_px);
                 break;
             }
             case Event.IDENTIFIER.WINDOW_PAGE_HIDE: break;
             case Event.IDENTIFIER.WINDOW_VISIBILITY: u8.encode(frame, find_number(VISIBILITY_STATE, fields[0])); break;
             case Event.IDENTIFIER.WINDOW_FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
             case Event.IDENTIFIER.VISUAL_VIEWPORT_RESIZE: {
-                const [width, height, scale] = fields;
-                f32.encode(frame, width);
-                f32.encode(frame, height);
+                const [width_in_px, height_in_px, scale] = fields;
+                f32.encode(frame, width_in_px);
+                f32.encode(frame, height_in_px);
                 f32.encode(frame, scale);
                 break;
             }
@@ -652,29 +657,37 @@ const id = {
 };
 
 const style_value = {
+    IDENTIFIER: Object.freeze({
+        INTEGER: 1,
+        KEYWORD: 2,
+        LENGTH: 3,
+        LIST: 4,
+        NUMBER: 5,
+        TEXT: 6,
+    }),
     decode(frame) {
-        const tag = u8.decode(frame);
-        switch (tag) {
-            case 1:
+        const identifier = u8.decode(frame);
+        switch (identifier) {
+            case style_value.IDENTIFIER.INTEGER:
                 return String(i32.decode(frame));
-            case 2:
+            case style_value.IDENTIFIER.KEYWORD:
                 return find_name(KEYWORD, u16.decode(frame));
-            case 3: {
+            case style_value.IDENTIFIER.LENGTH: {
                 const value = f32.decode(frame);
                 return `${value}${find_name(UNIT, u8.decode(frame))}`;
             }
-            case 4: {
+            case style_value.IDENTIFIER.LIST: {
                 const count = u8.decode(frame);
                 const parts = [];
                 for (let index = 0; index < count; index++) parts.push(style_value.decode(frame));
                 return parts.join(" ");
             }
-            case 5:
+            case style_value.IDENTIFIER.NUMBER:
                 return String(f32.decode(frame));
-            case 6:
+            case style_value.IDENTIFIER.TEXT:
                 return str.decode(frame);
             default:
-                throw new RangeError(`style value: ${tag}`);
+                throw new RangeError(`style value: ${identifier}`);
         }
     },
 };
@@ -1317,7 +1330,7 @@ function button_number(event) {
     return POINTER_BUTTON_RANK.indexOf(POINTER_BUTTON[event.button]) + 1;
 }
 
-function key_flags(event) {
+function flags(event) {
     return button_number(event)
         | (event.altKey ? 1 << 2 : 0)
         | (event.ctrlKey ? 1 << 3 : 0)
