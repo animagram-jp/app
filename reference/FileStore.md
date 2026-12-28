@@ -9,7 +9,7 @@ translations: none
 
 | 関数 | 引数 | 戻り値 | 意味 |
 |-|-|-|-|
-| open | id: StoreId, create: bool | `impl Future<Output = Result<Self::Handle, FileStoreError>>` | 永続化先からsnapshot / logのハンドルを取得する(非同期。OPFSの取得はPromise)。`create: false`で無ければ`Err(NotFound)`(古いバージョンを探すとき、空のファイルを作らずに済む)。snapshotだけ開けてlogが失敗したときは、snapshotを閉じてから返す。ファイル名は`<name>.<version>.snap` / `<name>.<version>.log`(`StoreId::file`)。実装ごとに書く |
+| open | identifier: Identifier, create: bool | `impl Future<Output = Result<Self::Handle, FileStoreError>>` | 永続化先からsnapshot / logのハンドルを取得する(非同期。OPFSの取得はPromise)。`create: false`で無ければ`Err(NotFound)`(古いバージョンを探すとき、空のファイルを作らずに済む)。snapshotだけ開けてlogが失敗したときは、snapshotを閉じてから返す。ファイル名は`<name>.<version>.snap` / `<name>.<version>.log`(`Identifier::file`)。実装ごとに書く |
 | new | handle: Self::Handle | `Result<Self, FileStoreError>` | ハンドルからsnapshot / logを読み、RAM index(`Index`)を復元する(同期)。デフォルト実装 |
 | issue_id | &mut self | `u32` | 新規idを発行する。デフォルト実装 |
 | pending | &self | `Vec<(u32, Option<Vec<u8>>)>` | 未保存の差分(`Some`はset、`None`はdelete)を取り出す。ハンドルの失効で開き直すとき、旧ストアから差分を持ち出すために使う。デフォルト実装 |
@@ -42,7 +42,7 @@ pub const VERSION: Version;
 
 /// ストアの識別。ファイル名にバージョンを含める(`{name}.{version}.{snap|log}`)。
 /// レイアウトを変えるときはversionを上げ、旧versionのストアを読んで移す。
-pub struct StoreId { pub name: &'static str, pub version: Version }
+pub struct Identifier { pub name: &'static str, pub version: Version }
 
 pub enum File { Snapshot, Log }
 
@@ -86,7 +86,7 @@ pub trait FileStore: Sized {
 }
 
 pub trait Mount: FileStore {
-    fn open(id: StoreId, create: bool) -> impl Future<Output = Result<Self::Handle, FileStoreError>>;
+    fn open(identifier: Identifier, create: bool) -> impl Future<Output = Result<Self::Handle, FileStoreError>>;
     fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>>;
     fn versions(name: &str) -> impl Future<Output = Result<Vec<Version>, FileStoreError>> { /* デフォルト実装 */ }
 }
@@ -129,17 +129,17 @@ pub struct MemoryHandles {
 }
 ```
 
-`Mount::open`は非同期、`new`は同期。`event::store::open`が`S::open(id, true).await`のあと`S::new`を呼び、`Handler::ready`はこれを使う。`Handle`は実装ごとに決まる、`open`の出力と`new`の入力を結ぶ関連型で、`OpfsStore`ではsnapshotとlogの2つのハンドルを束ねた`OpfsHandles`になる。トレイトは静的ディスパッチ(`dyn`は使わない)で使う。
+`Mount::open`は非同期、`new`は同期。`event::store::open`が`S::open(identifier, true).await`のあと`S::new`を呼び、`Handler::ready`はこれを使う。`Handle`は実装ごとに決まる、`open`の出力と`new`の入力を結ぶ関連型で、`OpfsStore`ではsnapshotとlogの2つのハンドルを束ねた`OpfsHandles`になる。トレイトは静的ディスパッチ(`dyn`は使わない)で使う。
 
 | 実装 | 条件 | ハンドルの取得 | 使う場所 |
 |-|-|-|-|
 | `OpfsStore` | feature `file_store` | `Mount::open`(非同期) | ブラウザのdedicated worker agent。`app::Store`は、feature `file_store`が有効でテストでないとき`OpfsStore` |
-| `FsStore` | `cfg(unix)` | 同期の固有メソッド`FsStore::open(root, id, create)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー(`server::Open`経由) |
-| `MemoryStore` | 常に | `MemoryStore::handles(id, create)`と、それを包む`Mount::open` | `app::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
+| `FsStore` | `cfg(unix)` | 同期の固有メソッド`FsStore::open(root, identifier, create)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー(`server::Open`経由) |
+| `MemoryStore` | 常に | `MemoryStore::handles(identifier, create)`と、それを包む`Mount::open` | `app::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
 
-`Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`(テスト)はrootの`read_dir`、`MemoryStore`はテストで保持している名前(テスト以外は空)。`Mount::versions(name)`は、その名前から`StoreId::version_in`で`<name>.<version>.<拡張子>`の`<version>`を`Version`として読み、読めない名前を除いたうえで、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。どの版を開くかは`event::Handler::find`が決める。`Mount::versions`のうちmajorとminorが`id`と同じ版の最大のものを`id`の版と入れ替えて返し、無ければ`id`をそのまま返す。各handlerは`ready`でこれを呼び、返った`StoreId`を保持して`store::open`、`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。
+`Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`(テスト)はrootの`read_dir`、`MemoryStore`はテストで保持している名前(テスト以外は空)。`Mount::versions(name)`は、その名前から`Identifier::version_in`で`<name>.<version>.<拡張子>`の`<version>`を`Version`として読み、読めない名前を除いたうえで、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。どの版を開くかは`event::Handler::find`が決める。`Mount::versions`のうちmajorとminorが`identifier`と同じ版の最大のものを`identifier`の版と入れ替えて返し、無ければ`identifier`をそのまま返す。各handlerは`ready`でこれを呼び、返った`Identifier`を保持して`store::open`、`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。
 
-`MemoryStore::handles`は、テストでは`StoreId`ごとのバイト列をスレッドローカルに保持して共有する。テスト以外では毎回新しい空のハンドルを返し、`create: false`は常に`NotFound`になる。
+`MemoryStore::handles`は、テストでは`Identifier`ごとのバイト列をスレッドローカルに保持して共有する。テスト以外では毎回新しい空のハンドルを返し、`create: false`は常に`NotFound`になる。
 
 # Specification
 
@@ -163,8 +163,8 @@ pub struct MemoryHandles {
     コストは、書き込みが全件コピー分だけ増えること。手順2以降で失敗して再試行を繰り返すと、成功するまでコピーがlogに1回ずつ追記される。
 - logレコードのopは1 = set / 2 = deleteで、0は意図的な欠番。`fletcher32`はゼロ列に対し0を返すため、op 0を割り当てるとゼロ埋め領域が正当なレコード(`set(0, [])`)として解釈されてしまう。0を欠番にすることでゼロ埋めは必ずreplayを停止させる。
 - saveの原子性はレコード粒度(仕様)。クラッシュ時、未確認batchのうち完全に永続化されたレコードまでが次回openで可視になりうる(部分バッチ可視)。`save()`がOkを返していない以上caller視点で未コミットであり、バッチ単位の原子性が必要ならトランザクション境界を握るcaller側で扱う。
-- `issue_id()`はプロセス生存中の単調増加のみを保証する(削除済みidの再発行を許容): `new()`は`memory.keys().max()`から`next_id`を復元するため、削除済みのidは反映されず、再起動を挟むと過去に削除済みのidを再び払い出しうる。これは次の前提により仕様とする: storeのidを独立した外部参照として保持することは無い(idはstore内部で閉じ、他ストアや外部に耐久的な参照として保存されない)。この前提の下では:
-    - 再発行されるidは必ず削除済み(`memory`に生存エントリが無い)ものなので、衝突する相手が存在しない。log上に残る旧set / deleteは`build_memory`が順に適用するため、復元結果も正しい。
+- `issue_id()`はプロセスの実行中の単調増加のみを保証する(削除済みidの再発行を許容): `new()`は`memory.keys().max()`から`next_id`を復元するため、削除済みのidは反映されず、再起動を挟むと過去に削除済みのidを再び払い出しうる。これは次の前提により仕様とする: 要素のidを独立した外部参照として保持することは無い(idはstore内部で閉じ、他ストアや外部に耐久的な参照として保存されない)。この前提の下では:
+    - 再発行されるidは必ず削除済みで、`memory`にそのidの値が無いので、衝突する相手が存在しない。log上に残る旧set / deleteは`build_memory`が順に適用するため、復元結果も正しい。
     - 削除済み最大idのwatermark永続化は不要で、再利用禁止に伴うu32発行回数の生涯上限(2^32-1)も生じない。
     - `save()`がset済みidで`next_id`を押し上げるのは、callerが`issue_id()`を経由せず任意のidで`set()`した場合にもプロセス内単調性を守るための防御で、この仕様と両立する。
     - `replay()`が差分のidで`next_id`を押し上げるのは、開き直す前のstoreが払い出した未保存のidを、開き直したstoreの`issue_id()`が再び払い出さないため。
@@ -307,7 +307,7 @@ whatwg/fs specによれば、`FileSystemSyncAccessHandle`系メソッドが投�
 | `flush(file) -> Result<(), E>` | `flush` | `sync_data`(fdatasync) | fdatasyncはappendによるサイズ変化も永続化対象に含む(POSIX定義)のでlog追記に十分 |
 | `truncate(file, size: u32) -> Result<(), E>` | `truncate_with_u32` | `set_len` | |
 | `close()` | `close`(spec上例外なし) | 何もしない。ファイルは`FsStore`のdropで閉じる | 「closeはfsyncしない」原則の下、flush済みならcloseのエラーは無視できる |
-| `open`(trait外の`Handle`取得) | `Mount::open`: `getFileHandle` + `createSyncAccessHandle`(非同期、排他ロック内蔵) | `FsStore::open(root, id, create)`: `locate`で名前を検査し、`create`なら親ディレクトリを`create_dir_all`で作り、`OpenOptions`(read、write、create)で開く(同期) | 共通化していない |
+| `open`(trait外の`Handle`取得) | `Mount::open`: `getFileHandle` + `createSyncAccessHandle`(非同期、排他ロック内蔵) | `FsStore::open(root, identifier, create)`: `locate`で名前を検査し、`create`なら親ディレクトリを`create_dir_all`で作り、`OpenOptions`(read、write、create)で開く(同期) | 共通化していない |
 
 パスは`<root>/<name>.<version>.{snap|log}`。`name`は`/`区切りの入れ子を許す(`user/42/calendar`は`<root>/user/42/calendar.<version>.log`)。各区間に使えるのはASCII英数字、`_`、`-`だけで、空の名前、先頭の`/`、空の区間、`.`、`..`、それ以外の文字は`InvalidName`になる。
 
@@ -328,7 +328,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | Item | Port | Parameter | Return | Description |
 |-|-|-|-|-|
 | - | `fletcher32` | `&[u8]` | `u32` | チェックサム関数 |
-| `StoreId` | `file` | `&self, extension: &str` | `String` | `{name}.{version}.{extension}`を作る。`{version}`は`stringify(&version)` |
+| `Identifier` | `file` | `&self, extension: &str` | `String` | `{name}.{version}.{extension}`を作る。`{version}`は`stringify(&version)` |
 | `IdSet` | `insert` / `remove` | `id` | `bool` | 昇順を保って挿入、削除する。変化があれば`true` |
 | `Index` | `confirmed` | `&self, log_bytes: &[u8]` | `Result<&[u8], FileStoreError>` | 読み直したlogのうち`log_end`までを返す。長さが`log_end`未満なら`Unknown` |
 | `LogRecord` | `set` | `id: u32, data: Vec<u8>` | `Self` | Setレコードを構築する |
@@ -344,9 +344,9 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | - | `classify` | `context: &str, error: JsValue` | `FileStoreError` | JsValue(DOMException / TypeError想定)をFileStoreErrorに決め打ち分類する(OPFS実装のみ) |
 | - | `classify_get_file_handle` | `context: &str, error: JsValue, create: bool` | `FileStoreError` | `getFileHandle`専用の分類。`DomException`にキャストできなければ(TypeError)`classify()`のUnsupportedではなく`InvalidName`に分類する。`create: false`の`NotFoundError`は`NotFound`に分類する |
 | - | `classify_io` | `context: &str, error: io::Error` | `FileStoreError` | `io::ErrorKind`をFileStoreErrorに分類する(Fs実装のみ) |
-| - | `locate` | `root: &Path, id: StoreId, extension: &str` | `Result<PathBuf, FileStoreError>` | 名前を検査し、ファイルのパスを作る(Fs実装のみ) |
+| - | `locate` | `root: &Path, identifier: Identifier, extension: &str` | `Result<PathBuf, FileStoreError>` | 名前を検査し、ファイルのパスを作る(Fs実装のみ) |
 | `FsStore` | `open_file` | `path: &Path, create: bool` | `Result<std::fs::File, FileStoreError>` | `create`なら親ディレクトリを作り、読み書き用に開く(Fs実装のみ) |
-| `MemoryStore` | `handles` | `id: StoreId, create: bool` | `Result<MemoryHandles, FileStoreError>` | ハンドルを返す。テストでは`StoreId`ごとに共有する |
+| `MemoryStore` | `handles` | `identifier: Identifier, create: bool` | `Result<MemoryHandles, FileStoreError>` | ハンドルを返す。テストでは`Identifier`ごとに共有する |
 | | `ensure_open` | `&self, file: File` | `Result<(), FileStoreError>` | `close`済みなら`InvalidState` |
 
 # Test
@@ -354,7 +354,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 テストは、入力と出力の範囲の広いものを上位に置き、その上位で足りる個別の例示テストは持たない。乱数はseed固定の疑似乱数(`Rng`)で、同じseedは常に同じ入力列になる。
 
 - DocTest(`cargo test --doc`): `issue_id` / `get` / `set` / `delete` / `save` / `discard`の使用例と契約(saveの冪等リトライ、discardのロールバック、setの未確定可視性等)をMemoryStoreで実行する。`open` / `new` / `close` / `compact`は単体例が無意味なため個別DocTestを持たず、`OpfsStore` structのライフサイクル例(open→new→issue_id→set→save→get→compact→close)でカバーする。OPFSはhostで実行できないため、この例だけ`no_run`でコンパイル検証する。
-- MemoryStore: `FileStore`の実装の1つで、テスト専用ではない(`app::Store`は、feature `file_store`が無いかテストのとき`MemoryStore`)。ディスクの代わりに`Vec<u8>`のsnapshot / logを持ち、traitのデフォルト実装をそのまま使う。テストでは`open(id)`が`StoreId`ごとのディスクを共有するので、reopenも再現できる。calendarとcoc7thの`Handler`テスト、サーバーのテストでも使う。故障注入は`FaultInjector`がtraitの層で行うので、MemoryStoreに専用のスイッチは持たない。
+- MemoryStore: `FileStore`の実装の1つで、テスト専用ではない(`app::Store`は、feature `file_store`が無いかテストのとき`MemoryStore`)。ディスクの代わりに`Vec<u8>`のsnapshot / logを持ち、traitのデフォルト実装をそのまま使う。テストでは`open(identifier)`が`Identifier`ごとのディスクを共有するので、reopenも再現できる。calendarとcoc7thの`Handler`テスト、サーバーのテストでも使う。故障注入は`FaultInjector`がtraitの層で行うので、MemoryStoreに専用のスイッチは持たない。
 - Host unit test(`cargo test`): MemoryStoreと純関数。OPFSには触れない。
 - Opfs integration test([CONTRIBUTING.md](../CONTRIBUTING.md)のBrowser test):実OPFS + dedicated worker agent上で、hostと同じシナリオテスト本体を`OpfsStore`で実行する(シナリオはhostが300 seed×80操作、OPFSとFsが6 seed×40操作)。torn断片は、storeをcloseした上でテストがraw SyncAccessHandleを開いてlog末尾に注入し再現する。
 - Fs integration test(`cargo test`、unix):一時ディレクトリの実ファイル上で、hostと同じシナリオテスト本体を`FsStore`で実行する。torn断片は、storeをcloseした上でテストがlogファイルの末尾に直接追記して再現する。
@@ -417,7 +417,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | `admit` / `resolve` | クラッシュ後に許される状態の集合/再試行後に落ち着く状態 |
 | `trace` | 呼び出しを記録して実行する(`FaultInjector`) |
 | `forge` | 注入するエラーを作る |
-| `derive` | 名前と番号からstoreのidを作る |
+| `derive` | 名前と番号からstoreの`Identifier`を作る |
 | `separate` | snapshotとlogを重ねず別々に読む |
 | `count` | 確定済み/未保存のレコード数を数える |
 | `assert` | 呼び出し記録が順序の条件を満たすことを確かめる |
@@ -469,7 +469,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | `open_creates_a_missing_store_only_when_asked` | `create = false`で存在しないstoreは`NotFound`で、作られもしない |
 | `versions_of_a_store_do_not_share_data` | 同名でversionが違うstoreは別ファイル |
 | `the_versions_of_a_store_are_listed_while_one_is_open` | 同名で版の違うstoreを2つ作り、片方を開いたまま`Mount::versions`が両方の版を返す。名前の違うstoreの版は返さない |
-| `a_file_name_gives_the_version_only_for_its_own_store` | `StoreId::version_in`は`StoreId::file`の逆で、別のstoreの名前、版の無い名前、16進6桁でない版からは`None` |
+| `a_file_name_gives_the_version_only_for_its_own_store` | `Identifier::version_in`は`Identifier::file`の逆で、別のstoreの名前、版の無い名前、16進6桁でない版からは`None` |
 | `a_reopened_store_replays_the_pending_diff_exactly` | 再オープンしたstoreに未保存の差分を`replay`すると、元の現在値と未保存の差分が一致し、次の`issue_id`が差分のどのidよりも大きい |
 | `short_reads_and_writes_are_looped_to_completion` | `read_all` / `append`のループ。1回のread / writeを3バイトまでに制限しても、`save` / `compact` / `discard`とreopenの結果が変わらない |
 | `stalled_io_fails_as_unknown_instead_of_looping` | 進捗0を返し続けるread / writeで、`save` / `discard` / `compact`が`Unknown`で失敗し(ループしない)、RAMと未保存の差分が変わらない |

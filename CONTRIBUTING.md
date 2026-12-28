@@ -203,7 +203,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Length, Unit, YEARS, add, sub, shift, diff, days_in_month` | - | カレンダー加減算。 |
 | | | `Youbi, youbi, Format, display` | - | 曜日と、言語別の表示。 |
 | | | `Range, Recurrence` | `crate::bit` | 期間と、その繰り返し。 |
-| file_store.rs | `file_store` | `FileStore, Mount::{open, names, versions}, StoreId, File, Index, FileStoreError` | - | [FileStore.md](./reference/FileStore.md). `Mount`の関数は`Future`を返す。 |
+| file_store.rs | `file_store` | `FileStore, Mount::{open, names, versions}, Identifier, File, Index, FileStoreError` | - | [FileStore.md](./reference/FileStore.md). `Mount`の関数は`Future`を返す。 |
 | | | `OpfsStore, OpfsHandles` | - | feature `file_store`. OPFSの実装。 |
 | | | `FsStore, FsHandles` | - | unixだけ。ファイルシステムの実装。 |
 | | | `MemoryStore, MemoryHandles, MemoryFile` | - | 永続化されない実装。 |
@@ -249,8 +249,8 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | coc7th/page.rs | `coc7th::page` | `Page::{to_dom, from_dom, draw_label}, Header, Dialog, MainSection, Label, INVESTIGATOR_OPTIONS` | `crate::{coc7th, host::{self, dom}, object}` | `Header`, `Dialog`, `MainSection`の位置番号、シート外の見出しの`Label`、`dom::Id`と対応する`Page`。 |
 | coc7th/roll.rs | `coc7th::roll` | `Roll, SuccessLevel, Difficulty, roll_skill, roll_combined` | `crate::coc7th::dice` | ロール種別と成功度。 |
 | | | `BoutOfMadness, MadnessRealTime, MadnessSummary, PhobiaAndMania, Phobia, Mania, FailedCasting, FailedCastingMinor, FailedCastingMajor, FailureOrSuccess, SaneOrInsane, DevelopedOrUndeveloped` | - | ロールの結果の語彙と表。 |
-| coc7th/handler.rs | `coc7th::handler` | `Handler, CHARACTER_STORE` | `crate::{bit, coc7th::{self, import, investigator, page}, event::{self, file, store}, file_store, host, object}` | DOMを操作する、ドメイン固有のステートを持つ`Handler`定義。`Record<Investigator>`のフィールドとhostの`dom::Id`を相互にバルクマッピングして、DOMと内部データを相互変換する。importしたシートは`Handler::set`で`FileStore`に`set`する。storeが無い間はシートを`Handler`が持ち、storeが付いた時に`set`する。storeが無い間は、保存のチェックボックスとimport入力を不活性にする。 |
-| calendar.rs | `calendar` | `Kind, Entry, CalendarError` | `crate::{calendar::appointment, object}` | feature `calendar`. カレンダーアプリ。FileStoreのidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う。 |
+| coc7th/handler.rs | `coc7th::handler` | `Handler, CHARACTER_STORE_IDENTIFIER` | `crate::{bit, coc7th::{self, import, investigator, page}, event::{self, file, store}, file_store, host, object}` | DOMを操作する、ドメイン固有のステートを持つ`Handler`定義。`Record<Investigator>`のフィールドとhostの`dom::Id`を相互にバルクマッピングして、DOMと内部データを相互変換する。importしたシートは`Handler::set`で`FileStore`に`set`する。storeが無い間はシートを`Handler`が持ち、storeが付いた時に`set`する。storeが無い間は、保存のチェックボックスとimport入力を不活性にする。 |
+| calendar.rs | `calendar` | `Kind, Entry, CalendarError` | `crate::{calendar::appointment, object}` | feature `calendar`. カレンダーアプリ。FileStoreの要素のidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う。 |
 | | | `tags, check` | `crate::{calendar::appointment, event::store, file_store, object}` | `tags`は`position`の昇順。0はNoneとして末尾。同値は保存順。 |
 | | | `parse_time, parse_date, YEAR_DAY, MONTH_DAY, HOUR_MINUTE` | `crate::{bit, time}` | 時刻と日付の読み取りと、表示範囲。 |
 | calendar/grid.rs | `calendar::grid` | `Grid, Axis, Day, Month, Cell, Clock, CLOCK, AXES` | `crate::time` | 座標。 |
@@ -259,7 +259,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Field, CardPart` | `crate::host::{self, dom}` | フォームとカードの構成要素。 |
 | calendar/import.rs | `calendar::import` | `import, export, Imported, ImportError` | `crate::{calendar::{self, appointment}, event::store, file_store, object, time}` | `import`はJSONから`Record<Tag>`と`Record<Appointment>`を組み、`export`は`FileStore`からJSONを組む。 |
 | calendar/page.rs | `calendar::page` | `Page::{to_dom, from_dom}, Header, Dialog, StepButton, SurfaceList` | `crate::{calendar::grid, host::dom, object}` | 位置番号と、`dom::Id`と対応する`Page`。 |
-| calendar/handler.rs | `calendar::handler` | `Handler, Band, BandKind, STORE` | `crate::{bit, calendar::{self, appointment, grid, import, page}, event::{self, file, gesture, store}, file_store, host, object, time}` | `Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断は`Handler`が行う。`Handler::set_imported`は、importしたレコードを`Handler::set`で`FileStore`に`set`する。配列(`locations`、`statuses`、`types`、`appointments`)と`identifier`が同じレコードを上書きし、無ければ新規に作る。JSONに無いレコードは残す。同じ`identifier`が別の配列の種別で保存されていれば、何も`set`せずに全体を拒否する。storeが無い間は、保存のチェックボックス、import入力、再読み込みボタンを不活性にする。 |
+| calendar/handler.rs | `calendar::handler` | `Handler, Band, BandKind, STORE_IDENTIFIER` | `crate::{bit, calendar::{self, appointment, grid, import, page}, event::{self, file, gesture, store}, file_store, host, object, time}` | `Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断は`Handler`が行う。`Handler::set_imported`は、importしたレコードを`Handler::set`で`FileStore`に`set`する。配列(`locations`、`statuses`、`types`、`appointments`)と`identifier`が同じレコードを上書きし、無ければ新規に作る。JSONに無いレコードは残す。同じ`identifier`が別の配列の種別で保存されていれば、何も`set`せずに全体を拒否する。storeが無い間は、保存のチェックボックス、import入力、再読み込みボタンを不活性にする。 |
 | server.rs | `server` | `Principal, Action, Resource, authorize` | - | [Server.md](./reference/Server.md). feature `server`. 認可。 |
 | | | `Open` | `crate::file_store` | feature `server`. `root`の下の`FileStore`を開くtrait。 |
 | server/meet.rs | `server::meet` | `Kind, Signal, encode, POLL_SIZE_MAX, MeetError` | `crate::event` | [Meet.md](./reference/Meet.md). feature `meet`. P2Pシグナリングのワイヤ(`Kind` / `Signal`とpollのencode)。 |
@@ -313,7 +313,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 ## ホストAPI依存機能の設計
 
 `async Queue::start`の呼ぶ`Handler::ready` は Futureを返し、
-`OpfsStore::open(id, create).await` のあと `OpfsStore::new` を呼ぶ。
+`OpfsStore::open(identifier, create).await` のあと `OpfsStore::new` を呼ぶ。
 
 この形が使えるのは OPFS が同期ハンドルを返すからであり、一般解ではない。
 接続後も継続的にコールバックが来る WebSocket / WebRTC / WebGPU は外部化し、

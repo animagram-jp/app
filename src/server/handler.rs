@@ -18,7 +18,7 @@ use crate::{
     bit::Zero,
     credential::Key,
     event::{STATUS_CREATED, STATUS_NO_CONTENT, STATUS_OK},
-    file_store::StoreId,
+    file_store,
     server::{
         Open,
         account::{Account, AccountError},
@@ -31,8 +31,8 @@ use crate::{
     },
 };
 
-pub const ACCOUNT_STORE: &str = "account";
-pub const SESSION_STORE: &str = "session";
+pub const ACCOUNT_STORE_NAME: &str = "account";
+pub const SESSION_STORE_NAME: &str = "session";
 
 pub struct Config {
     pub compact_interval_seconds:   NonZeroU64,
@@ -72,8 +72,8 @@ pub struct Handler<S: Open> {
     pub created:   u64,
 }
 
-fn mount<S: Open>(root: &S::Root, id: StoreId) -> Result<S, Error> {
-    S::open(root, id, true).and_then(S::new).map_err(Error::FileStore)
+fn mount<S: Open>(root: &S::Root, identifier: file_store::Identifier) -> Result<S, Error> {
+    S::open(root, identifier, true).and_then(S::new).map_err(Error::FileStore)
 }
 
 fn respond(status: u16, cookie: Option<Cookie>, body: Vec<u8>) -> (Vec<Event>, Vec<Command>) {
@@ -92,11 +92,17 @@ impl<S: Open> Handler<S> {
         allowlist: BTreeSet<String>,
         config: Config,
     ) -> Result<Self, Error> {
-        let mut accounts = mount::<S>(&root, StoreId { name: ACCOUNT_STORE, version: VERSION })
-            .and_then(|store| Account::new(store, &pepper).map_err(Error::Account))?;
+        let mut accounts = mount::<S>(
+            &root,
+            file_store::Identifier { name: ACCOUNT_STORE_NAME, version: VERSION },
+        )
+        .and_then(|store| Account::new(store, &pepper).map_err(Error::Account))?;
         accounts.compact().map_err(Error::Account)?;
-        let mut sessions = mount::<S>(&root, StoreId { name: SESSION_STORE, version: VERSION })
-            .and_then(|store| Session::new(store).map_err(Error::Session))?;
+        let mut sessions = mount::<S>(
+            &root,
+            file_store::Identifier { name: SESSION_STORE_NAME, version: VERSION },
+        )
+        .and_then(|store| Session::new(store).map_err(Error::Session))?;
         sessions.compact().map_err(Error::Session)?;
         Ok(Self {
             account: accounts,
@@ -141,11 +147,11 @@ impl<S: Open> Handler<S> {
     fn collection(&mut self, user: u32, store: &str) -> Result<&mut Collection<S>, Error> {
         let key = (user, store.to_string());
         if !self.by_user_store.contains_key(&key) {
-            let id = StoreId {
+            let identifier = file_store::Identifier {
                 name:    Box::leak(format!("user/{user}/{store}").into_boxed_str()),
                 version: VERSION,
             };
-            let mut collection = mount::<S>(&self.root, id)
+            let mut collection = mount::<S>(&self.root, identifier)
                 .and_then(|store| Collection::new(store).map_err(Error::Sync))?;
             collection.compact().map_err(Error::Sync)?;
             self.by_user_store.insert(key.clone(), collection);

@@ -383,12 +383,12 @@ fn append(
 }
 
 #[derive(Clone, Copy)]
-pub struct StoreId {
+pub struct Identifier {
     pub name:    &'static str,
     pub version: Version,
 }
 
-impl StoreId {
+impl Identifier {
     pub fn file(&self, extension: &str) -> String {
         format!("{}.{}.{}", self.name, stringify(&self.version), extension)
     }
@@ -412,9 +412,9 @@ pub trait FileStore: Sized {
     fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError>;
     fn close(&self);
 
-    /// `next_id` is restored from the highest *live* id, so ids of deleted
-    /// entries can be issued again after a restart. Accepted by design:
-    /// store ids should be never held as independent external references
+    /// `next_id` is restored from the highest id in `memory`, so ids of
+    /// deleted elements can be issued again after a restart. Accepted by
+    /// design: ids are never held as independent external references
     fn new(handle: Self::Handle) -> Result<Self, FileStoreError> {
         let mut store = Self::from_handle(handle);
         let snapshot_bytes = read_all(&store, File::Snapshot)?;
@@ -435,7 +435,7 @@ pub trait FileStore: Sized {
     }
 
     /// Issue a fresh id, monotonically increasing for the lifetime of this
-    /// process. Across restarts, ids of deleted entries may come out again
+    /// process. Across restarts, ids of deleted elements may come out again
     /// (see [`OpfsStore::new`]).
     ///
     /// ```
@@ -644,7 +644,7 @@ pub trait FileStore: Sized {
     ///
     /// The new snapshot is a full image of the committed state, and rewriting the
     /// snapshot destroys the old one. The log only holds the diff since the last
-    /// compact, so ids that live only in the old snapshot would be lost if the
+    /// compact, so elements held only by the old snapshot would be lost if the
     /// rewrite died halfway. Hence the order — a complete copy of the
     /// committed state goes into the log *before* the snapshot is touched:
     ///
@@ -711,7 +711,7 @@ pub trait FileStore: Sized {
 /// dedicated classifier (see `classify_get_file_handle`).
 pub trait Mount: FileStore {
     fn open(
-        id: StoreId,
+        identifier: Identifier,
         create: bool,
     ) -> impl Future<Output = Result<Self::Handle, FileStoreError>>;
 
@@ -721,7 +721,7 @@ pub trait Mount: FileStore {
         async move {
             let names = Self::names().await?;
             let mut versions: Vec<Version> =
-                names.iter().filter_map(|file| StoreId::version_in(name, file)).collect();
+                names.iter().filter_map(|file| Identifier::version_in(name, file)).collect();
             versions.sort();
             versions.dedup();
             Ok(versions)
@@ -812,10 +812,10 @@ pub struct OpfsHandles {
 /// # async fn example() -> Result<(), app::file_store::FileStoreError> {
 /// use app::{
 ///     VERSION,
-///     file_store::{FileStore, Mount, OpfsStore, StoreId},
+///     file_store::{FileStore, Identifier, Mount, OpfsStore},
 /// };
 ///
-/// let mut store = OpfsStore::open(StoreId { name: "tenant", version: VERSION }, true).await.and_then(OpfsStore::new)?;
+/// let mut store = OpfsStore::open(Identifier { name: "tenant", version: VERSION }, true).await.and_then(OpfsStore::new)?;
 /// let id = store.issue_id();
 /// store.set(id, b"payload".to_vec());
 /// store.save()?;                                  // durable from here
@@ -891,13 +891,13 @@ impl FileStore for OpfsStore {
 
 #[cfg(feature = "file_store")]
 impl Mount for OpfsStore {
-    async fn open(id: StoreId, create: bool) -> Result<OpfsHandles, FileStoreError> {
+    async fn open(identifier: Identifier, create: bool) -> Result<OpfsHandles, FileStoreError> {
         let dir = directory().await?;
         let options = FileSystemGetFileOptions::new();
         options.set_create(create);
 
-        let snapshot = open(&dir, &id.file("snap"), &options, create).await?;
-        let log = match open(&dir, &id.file("log"), &options, create).await {
+        let snapshot = open(&dir, &identifier.file("snap"), &options, create).await?;
+        let log = match open(&dir, &identifier.file("log"), &options, create).await {
             Ok(log) => log,
             Err(error) => {
                 snapshot.close();
@@ -981,8 +981,8 @@ fn classify_io(context: &str, error: io::Error) -> FileStoreError {
 }
 
 #[cfg(unix)]
-fn locate(root: &Path, id: StoreId, extension: &str) -> Result<PathBuf, FileStoreError> {
-    let name = id.name;
+fn locate(root: &Path, identifier: Identifier, extension: &str) -> Result<PathBuf, FileStoreError> {
+    let name = identifier.name;
     let valid = !name.is_empty()
         && !name.starts_with('/')
         && name.split('/').all(|segment| {
@@ -996,7 +996,7 @@ fn locate(root: &Path, id: StoreId, extension: &str) -> Result<PathBuf, FileStor
     if !valid {
         return Err(FileStoreError::InvalidName(format!("store name: {name}")));
     }
-    Ok(root.join(id.file(extension)))
+    Ok(root.join(identifier.file(extension)))
 }
 
 #[cfg(unix)]
@@ -1014,9 +1014,13 @@ pub struct FsStore {
 
 #[cfg(unix)]
 impl FsStore {
-    pub fn open(root: &Path, id: StoreId, create: bool) -> Result<FsHandles, FileStoreError> {
-        let snapshot = Self::open_file(&locate(root, id, "snap")?, create)?;
-        let log = Self::open_file(&locate(root, id, "log")?, create)?;
+    pub fn open(
+        root: &Path,
+        identifier: Identifier,
+        create: bool,
+    ) -> Result<FsHandles, FileStoreError> {
+        let snapshot = Self::open_file(&locate(root, identifier, "snap")?, create)?;
+        let log = Self::open_file(&locate(root, identifier, "log")?, create)?;
         Ok(FsHandles { snapshot, log })
     }
 
@@ -1088,8 +1092,11 @@ thread_local! {
 
 #[cfg(all(test, unix))]
 impl Mount for FsStore {
-    fn open(id: StoreId, create: bool) -> impl Future<Output = Result<FsHandles, FileStoreError>> {
-        ready(ROOT.with(|root| Self::open(root.borrow().as_ref().unwrap(), id, create)))
+    fn open(
+        identifier: Identifier,
+        create: bool,
+    ) -> impl Future<Output = Result<FsHandles, FileStoreError>> {
+        ready(ROOT.with(|root| Self::open(root.borrow().as_ref().unwrap(), identifier, create)))
     }
 
     fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
@@ -1188,8 +1195,8 @@ impl FileStore for MemoryStore {
 }
 
 impl MemoryStore {
-    pub fn handles(id: StoreId, create: bool) -> Result<MemoryHandles, FileStoreError> {
-        let key = id.file("mem");
+    pub fn handles(identifier: Identifier, create: bool) -> Result<MemoryHandles, FileStoreError> {
+        let key = identifier.file("mem");
         #[cfg(test)]
         let handles = DISKS.with(|disks| {
             let mut disks = disks.borrow_mut();
@@ -1207,10 +1214,10 @@ impl MemoryStore {
 
 impl Mount for MemoryStore {
     fn open(
-        id: StoreId,
+        identifier: Identifier,
         create: bool,
     ) -> impl Future<Output = Result<MemoryHandles, FileStoreError>> {
-        ready(Self::handles(id, create))
+        ready(Self::handles(identifier, create))
     }
 
     fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
@@ -1383,10 +1390,10 @@ pub mod cases {
 
     impl<S: Mount> Mount for FaultInjector<S> {
         fn open(
-            id: StoreId,
+            identifier: Identifier,
             create: bool,
         ) -> impl Future<Output = Result<S::Handle, FileStoreError>> {
-            S::open(id, create)
+            S::open(identifier, create)
         }
 
         fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
@@ -1468,8 +1475,8 @@ pub mod cases {
         }
     }
 
-    fn derive_id(name: &str, number: usize) -> StoreId {
-        StoreId {
+    fn derive_identifier(name: &str, number: usize) -> Identifier {
+        Identifier {
             name:    Box::leak(format!("{name}_{number}").into_boxed_str()),
             version: VERSION,
         }
@@ -1486,8 +1493,8 @@ pub mod cases {
     /// # i/o helpers and the single-writer premise
     /// `read_all` / `append` must loop on short reads and writes.
     pub async fn trickle_io<S: Mount>(name: &str) {
-        let id = derive_id(name, 0);
-        let (mut store, layout) = arrange::<S>(id, false).await;
+        let identifier = derive_identifier(name, 0);
+        let (mut store, layout) = arrange::<S>(identifier, false).await;
         store.chunk.set(Some(3));
         store.save().unwrap();
         store.compact().unwrap();
@@ -1496,7 +1503,7 @@ pub mod cases {
         store.chunk.set(None);
         store.close();
 
-        let reopened = store::open::<S>(id).await.unwrap();
+        let reopened = store::open::<S>(identifier).await.unwrap();
         assert_eq!(snapshot(&reopened), layout.current);
         reopened.close();
     }
@@ -1504,8 +1511,8 @@ pub mod cases {
     /// A read or write that reports no progress ends in `Unknown`, never in
     /// a loop, and leaves RAM and the pending diff alone.
     pub async fn stall_io<S: Mount>(name: &str) {
-        let id = derive_id(name, 0);
-        let (mut store, layout) = arrange::<S>(id, false).await;
+        let identifier = derive_identifier(name, 0);
+        let (mut store, layout) = arrange::<S>(identifier, false).await;
         store.stall.set(true);
         for method in [Method::Save, Method::Discard, Method::Compact] {
             let result = invoke(method, &mut store);
@@ -1517,7 +1524,7 @@ pub mod cases {
         store.save().unwrap();
         store.close();
 
-        let reopened = store::open::<S>(id).await.unwrap();
+        let reopened = store::open::<S>(identifier).await.unwrap();
         assert_eq!(snapshot(&reopened), layout.current);
         reopened.close();
     }
@@ -1526,7 +1533,7 @@ pub mod cases {
     /// method reports that and none of them repairs it by extending the file
     /// (which would zero-fill) or by writing anything else.
     pub async fn shrink_log<S: Mount>(name: &str) {
-        let (mut store, layout) = arrange::<S>(derive_id(name, 0), false).await;
+        let (mut store, layout) = arrange::<S>(derive_identifier(name, 0), false).await;
         let log_end = store.index().log_end;
         assert!(log_end > 0);
         store.truncate(File::Log, log_end - 1).unwrap();
@@ -1612,8 +1619,8 @@ pub mod cases {
         }
     }
 
-    async fn arrange<S: Mount>(id: StoreId, ghost: bool) -> (FaultInjector<S>, Layout) {
-        let mut store = store::open::<FaultInjector<S>>(id).await.unwrap();
+    async fn arrange<S: Mount>(identifier: Identifier, ghost: bool) -> (FaultInjector<S>, Layout) {
+        let mut store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
         apply(&mut store, &[LogRecord::set(1, b"s1".to_vec()), LogRecord::set(2, b"s2".to_vec())]);
         store.save().unwrap();
         store.compact().unwrap();
@@ -1677,14 +1684,14 @@ pub mod cases {
     }
 
     async fn verify<S: Mount>(
-        id: StoreId,
+        identifier: Identifier,
         method: Method,
         site: (usize, Hit),
         afterwards: Afterwards,
         ghost: bool,
     ) {
         let context = format!("{method:?} (ghost {ghost}) fault {site:?} then {afterwards:?}");
-        let (mut store, layout) = arrange::<S>(id, ghost).await;
+        let (mut store, layout) = arrange::<S>(identifier, ghost).await;
         store.calls.borrow_mut().clear();
         store.at.set(Some(site));
         let result = invoke(method, &mut store);
@@ -1710,7 +1717,7 @@ pub mod cases {
         }
         store.close();
 
-        let reopened = store::open::<S>(id).await.unwrap();
+        let reopened = store::open::<S>(identifier).await.unwrap();
         let seen = snapshot(&reopened);
         reopened.close();
         match afterwards {
@@ -1769,7 +1776,7 @@ pub mod cases {
         let mut number = 0;
         for &ghost in ghosts {
             number += 1;
-            let (mut dry, _) = arrange::<S>(derive_id(name, number), ghost).await;
+            let (mut dry, _) = arrange::<S>(derive_identifier(name, number), ghost).await;
             dry.calls.borrow_mut().clear();
             invoke(method, &mut dry).unwrap();
             let calls = dry.calls.take();
@@ -1782,7 +1789,8 @@ pub mod cases {
                         continue;
                     }
                     number += 1;
-                    verify::<S>(derive_id(name, number), method, site, afterwards, ghost).await;
+                    verify::<S>(derive_identifier(name, number), method, site, afterwards, ghost)
+                        .await;
                 }
             }
         }
@@ -1833,14 +1841,19 @@ pub mod cases {
         }
     }
 
-    pub async fn walk<S: Mount>(name: &str, seeds: u64, steps: usize, tear: impl AsyncFn(StoreId)) {
+    pub async fn walk<S: Mount>(
+        name: &str,
+        seeds: u64,
+        steps: usize,
+        tear: impl AsyncFn(Identifier),
+    ) {
         for seed in 0..seeds {
             let mut rng = Rng::new(seed);
-            let id = StoreId {
+            let identifier = Identifier {
                 name:    Box::leak(format!("{name}_{seed}").into_boxed_str()),
                 version: VERSION,
             };
-            let mut store = store::open::<FaultInjector<S>>(id).await.unwrap();
+            let mut store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
             let mut model = Model::reopen(snapshot(&store), Vec::new());
             for step in 0..steps {
                 let context = format!("seed {seed} step {step}");
@@ -1933,9 +1946,9 @@ pub mod cases {
                     _ => {
                         store.close();
                         if rng.chance(30) {
-                            tear(id).await;
+                            tear(identifier).await;
                         }
-                        store = store::open::<FaultInjector<S>>(id).await.unwrap();
+                        store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
                         model = Model::reopen(model.committed, model.ghost);
                     }
                 }
@@ -1947,17 +1960,21 @@ pub mod cases {
 
     /// # recorded behavior
     pub async fn list_versions<S: Mount>(name: &'static str) {
-        let ids = [
-            StoreId { name, version: Version([255, 0, 0]) },
-            StoreId { name, version: Version([0, 1, 0]) },
+        let identifiers = [
+            Identifier { name, version: Version([255, 0, 0]) },
+            Identifier { name, version: Version([0, 1, 0]) },
         ];
-        store::open::<S>(ids[0]).await.unwrap().close();
-        let held = store::open::<S>(ids[1]).await.unwrap();
+        store::open::<S>(identifiers[0]).await.unwrap().close();
+        let held = store::open::<S>(identifiers[1]).await.unwrap();
 
-        assert_eq!(S::versions(name).await.unwrap(), ids.map(|id| id.version));
+        assert_eq!(S::versions(name).await.unwrap(), identifiers.map(|i| i.version));
         assert!(S::versions(&name[1..]).await.unwrap().is_empty());
         let names = S::names().await.unwrap();
-        assert!(names.iter().any(|file| StoreId::version_in(name, file) == Some(ids[1].version)));
+        assert!(
+            names
+                .iter()
+                .any(|file| Identifier::version_in(name, file) == Some(identifiers[1].version))
+        );
         assert!(names.is_sorted());
 
         held.close();
@@ -1966,8 +1983,8 @@ pub mod cases {
     /// `compact` has no delta path, so a snapshot nobody touched is still
     /// truncated and rewritten in full.
     pub async fn pin_compact_rewrite<S: Mount>(name: &'static str) {
-        let id = derive_id(name, 0);
-        let mut store = store::open::<FaultInjector<S>>(id).await.unwrap();
+        let identifier = derive_identifier(name, 0);
+        let mut store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
 
         // 1. ids 1..=100 compacted: the snapshot holds them, the log is empty.
         for _ in 1..=100 {
@@ -2018,7 +2035,7 @@ pub mod cases {
         assert!(log.is_empty());
         store.close();
 
-        let reopened = store::open::<S>(id).await.unwrap();
+        let reopened = store::open::<S>(identifier).await.unwrap();
         assert_eq!(snapshot(&reopened).len(), 102);
         reopened.close();
     }
@@ -2044,8 +2061,8 @@ mod memory_tests {
         records.iter().flat_map(|record| record.to_bytes()).collect()
     }
 
-    async fn tear_log(id: StoreId) {
-        let disk = MemoryStore::open(id, true).await.unwrap();
+    async fn tear_log(identifier: Identifier) {
+        let disk = MemoryStore::open(identifier, true).await.unwrap();
         disk.log.0.borrow_mut().bytes.extend_from_slice(&sever_record());
     }
 
@@ -2151,21 +2168,21 @@ mod memory_tests {
     /// # open
     #[test]
     fn open_creates_a_missing_store_only_when_asked() {
-        let id = StoreId { name: "absent", version: Version([7, 0, 0]) };
+        let identifier = Identifier { name: "absent", version: Version([7, 0, 0]) };
         for _ in 0..2 {
             assert!(matches!(
-                block_on(MemoryStore::open(id, false)),
+                block_on(MemoryStore::open(identifier, false)),
                 Err(FileStoreError::NotFound(_))
             ));
         }
-        assert!(block_on(MemoryStore::open(id, true)).is_ok());
-        assert!(block_on(MemoryStore::open(id, false)).is_ok());
+        assert!(block_on(MemoryStore::open(identifier, true)).is_ok());
+        assert!(block_on(MemoryStore::open(identifier, false)).is_ok());
     }
 
     #[test]
     fn versions_of_a_store_do_not_share_data() {
-        let first = StoreId { name: "versions", version: Version([1, 0, 0]) };
-        let second = StoreId { name: "versions", version: Version([0, 1, 0]) };
+        let first = Identifier { name: "versions", version: Version([1, 0, 0]) };
+        let second = Identifier { name: "versions", version: Version([0, 1, 0]) };
         assert_eq!(second.file("snap"), "versions.000100.snap");
         assert_eq!(first.file("log"), "versions.000001.log");
 
@@ -2253,17 +2270,20 @@ mod memory_tests {
     #[test]
     fn a_file_name_gives_the_version_only_for_its_own_store() {
         let version = Version([12, 0, 0]);
-        assert_eq!(StoreId::version_in("calendar", "calendar.00000c.snap"), Some(version));
-        assert_eq!(StoreId::version_in("calendar", "calendar.00000c.log"), Some(version));
-        assert_eq!(StoreId::version_in("calendar", "calendar_2.00000c.snap"), None);
-        assert_eq!(StoreId::version_in("calendar", "calendar.snap"), None);
-        assert_eq!(StoreId::version_in("calendar", "calendar"), None);
-        assert_eq!(StoreId::version_in("calendar", "investigators.00000c.snap"), None);
-        assert_eq!(StoreId::version_in("calendar", "calendar.0.5.snap"), None);
-        assert_eq!(StoreId::version_in("calendar", "calendar.0000c.snap"), None);
-        assert_eq!(StoreId::version_in("calendar", "calendar.000000c.snap"), None);
-        let id = StoreId { name: "calendar", version };
-        assert_eq!(StoreId::version_in(id.name, &id.file("snap")), Some(id.version));
+        assert_eq!(Identifier::version_in("calendar", "calendar.00000c.snap"), Some(version));
+        assert_eq!(Identifier::version_in("calendar", "calendar.00000c.log"), Some(version));
+        assert_eq!(Identifier::version_in("calendar", "calendar_2.00000c.snap"), None);
+        assert_eq!(Identifier::version_in("calendar", "calendar.snap"), None);
+        assert_eq!(Identifier::version_in("calendar", "calendar"), None);
+        assert_eq!(Identifier::version_in("calendar", "investigators.00000c.snap"), None);
+        assert_eq!(Identifier::version_in("calendar", "calendar.0.5.snap"), None);
+        assert_eq!(Identifier::version_in("calendar", "calendar.0000c.snap"), None);
+        assert_eq!(Identifier::version_in("calendar", "calendar.000000c.snap"), None);
+        let identifier = Identifier { name: "calendar", version };
+        assert_eq!(
+            Identifier::version_in(identifier.name, &identifier.file("snap")),
+            Some(identifier.version)
+        );
     }
 }
 
@@ -2282,12 +2302,13 @@ mod opfs_tests {
     /// Append raw torn bytes (half a record header) to an OPFS file — exactly
     /// the artifact a crash mid-save leaves behind. The store must be closed
     /// first: the SyncAccessHandle lock is exclusive.
-    async fn tear_log(id: StoreId) {
+    async fn tear_log(identifier: Identifier) {
         let worker: WorkerGlobalScope = js_sys::global().dyn_into().unwrap();
         let root = JsFuture::from(worker.navigator().storage().get_directory()).await.unwrap();
         let dir = root.unchecked_ref::<FileSystemDirectoryHandle>();
-        let handle =
-            open(dir, &id.file("log"), &FileSystemGetFileOptions::new(), false).await.unwrap();
+        let handle = open(dir, &identifier.file("log"), &FileSystemGetFileOptions::new(), false)
+            .await
+            .unwrap();
         let size = handle.get_size().unwrap() as u32;
         handle.write_with_u8_array_and_options(&sever_record(), &options_at(size)).unwrap();
         handle.flush().unwrap();
@@ -2297,8 +2318,11 @@ mod opfs_tests {
     /// # open
     #[wasm_bindgen_test]
     async fn open_creates_a_missing_store_only_when_asked() {
-        let id = StoreId { name: "opfs_never_created", version: Version([9, 0, 0]) };
-        assert!(matches!(OpfsStore::open(id, false).await, Err(FileStoreError::NotFound(_))));
+        let identifier = Identifier { name: "opfs_never_created", version: Version([9, 0, 0]) };
+        assert!(matches!(
+            OpfsStore::open(identifier, false).await,
+            Err(FileStoreError::NotFound(_))
+        ));
     }
 
     /// # i/o helpers and the single-writer premise
@@ -2338,22 +2362,22 @@ mod opfs_tests {
     /// # close
     #[wasm_bindgen_test]
     async fn a_reopened_store_inherits_the_pending_diff_of_a_closed_one() {
-        let id = StoreId { name: "opfs_lost", version: VERSION };
+        let identifier = Identifier { name: "opfs_lost", version: VERSION };
         let kept = format!("kept {}", js_sys::Date::now());
-        let mut store = store::open::<OpfsStore>(id).await.unwrap();
+        let mut store = store::open::<OpfsStore>(identifier).await.unwrap();
         store.set(1, kept.clone().into_bytes());
         let diff = store.pending();
 
-        assert!(OpfsStore::open(id, true).await.is_err());
+        assert!(OpfsStore::open(identifier, true).await.is_err());
         store.close();
         assert!(matches!(store.save(), Err(FileStoreError::InvalidState(_))));
 
-        let mut reopened = store::open::<OpfsStore>(id).await.unwrap();
+        let mut reopened = store::open::<OpfsStore>(identifier).await.unwrap();
         reopened.replay(diff);
         reopened.save().unwrap();
         reopened.close();
 
-        let again = store::open::<OpfsStore>(id).await.unwrap();
+        let again = store::open::<OpfsStore>(identifier).await.unwrap();
         assert_eq!(again.get(1), Some(kept.as_bytes()));
         again.close();
     }
@@ -2400,9 +2424,10 @@ mod fs_tests {
         }
     }
 
-    async fn tear_log(id: StoreId) {
+    async fn tear_log(identifier: Identifier) {
         let path =
-            locate(ROOT.with(|root| root.borrow().clone()).unwrap().as_path(), id, "log").unwrap();
+            locate(ROOT.with(|root| root.borrow().clone()).unwrap().as_path(), identifier, "log")
+                .unwrap();
         let file = OpenOptions::new().append(true).open(path).unwrap();
         let size = file.metadata().unwrap().len();
         file.write_at(&sever_record(), size).unwrap();
@@ -2412,10 +2437,13 @@ mod fs_tests {
     #[test]
     fn open_creates_a_missing_store_only_when_asked() {
         let root = Root::new("missing");
-        let id = StoreId { name: "never_created", version: Version([9, 0, 0]) };
-        assert!(matches!(FsStore::open(&root.0, id, false), Err(FileStoreError::NotFound(_))));
-        assert!(FsStore::open(&root.0, id, true).is_ok());
-        assert!(FsStore::open(&root.0, id, false).is_ok());
+        let identifier = Identifier { name: "never_created", version: Version([9, 0, 0]) };
+        assert!(matches!(
+            FsStore::open(&root.0, identifier, false),
+            Err(FileStoreError::NotFound(_))
+        ));
+        assert!(FsStore::open(&root.0, identifier, true).is_ok());
+        assert!(FsStore::open(&root.0, identifier, false).is_ok());
         assert!(root.0.join("never_created.000009.snap").is_file());
         assert!(root.0.join("never_created.000009.log").is_file());
     }
@@ -2423,7 +2451,7 @@ mod fs_tests {
     #[test]
     fn open_accepts_nested_names_and_rejects_invalid_ones() {
         let root = Root::new("names");
-        let nested = StoreId { name: "user/42/calendar", version: Version([1, 0, 0]) };
+        let nested = Identifier { name: "user/42/calendar", version: Version([1, 0, 0]) };
         let mut store = block_on(store::open::<FsStore>(nested)).unwrap();
         store.set(1, b"n".to_vec());
         store.save().unwrap();
@@ -2431,9 +2459,12 @@ mod fs_tests {
         assert_eq!(block_on(store::open::<FsStore>(nested)).unwrap().get(1), Some(&b"n"[..]));
 
         for name in ["", "/etc", "a/../b", "./a", "a//b", "a b", "a.b", "日本"] {
-            let id = StoreId { name, version: Version([1, 0, 0]) };
+            let identifier = Identifier { name, version: Version([1, 0, 0]) };
             assert!(
-                matches!(FsStore::open(&root.0, id, true), Err(FileStoreError::InvalidName(_))),
+                matches!(
+                    FsStore::open(&root.0, identifier, true),
+                    Err(FileStoreError::InvalidName(_))
+                ),
                 "{name:?}"
             );
         }
@@ -2442,8 +2473,8 @@ mod fs_tests {
     #[test]
     fn a_reopened_store_replays_the_log_and_cuts_a_torn_tail() {
         let _root = Root::new("reopen");
-        let id = StoreId { name: "tenant", version: VERSION };
-        let mut store = block_on(store::open::<FsStore>(id)).unwrap();
+        let identifier = Identifier { name: "tenant", version: VERSION };
+        let mut store = block_on(store::open::<FsStore>(identifier)).unwrap();
         let first = store.issue_id();
         store.set(first, b"payload".to_vec());
         store.save().unwrap();
@@ -2453,8 +2484,8 @@ mod fs_tests {
         store.close();
         drop(store);
 
-        block_on(tear_log(id));
-        let mut reopened = block_on(store::open::<FsStore>(id)).unwrap();
+        block_on(tear_log(identifier));
+        let mut reopened = block_on(store::open::<FsStore>(identifier)).unwrap();
         assert_eq!(reopened.get(first), Some(&b"payload"[..]));
         assert_eq!(reopened.get(first + 1), Some(&b"second"[..]));
         let torn = reopened.size(File::Log).unwrap();
@@ -2464,7 +2495,7 @@ mod fs_tests {
         assert_eq!(reopened.size(File::Log).unwrap(), torn - sever_record().len() as u32 + record);
         drop(reopened);
 
-        let again = block_on(store::open::<FsStore>(id)).unwrap();
+        let again = block_on(store::open::<FsStore>(identifier)).unwrap();
         assert_eq!(snapshot(&again).len(), 3);
     }
 

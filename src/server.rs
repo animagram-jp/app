@@ -19,6 +19,18 @@ pub mod queue;
 pub mod session;
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+use alloc::string::String;
+#[cfg(all(feature = "server", unix))]
+use std::path::PathBuf;
+
+#[cfg(all(feature = "server", unix))]
+use crate::file_store::FsStore;
+#[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
+use crate::file_store::MemoryStore;
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+use crate::file_store::{self, FileStore, FileStoreError};
+
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Principal {
     pub user:   u32,
@@ -34,7 +46,7 @@ pub enum Action {
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub enum Resource {
     Account(u32),
-    Store { user: u32, name: alloc::string::String },
+    Store { user: u32, name: String },
     Peer(u64),
 }
 
@@ -45,38 +57,38 @@ pub fn authorize(principal: &Principal, action: Action, resource: &Resource) -> 
 }
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-pub trait Open: crate::file_store::FileStore {
+pub trait Open: FileStore {
     type Root;
 
     fn open(
         root: &Self::Root,
-        id: crate::file_store::StoreId,
+        identifier: file_store::Identifier,
         create: bool,
-    ) -> Result<Self::Handle, crate::file_store::FileStoreError>;
+    ) -> Result<Self::Handle, FileStoreError>;
 }
 
 #[cfg(all(feature = "server", unix))]
-impl Open for crate::file_store::FsStore {
-    type Root = std::path::PathBuf;
+impl Open for FsStore {
+    type Root = PathBuf;
 
     fn open(
         root: &Self::Root,
-        id: crate::file_store::StoreId,
+        identifier: file_store::Identifier,
         create: bool,
-    ) -> Result<Self::Handle, crate::file_store::FileStoreError> {
-        Self::open(root, id, create)
+    ) -> Result<Self::Handle, FileStoreError> {
+        Self::open(root, identifier, create)
     }
 }
 
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
-impl Open for crate::file_store::MemoryStore {
+impl Open for MemoryStore {
     type Root = ();
 
     fn open(
         _: &Self::Root,
-        id: crate::file_store::StoreId,
+        identifier: file_store::Identifier,
         create: bool,
-    ) -> Result<Self::Handle, crate::file_store::FileStoreError> {
-        Self::handles(id, create)
+    ) -> Result<Self::Handle, FileStoreError> {
+        Self::handles(identifier, create)
     }
 }

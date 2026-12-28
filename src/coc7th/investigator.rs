@@ -3395,7 +3395,7 @@ mod record_tests {
     use super::*;
     use crate::{
         Rng,
-        coc7th::handler::CHARACTER_STORE,
+        coc7th::handler::CHARACTER_STORE_IDENTIFIER,
         digest,
         object::{Identifier, Record},
         parse,
@@ -3436,7 +3436,7 @@ mod record_tests {
     fn the_stored_layout_is_frozen_for_the_store_version() {
         let mut record = Record::new(sample());
         record.head.set(Identifier::from(7u128.to_le_bytes()));
-        let [_, minor, major] = CHARACTER_STORE.version.0;
+        let [_, minor, major] = CHARACTER_STORE_IDENTIFIER.version.0;
         assert_eq!(
             ([major, minor], record.to_bytes().len(), digest(&record.to_bytes())),
             ([0, 0], 435, 15_916_452_930_583_874_551)

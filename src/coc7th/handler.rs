@@ -18,17 +18,18 @@ use crate::{
         self, Event, FileEvent, Handler as _, Keyring, Opened, file,
         store::{self, Persistence},
     },
-    file_store::{FileStore, Mount, StoreId},
+    file_store::{self, FileStore, Mount},
     host::{Attribute, Command, ElementEvent, EventType},
     object::{self, Form, Identifier, List, Preservation, Record, Toast, ToastPart},
 };
 
-pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: VERSION };
+pub(super) const CHARACTER_STORE_IDENTIFIER: file_store::Identifier =
+    file_store::Identifier { name: "investigators", version: VERSION };
 const INVESTIGATOR_LIST: List =
     List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
 
 pub struct Handler<S: FileStore> {
-    color_scheme:  ColorScheme,
+    color_scheme:     ColorScheme,
     dialog: Option<
         object::Dialog<
             Entry,
@@ -37,17 +38,17 @@ pub struct Handler<S: FileStore> {
             { Dialog::Cancel.number()[0] },
         >,
     >,
-    keyring:       Keyring,
-    language:      Language,
-    read:          file::Read,
-    toast:         Toast,
-    investigator:  Record<Investigator>,
-    pub now_in_ms: u64,
-    investigators: Option<S>,
-    preservation:  Preservation<{ Header::Preservation.number()[0] }>,
-    lost:          Vec<(u32, Option<Vec<u8>>)>,
-    startup:       Vec<Error>,
-    id:            StoreId,
+    keyring:          Keyring,
+    language:         Language,
+    read:             file::Read,
+    toast:            Toast,
+    investigator:     Record<Investigator>,
+    pub now_in_ms:    u64,
+    investigators:    Option<S>,
+    preservation:     Preservation<{ Header::Preservation.number()[0] }>,
+    lost:             Vec<(u32, Option<Vec<u8>>)>,
+    startup:          Vec<Error>,
+    store_identifier: file_store::Identifier,
 }
 
 impl<S: FileStore> Handler<S> {
@@ -65,7 +66,7 @@ impl<S: FileStore> Handler<S> {
                 (vec![], commands)
             }
             Err(error) => {
-                let (events, mut commands) = store::failed(self.id, error);
+                let (events, mut commands) = store::failed(self.store_identifier, error);
                 commands.extend(self.preservation.mark(Persistence::Unsaved));
                 (events, commands)
             }
@@ -223,12 +224,12 @@ impl<S: Mount> event::Handler for Handler<S> {
             preservation: Preservation::new(Persistence::Stored),
             lost: Vec::new(),
             startup: Vec::new(),
-            id: CHARACTER_STORE,
+            store_identifier: CHARACTER_STORE_IDENTIFIER,
         };
-        let opened = match Self::find(CHARACTER_STORE).await {
-            Ok(id) => {
-                handler.id = id;
-                store::open::<S>(id).await
+        let opened = match Self::find(CHARACTER_STORE_IDENTIFIER).await {
+            Ok(identifier) => {
+                handler.store_identifier = identifier;
+                store::open::<S>(identifier).await
             }
             Err(error) => Err(error),
         };
@@ -308,7 +309,7 @@ impl<S: Mount> event::Handler for Handler<S> {
         (vec![], self.attachment_commands())
     }
     fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>) {
-        store::opened(self.id, &mut self.investigators, &mut self.lost, opened)
+        store::opened(self.store_identifier, &mut self.investigators, &mut self.lost, opened)
     }
 
     fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -324,7 +325,7 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let (events, mut commands) = store::startup(self.id, &self.startup);
+        let (events, mut commands) = store::startup(self.store_identifier, &self.startup);
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
         commands.push(
             object::Language::<
@@ -490,21 +491,24 @@ mod handler_tests {
     }
 
     pub(super) async fn find_version<S: Mount>(name: &'static str) {
-        let ids = [[3, 1, 0], [5, 1, 0], [4, 2, 0]]
-            .map(|version| StoreId { name, version: Version(version) });
-        for id in ids {
-            store::open::<S>(id).await.unwrap().close();
+        let identifiers = [[3, 1, 0], [5, 1, 0], [4, 2, 0]]
+            .map(|version| file_store::Identifier { name, version: Version(version) });
+        for identifier in identifiers {
+            store::open::<S>(identifier).await.unwrap().close();
         }
         let find = async |name, version| {
-            <Handler<S> as event::Handler>::find(StoreId { name, version }).await.unwrap().version
+            <Handler<S> as event::Handler>::find(file_store::Identifier { name, version })
+                .await
+                .unwrap()
+                .version
         };
 
-        assert_eq!(find(name, Version([9, 1, 0])).await, ids[1].version);
-        assert_eq!(find(name, Version([0, 1, 0])).await, ids[1].version);
-        assert_eq!(find(name, Version([4, 2, 0])).await, ids[2].version);
+        assert_eq!(find(name, Version([9, 1, 0])).await, identifiers[1].version);
+        assert_eq!(find(name, Version([0, 1, 0])).await, identifiers[1].version);
+        assert_eq!(find(name, Version([4, 2, 0])).await, identifiers[2].version);
         assert_eq!(find(name, Version([4, 3, 0])).await, Version([4, 3, 0]));
         assert_eq!(find(name, Version([5, 1, 1])).await, Version([5, 1, 1]));
-        assert_eq!(find(&name[1..], ids[0].version).await, ids[0].version);
+        assert_eq!(find(&name[1..], identifiers[0].version).await, identifiers[0].version);
     }
 
     #[test]
@@ -514,12 +518,15 @@ mod handler_tests {
 
     #[test]
     fn a_store_of_another_patch_version_is_opened_and_occupied() {
-        let [patch, minor, major] = CHARACTER_STORE.version.0;
+        let [patch, minor, major] = CHARACTER_STORE_IDENTIFIER.version.0;
         let version = Version([patch.wrapping_add(1), minor, major]);
-        let found = StoreId { version, ..CHARACTER_STORE };
-        let apart = StoreId { version: Version([patch, minor.wrapping_add(1), major]), ..found };
-        for id in [found, apart] {
-            block_on(MemoryStore::open(id, true)).unwrap();
+        let found = file_store::Identifier { version, ..CHARACTER_STORE_IDENTIFIER };
+        let apart = file_store::Identifier {
+            version: Version([patch, minor.wrapping_add(1), major]),
+            ..found
+        };
+        for identifier in [found, apart] {
+            block_on(MemoryStore::open(identifier, true)).unwrap();
         }
         let mut handler = block_on(Handler::<MemoryStore>::ready(
             0.0,
@@ -547,10 +554,10 @@ mod handler_tests {
         ));
         let (events, commands) = handler.initial_draw();
         assert!(
-            matches!(events.as_slice(), [Event::StoreAttached(id)] if id.name == CHARACTER_STORE.name)
+            matches!(events.as_slice(), [Event::StoreAttached(identifier)] if identifier.name == CHARACTER_STORE_IDENTIFIER.name)
         );
         let (occupancy, commands) = commands.split_first().unwrap();
-        assert_eq!(*occupancy, store::occupancy(CHARACTER_STORE));
+        assert_eq!(*occupancy, store::occupancy(CHARACTER_STORE_IDENTIFIER));
         let (texts, tail) = commands.split_at(commands.len() - 2);
         let (lock, reveal) = tail.split_at(1);
         let expected: Vec<_> = tagged(Page::Html, Language::Ja)
@@ -989,7 +996,7 @@ mod handler_tests {
             Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
             "",
         );
-        let disk = block_on(MemoryStore::open(CHARACTER_STORE, true)).unwrap();
+        let disk = block_on(MemoryStore::open(CHARACTER_STORE_IDENTIFIER, true)).unwrap();
 
         handler.close();
         handler.process_lost();
@@ -1010,7 +1017,7 @@ mod handler_tests {
             String::new(),
         ));
         handler.investigators.as_mut().unwrap().set(1, b"kept".to_vec());
-        let disk = block_on(MemoryStore::open(CHARACTER_STORE, true)).unwrap();
+        let disk = block_on(MemoryStore::open(CHARACTER_STORE_IDENTIFIER, true)).unwrap();
 
         handler.close();
         let (events, _) = handler.save();
@@ -1037,7 +1044,7 @@ mod handler_tests {
         let preservation = Preservation::<{ Header::Preservation.number()[0] }>::to_dom();
         let mut rng = Rng::new(seed);
         let mut handler = ready();
-        let disk = block_on(MemoryStore::open(CHARACTER_STORE, true)).unwrap();
+        let disk = block_on(MemoryStore::open(CHARACTER_STORE_IDENTIFIER, true)).unwrap();
         let mut disabled = [true, true];
         let mut imported: Vec<Identifier> = Vec::new();
         let mut read_while_lost = false;

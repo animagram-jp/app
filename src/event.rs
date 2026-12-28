@@ -16,7 +16,7 @@ use core::{
 use self::gesture::{Gesture, Pointer};
 use crate::{
     ColorScheme,
-    file_store::{FileStore, FileStoreError, Mount, StoreId},
+    file_store::{self, FileStore, FileStoreError, Mount},
     host::{
         Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
         VisibilityState,
@@ -45,8 +45,8 @@ pub enum Event {
     },
     Timeout(u32),
     Response(Response),
-    StoreLost(StoreId),
-    StoreAttached(StoreId),
+    StoreLost(file_store::Identifier),
+    StoreAttached(file_store::Identifier),
     Persistent,
     BestEffort,
     Vacancy {
@@ -248,17 +248,19 @@ fn get_credential(allow: Vec<Vec<u8>>) -> Command {
 
 pub trait Handler: Sized {
     type Store: FileStore;
-    fn find(id: StoreId) -> impl Future<Output = Result<StoreId, FileStoreError>>
+    fn find(
+        identifier: file_store::Identifier,
+    ) -> impl Future<Output = Result<file_store::Identifier, FileStoreError>>
     where
         Self::Store: Mount,
     {
         async move {
-            let versions = <Self::Store as Mount>::versions(id.name).await?;
+            let versions = <Self::Store as Mount>::versions(identifier.name).await?;
             let version = versions
                 .into_iter()
-                .rfind(|version| version.0[1..] == id.version.0[1..])
-                .unwrap_or(id.version);
-            Ok(StoreId { version, ..id })
+                .rfind(|version| version.0[1..] == identifier.version.0[1..])
+                .unwrap_or(identifier.version);
+            Ok(file_store::Identifier { version, ..identifier })
         }
     }
     fn set<B: Body + PartialEq>(store: &mut Self::Store, records: &mut [Record<B>]) -> bool {
@@ -697,7 +699,7 @@ pub mod store {
     use crate::{
         Error,
         event::{Event, Opened},
-        file_store::{FileStore, FileStoreError, Mount, StoreId},
+        file_store::{self, FileStore, FileStoreError, Mount},
         host::Command,
         object::{Body, ObjectError, Record},
     };
@@ -716,8 +718,8 @@ pub mod store {
         }
     }
 
-    pub async fn open<S: Mount>(id: StoreId) -> Result<S, FileStoreError> {
-        S::open(id, true).await.and_then(S::new)
+    pub async fn open<S: Mount>(identifier: file_store::Identifier) -> Result<S, FileStoreError> {
+        S::open(identifier, true).await.and_then(S::new)
     }
 
     pub fn lost<S: FileStore>(store: &mut Option<S>) -> Vec<(u32, Option<Vec<u8>>)> {
@@ -732,7 +734,7 @@ pub mod store {
     }
 
     pub fn opened<S: FileStore>(
-        id: StoreId,
+        identifier: file_store::Identifier,
         store: &mut Option<S>,
         lost: &mut Vec<(u32, Option<Vec<u8>>)>,
         opened: Opened<S>,
@@ -741,7 +743,7 @@ pub mod store {
             Ok(mut reopened) => {
                 reopened.replay(take(lost));
                 *store = Some(reopened);
-                (vec![Event::StoreAttached(id)], vec![])
+                (vec![Event::StoreAttached(identifier)], vec![])
             }
             Err(error) => {
                 let reload = !matches!(error, FileStoreError::NoModificationAllowed(_));
@@ -758,35 +760,41 @@ pub mod store {
         matches!(error, FileStoreError::InvalidState(_) | FileStoreError::NoModificationAllowed(_))
     }
 
-    pub fn failed(id: StoreId, error: FileStoreError) -> (Vec<Event>, Vec<Command>) {
-        let events = if retryable(&error) { vec![Event::StoreLost(id)] } else { vec![] };
+    pub fn failed(
+        identifier: file_store::Identifier,
+        error: FileStoreError,
+    ) -> (Vec<Event>, Vec<Command>) {
+        let events = if retryable(&error) { vec![Event::StoreLost(identifier)] } else { vec![] };
         (events, vec![Command::Error { error: Error::FileStore(error) }])
     }
 
-    pub fn startup(id: StoreId, errors: &[Error]) -> (Vec<Event>, Vec<Command>) {
+    pub fn startup(
+        identifier: file_store::Identifier,
+        errors: &[Error],
+    ) -> (Vec<Event>, Vec<Command>) {
         let mut failures = errors.iter().filter_map(|error| match error {
             Error::FileStore(error) => Some(error),
             _ => None,
         });
         match failures.next() {
-            None => (vec![Event::StoreAttached(id)], vec![occupancy(id)]),
+            None => (vec![Event::StoreAttached(identifier)], vec![occupancy(identifier)]),
             Some(first) if retryable(first) || failures.any(retryable) => {
-                (vec![Event::StoreLost(id)], vec![])
+                (vec![Event::StoreLost(identifier)], vec![])
             }
             Some(_) => (vec![], vec![]),
         }
     }
 
-    pub fn tenancy(id: StoreId) -> String {
-        id.file("tenancy")
+    pub fn tenancy(identifier: file_store::Identifier) -> String {
+        identifier.file("tenancy")
     }
 
-    pub fn occupancy(id: StoreId) -> Command {
-        Command::Occupancy { name: tenancy(id) }
+    pub fn occupancy(identifier: file_store::Identifier) -> Command {
+        Command::Occupancy { name: tenancy(identifier) }
     }
 
-    pub fn vacancy(id: StoreId) -> Command {
-        Command::Vacancy { name: tenancy(id) }
+    pub fn vacancy(identifier: file_store::Identifier) -> Command {
+        Command::Vacancy { name: tenancy(identifier) }
     }
 
     pub fn ids<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
@@ -803,7 +811,8 @@ pub mod store {
         use super::*;
         use crate::{FrameError, Version};
 
-        const ID: StoreId = StoreId { name: "x", version: Version([1, 0, 0]) };
+        const IDENTIFIER: file_store::Identifier =
+            file_store::Identifier { name: "x", version: Version([1, 0, 0]) };
 
         #[test]
         fn a_store_that_opened_is_occupied_and_one_that_may_open_later_is_lost() {
@@ -811,30 +820,36 @@ pub mod store {
             let busy = || failed(FileStoreError::NoModificationAllowed(String::new()));
             let broken = || failed(FileStoreError::Unsupported(String::new()));
 
-            let (events, commands) = startup(ID, &[]);
-            assert!(matches!(events[..], [Event::StoreAttached(id)] if id.name == ID.name));
-            assert_eq!(commands, [occupancy(ID)]);
+            let (events, commands) = startup(IDENTIFIER, &[]);
+            assert!(
+                matches!(events[..], [Event::StoreAttached(identifier)] if identifier.name == IDENTIFIER.name)
+            );
+            assert_eq!(commands, [occupancy(IDENTIFIER)]);
 
-            let (events, commands) = startup(ID, &[Error::Frame(FrameError::Decode)]);
-            assert!(matches!(events[..], [Event::StoreAttached(id)] if id.name == ID.name));
-            assert_eq!(commands, [occupancy(ID)]);
+            let (events, commands) = startup(IDENTIFIER, &[Error::Frame(FrameError::Decode)]);
+            assert!(
+                matches!(events[..], [Event::StoreAttached(identifier)] if identifier.name == IDENTIFIER.name)
+            );
+            assert_eq!(commands, [occupancy(IDENTIFIER)]);
 
             for errors in [vec![busy()], vec![broken(), busy()], vec![busy(), broken()]] {
-                let (events, commands) = startup(ID, &errors);
-                assert!(matches!(events[..], [Event::StoreLost(id)] if id.name == ID.name));
+                let (events, commands) = startup(IDENTIFIER, &errors);
+                assert!(
+                    matches!(events[..], [Event::StoreLost(identifier)] if identifier.name == IDENTIFIER.name)
+                );
                 assert!(commands.is_empty());
             }
 
-            let (events, commands) = startup(ID, &[broken()]);
+            let (events, commands) = startup(IDENTIFIER, &[broken()]);
             assert!(events.is_empty());
             assert!(commands.is_empty());
         }
 
         #[test]
         fn occupancy_and_vacancy_name_the_same_tenancy() {
-            assert_eq!(tenancy(ID), "x.000001.tenancy");
-            assert_eq!(occupancy(ID), Command::Occupancy { name: tenancy(ID) });
-            assert_eq!(vacancy(ID), Command::Vacancy { name: tenancy(ID) });
+            assert_eq!(tenancy(IDENTIFIER), "x.000001.tenancy");
+            assert_eq!(occupancy(IDENTIFIER), Command::Occupancy { name: tenancy(IDENTIFIER) });
+            assert_eq!(vacancy(IDENTIFIER), Command::Vacancy { name: tenancy(IDENTIFIER) });
         }
     }
 }

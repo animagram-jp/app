@@ -33,7 +33,7 @@ use crate::{
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
-    file_store::{FileStore, Mount, StoreId},
+    file_store::{self, FileStore, Mount},
     host::{Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit},
     object::{
         self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
@@ -56,7 +56,8 @@ const CARD_POOL: usize = 380;
 const DRAG_Z_INDEX: i32 = 1000;
 const HANDLE_IN_REM: f64 = 0.5;
 const HANDLE_MAX: f64 = 0.35;
-pub(super) const STORE: StoreId = StoreId { name: "calendar", version: VERSION };
+pub(super) const STORE_IDENTIFIER: file_store::Identifier =
+    file_store::Identifier { name: "calendar", version: VERSION };
 const NEW_UNITS: f64 = 4.0;
 const ROW_IN_REM: f64 = 1.75;
 const ZOOM_MIN: f64 = 1.0;
@@ -206,7 +207,7 @@ pub struct Handler<S: FileStore> {
     attached:             bool,
     lost:                 Vec<(u32, Option<Vec<u8>>)>,
     startup:              Vec<Error>,
-    id:                   StoreId,
+    store_identifier:     file_store::Identifier,
     read:                 file::Read,
     toast:                Toast,
     viewport_width_in_px: f64,
@@ -265,7 +266,7 @@ impl<S: FileStore> Handler<S> {
             attached: false,
             lost: Vec::new(),
             startup: Vec::new(),
-            id: STORE,
+            store_identifier: STORE_IDENTIFIER,
             read: file::Read::NONE,
             toast: Toast::ZERO,
             viewport_width_in_px,
@@ -1195,7 +1196,7 @@ impl<S: FileStore> Handler<S> {
             return (vec![], vec![]);
         };
         if let Err(error) = store.save() {
-            let (events, mut commands) = store::failed(self.id, error);
+            let (events, mut commands) = store::failed(self.store_identifier, error);
             commands.extend(self.preservation.mark(Persistence::Unsaved));
             return (events, commands);
         }
@@ -1207,7 +1208,7 @@ impl<S: FileStore> Handler<S> {
             return (vec![], vec![]);
         };
         if let Err(error) = store.discard() {
-            return store::failed(self.id, error);
+            return store::failed(self.store_identifier, error);
         }
         let locations = self.count_locations();
         let mut commands = Vec::new();
@@ -1564,10 +1565,10 @@ impl<S: Mount> event::Handler for Handler<S> {
         let mut handler = Self::new(viewport_width_in_px, today, rem_in_px);
         handler.now_in_ms = now_in_ms;
         handler.color_scheme = color_scheme;
-        let opened = match Self::find(STORE).await {
-            Ok(id) => {
-                handler.id = id;
-                store::open::<S>(id).await
+        let opened = match Self::find(STORE_IDENTIFIER).await {
+            Ok(identifier) => {
+                handler.store_identifier = identifier;
+                store::open::<S>(identifier).await
             }
             Err(error) => Err(error),
         };
@@ -1603,7 +1604,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Language.number()[0] },
             { Header::Language.number()[1] },
         >::draw_options());
-        let (events, occupancy) = store::startup(self.id, &self.startup);
+        let (events, occupancy) = store::startup(self.store_identifier, &self.startup);
         commands.extend(occupancy);
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
         commands.push(Command::RemoveAttribute {
@@ -1727,7 +1728,7 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 
     fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>) {
-        let opened = store::opened(self.id, &mut self.store, &mut self.lost, opened);
+        let opened = store::opened(self.store_identifier, &mut self.store, &mut self.lost, opened);
         if !self.attached
             && let Some(store) = self.store.take()
         {
@@ -4442,22 +4443,24 @@ mod tests {
 
     #[test]
     fn an_invalid_or_locked_handle_asks_for_a_new_one() {
-        let (events, commands) = store::failed(STORE, FileStoreError::InvalidState(String::new()));
+        let (events, commands) =
+            store::failed(STORE_IDENTIFIER, FileStoreError::InvalidState(String::new()));
         assert!(
-            matches!(events.as_slice(), [Event::StoreLost(id)] if id.name == "calendar" && id.version == STORE.version)
+            matches!(events.as_slice(), [Event::StoreLost(identifier)] if identifier.name == "calendar" && identifier.version == STORE_IDENTIFIER.version)
         );
         assert!(matches!(
             commands.as_slice(),
             [Command::Error { error: Error::FileStore(FileStoreError::InvalidState(_)) }]
         ));
         let (events, commands) =
-            store::failed(STORE, FileStoreError::NoModificationAllowed(String::new()));
+            store::failed(STORE_IDENTIFIER, FileStoreError::NoModificationAllowed(String::new()));
         assert!(matches!(events.as_slice(), [Event::StoreLost(_)]));
         assert!(matches!(
             commands.as_slice(),
             [Command::Error { error: Error::FileStore(FileStoreError::NoModificationAllowed(_)) }]
         ));
-        let (events, commands) = store::failed(STORE, FileStoreError::QuotaExceeded(String::new()));
+        let (events, commands) =
+            store::failed(STORE_IDENTIFIER, FileStoreError::QuotaExceeded(String::new()));
         assert!(events.is_empty());
         assert!(matches!(
             commands.as_slice(),
@@ -4473,13 +4476,17 @@ mod tests {
             .startup
             .push(Error::FileStore(FileStoreError::NoModificationAllowed(String::new())));
         let (events, commands) = handler.initial_draw();
-        assert!(matches!(events.as_slice(), [Event::StoreLost(id)] if id.name == STORE.name));
+        assert!(
+            matches!(events.as_slice(), [Event::StoreLost(identifier)] if identifier.name == STORE_IDENTIFIER.name)
+        );
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         assert!(!handler.attached);
 
-        let opened = block_on(MemoryStore::open(STORE, true));
+        let opened = block_on(MemoryStore::open(STORE_IDENTIFIER, true));
         let (events, commands) = handler.process_opened(opened);
-        assert!(matches!(events.as_slice(), [Event::StoreAttached(id)] if id.name == STORE.name));
+        assert!(
+            matches!(events.as_slice(), [Event::StoreAttached(identifier)] if identifier.name == STORE_IDENTIFIER.name)
+        );
         assert!(!handler.attached);
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         let (events, commands) = handler.process_attached();

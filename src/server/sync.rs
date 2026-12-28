@@ -486,7 +486,7 @@ mod collection_tests {
     use crate::{
         Rng, VERSION, block_on,
         event::store,
-        file_store::{MemoryStore, StoreId},
+        file_store::{self, MemoryStore},
     };
 
     type State = BTreeMap<Identifier, (u64, bool, Vec<u8>)>;
@@ -512,7 +512,7 @@ mod collection_tests {
     #[test]
     fn push_assigns_versions_and_reports_conflicts() {
         let mut collection = Collection::new(
-            block_on(store::open::<MemoryStore>(StoreId {
+            block_on(store::open::<MemoryStore>(file_store::Identifier {
                 name:    "user/1/push",
                 version: VERSION,
             }))
@@ -558,7 +558,7 @@ mod collection_tests {
     #[test]
     fn push_rejects_an_oversized_ciphertext() {
         let mut collection = Collection::new(
-            block_on(store::open::<MemoryStore>(StoreId {
+            block_on(store::open::<MemoryStore>(file_store::Identifier {
                 name:    "user/1/limits",
                 version: VERSION,
             }))
@@ -581,7 +581,7 @@ mod collection_tests {
     #[test]
     fn push_answers_the_leading_entries_up_to_the_size_limit() {
         let mut collection = Collection::new(
-            block_on(store::open::<MemoryStore>(StoreId {
+            block_on(store::open::<MemoryStore>(file_store::Identifier {
                 name:    "user/1/outcomes",
                 version: VERSION,
             }))
@@ -605,7 +605,7 @@ mod collection_tests {
     #[test]
     fn the_largest_record_is_within_the_size_limit_in_each_direction() {
         let mut collection = Collection::new(
-            block_on(store::open::<MemoryStore>(StoreId {
+            block_on(store::open::<MemoryStore>(file_store::Identifier {
                 name:    "user/1/largest",
                 version: VERSION,
             }))
@@ -631,7 +631,7 @@ mod collection_tests {
     #[test]
     fn pull_returns_records_in_version_order_up_to_the_size_limit() {
         let mut collection = Collection::new(
-            block_on(store::open::<MemoryStore>(StoreId {
+            block_on(store::open::<MemoryStore>(file_store::Identifier {
                 name:    "user/1/pull",
                 version: VERSION,
             }))
@@ -662,27 +662,31 @@ mod collection_tests {
 
     #[test]
     fn a_reopened_collection_keeps_records_and_rejects_corrupt_ones() {
-        let id = StoreId { name: "user/1/reopen", version: VERSION };
+        let store_identifier =
+            file_store::Identifier { name: "user/1/reopen", version: VERSION };
         let mut collection =
-            Collection::new(block_on(store::open::<MemoryStore>(id)).unwrap()).unwrap();
+            Collection::new(block_on(store::open::<MemoryStore>(store_identifier)).unwrap())
+                .unwrap();
         collection.push(&[entry(1, 0, b"a"), entry(2, 0, b"b")]).unwrap();
         collection.push(&[entry(2, 2, b"b2")]).unwrap();
         collection.save().unwrap();
 
-        let reopened = Collection::new(block_on(store::open::<MemoryStore>(id)).unwrap()).unwrap();
+        let reopened =
+            Collection::new(block_on(store::open::<MemoryStore>(store_identifier)).unwrap())
+                .unwrap();
         assert_eq!(reopened.head(), 3);
         assert_eq!(reopened.get(&identifier(2)).unwrap().version, 3);
         assert_eq!(reopened.pull(1, usize::MAX).0.len(), 1);
 
-        let mut store = block_on(store::open::<MemoryStore>(id)).unwrap();
+        let mut store = block_on(store::open::<MemoryStore>(store_identifier)).unwrap();
         store.set(9, alloc::vec![0]);
         store.save().unwrap();
         assert_eq!(
-            Collection::new(block_on(store::open::<MemoryStore>(id)).unwrap()).err(),
+            Collection::new(block_on(store::open::<MemoryStore>(store_identifier)).unwrap()).err(),
             Some(SyncError::Record(9))
         );
 
-        let mut store = block_on(store::open::<MemoryStore>(id)).unwrap();
+        let mut store = block_on(store::open::<MemoryStore>(store_identifier)).unwrap();
         store.delete(9);
         store.set(
             10,
@@ -696,7 +700,7 @@ mod collection_tests {
         );
         store.save().unwrap();
         assert_eq!(
-            Collection::new(block_on(store::open::<MemoryStore>(id)).unwrap()).err(),
+            Collection::new(block_on(store::open::<MemoryStore>(store_identifier)).unwrap()).err(),
             Some(SyncError::Record(10))
         );
     }
@@ -705,12 +709,13 @@ mod collection_tests {
     fn two_devices_converge() {
         for seed in 0..60 {
             let mut rng = Rng::new(seed);
-            let id = StoreId {
+            let store_identifier = file_store::Identifier {
                 name:    Box::leak(format!("user/1/converge_{seed}").into_boxed_str()),
                 version: VERSION,
             };
             let mut collection =
-                Collection::new(block_on(store::open::<MemoryStore>(id)).unwrap()).unwrap();
+                Collection::new(block_on(store::open::<MemoryStore>(store_identifier)).unwrap())
+                    .unwrap();
             let mut oracle: State = BTreeMap::new();
             let mut devices: [(u64, State); 2] = [(0, BTreeMap::new()), (0, BTreeMap::new())];
             for step in 0..120 {
@@ -773,8 +778,10 @@ mod collection_tests {
                 }
                 if rng.chance(10) {
                     collection.save().unwrap();
-                    collection =
-                        Collection::new(block_on(store::open::<MemoryStore>(id)).unwrap()).unwrap();
+                    collection = Collection::new(
+                        block_on(store::open::<MemoryStore>(store_identifier)).unwrap(),
+                    )
+                    .unwrap();
                 }
             }
         }
