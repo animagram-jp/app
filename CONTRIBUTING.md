@@ -39,10 +39,7 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 
 # Commands
 
-- Setup: `rustup toolchain install && rustup toolchain install nightly --profile minimal --component rustfmt`
-    - コンパイラ、cargo、clippyはstable(`rust-toolchain.toml`)。
-    - `RUSTC_BOOTSTRAP=1`は、stableのcargoとrustcにnightly専用の機能を受け付けさせる。feature `file_store`のwasmビルド、そのclippy、ブラウザテストに付ける。これらが使うnightly専用の機能は、`-Zbuild-std`と、`src/lib.rs`の`feature(stdarch_wasm_atomic_wait)`(`arena.rs`の`memory_atomic_wait32`と`memory_atomic_notify`)。
-    - feature `file_store`の無いwasmビルドと、ネイティブのビルド、テストには`RUSTC_BOOTSTRAP=1`を付けない。
+- Setup: `rustup toolchain install && rustup toolchain install nightly --profile minimal --component rustfmt && cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" --locked`
 - Formatting: `cargo +nightly fmt`
 - Check: `cargo clippy --all-targets --all-features`, `cargo clippy --all-features --test host`
 - Check (wasm): `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
@@ -64,8 +61,6 @@ cargo test --features server --lib # server feature (sync, meet, account, sessio
 - [Mozilla: geckodriver](https://github.com/mozilla/geckodriver/releases)
 
 ```bash
-cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" --locked
-
 geckodriver --port 8000 & RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-memory -Clink-arg=--shared-memory -Clink-arg=--max-memory=134217728 -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base" GECKODRIVER_REMOTE=http://127.0.0.1:8000 WASM_BINDGEN_TEST_TIMEOUT=60 cargo test --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --lib --tests
 
 GECKODRIVER_REMOTE=http://127.0.0.1:8000 cargo test --test host # host.js on a page (tests/host.rs)
