@@ -464,6 +464,219 @@ pub fn stringify<T: Output + ?Sized>(value: &T) -> String {
     String::from_utf8(output).unwrap_or_default()
 }
 
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+pub mod json {
+    use alloc::{string::String, vec::Vec};
+    use core::{
+        fmt::{self, Formatter},
+        option::Option::Some,
+        primitive::{bool, f64, i64, str, u8, u16, u64, usize},
+        result::Result::{self, Err, Ok},
+    };
+
+    use serde_core::de::{
+        Deserialize, Deserializer, Error, Expected, MapAccess, SeqAccess, Visitor,
+    };
+    use serde_json::{Map, Number, Value, from_slice};
+
+    struct Json(Value);
+
+    struct Key(String);
+
+    struct JsonVisitor;
+
+    struct KeyVisitor;
+
+    fn fit<E: Error>(length: usize, expected: &dyn Expected) -> Result<(), E> {
+        match u16::try_from(length) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(E::invalid_length(length, expected)),
+        }
+    }
+
+    impl<'a> Visitor<'a> for JsonVisitor {
+        type Value = Json;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("JSON whose lengths fit u16")
+        }
+
+        fn visit_unit<E: Error>(self) -> Result<Json, E> {
+            Ok(Json(Value::Null))
+        }
+
+        fn visit_bool<E: Error>(self, value: bool) -> Result<Json, E> {
+            Ok(Json(Value::Bool(value)))
+        }
+
+        fn visit_i64<E: Error>(self, value: i64) -> Result<Json, E> {
+            Ok(Json(Value::Number(Number::from(value))))
+        }
+
+        fn visit_u64<E: Error>(self, value: u64) -> Result<Json, E> {
+            Ok(Json(Value::Number(Number::from(value))))
+        }
+
+        fn visit_f64<E: Error>(self, value: f64) -> Result<Json, E> {
+            Ok(Json(Number::from_f64(value).map_or(Value::Null, Value::Number)))
+        }
+
+        fn visit_str<E: Error>(self, value: &str) -> Result<Json, E> {
+            fit(value.len(), &self)?;
+            Ok(Json(Value::String(String::from(value))))
+        }
+
+        fn visit_seq<A: SeqAccess<'a>>(self, mut sequence: A) -> Result<Json, A::Error> {
+            let mut items = Vec::new();
+            while let Some(Json(item)) = sequence.next_element()? {
+                items.push(item);
+                fit(items.len(), &self)?;
+            }
+            Ok(Json(Value::Array(items)))
+        }
+
+        fn visit_map<A: MapAccess<'a>>(self, mut map: A) -> Result<Json, A::Error> {
+            let mut entries = Map::new();
+            while let Some((Key(key), Json(value))) = map.next_entry()? {
+                entries.insert(key, value);
+                fit(entries.len(), &self)?;
+            }
+            Ok(Json(Value::Object(entries)))
+        }
+    }
+
+    impl<'a> Visitor<'a> for KeyVisitor {
+        type Value = Key;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a key whose length fits u16")
+        }
+
+        fn visit_str<E: Error>(self, value: &str) -> Result<Key, E> {
+            fit(value.len(), &self)?;
+            Ok(Key(String::from(value)))
+        }
+    }
+
+    impl<'a> Deserialize<'a> for Json {
+        fn deserialize<D: Deserializer<'a>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_any(JsonVisitor)
+        }
+    }
+
+    impl<'a> Deserialize<'a> for Key {
+        fn deserialize<D: Deserializer<'a>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_str(KeyVisitor)
+        }
+    }
+
+    /// ```
+    /// # use app::json::parse;
+    /// let text = |bytes: usize| format!("[\"{}\"]", "a".repeat(bytes));
+    /// assert_eq!(parse(text(65535).as_bytes()).unwrap()[0].as_str().unwrap().len(), 65535);
+    /// assert!(parse(text(65536).as_bytes()).is_err());
+    /// ```
+    pub fn parse(source: &[u8]) -> Result<Value, serde_json::Error> {
+        from_slice(source).map(|Json(value)| value)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use alloc::{format, string::String};
+
+        use serde_json::{Value, from_slice, to_string};
+
+        use super::parse;
+        use crate::Rng;
+
+        const MAX: usize = u16::MAX as usize;
+
+        fn fits(value: &Value) -> bool {
+            match value {
+                Value::String(text) => text.len() <= MAX,
+                Value::Array(items) => items.len() <= MAX && items.iter().all(fits),
+                Value::Object(entries) => {
+                    entries.len() <= MAX
+                        && entries.iter().all(|(key, value)| key.len() <= MAX && fits(value))
+                }
+                _ => true,
+            }
+        }
+
+        fn long_string(rng: &mut Rng) -> String {
+            let (unit, bytes) =
+                [("a", 1), ("日", 3), ("\\u3042", 3), ("😀", 4), ("\\n", 1)][rng.below(5)];
+            format!("\"{}\"", unit.repeat(MAX / bytes + rng.below(2)))
+        }
+
+        fn long(rng: &mut Rng) -> String {
+            let count = MAX + rng.below(2);
+            match rng.below(4) {
+                0 => long_string(rng),
+                1 => format!("{{{}:0}}", long_string(rng)),
+                2 => format!("[{}0]", "0,".repeat(count - 1)),
+                _ => {
+                    let last = if rng.chance(50) { 0 } else { count - 1 };
+                    let entries: String = (0..count - 1).map(|i| format!("\"{i}\":0,")).collect();
+                    format!("{{{entries}\"{last}\":1}}")
+                }
+            }
+        }
+
+        fn write(rng: &mut Rng, depth: usize, text: &mut String) {
+            match rng.below(if depth == 0 { 6 } else { 8 }) {
+                0 => text.push_str("null"),
+                1 => text.push_str(["true", "false"][rng.below(2)]),
+                2 => text.push_str(&format!("{}", rng.next_u64() as i64)),
+                3 => text.push_str(["18446744073709551615", "-0.25", "1e9", "1e400"][rng.below(4)]),
+                4 => text.push_str(&to_string(&rng.string()).unwrap()),
+                5 => text.push_str(&long(rng)),
+                6 => {
+                    text.push('[');
+                    for i in 0..rng.below(4) {
+                        text.push_str(if i == 0 { "" } else { "," });
+                        write(rng, depth - 1, text);
+                    }
+                    text.push(']');
+                }
+                _ => {
+                    text.push('{');
+                    for i in 0..rng.below(4) {
+                        text.push_str(if i == 0 { "" } else { "," });
+                        text.push_str(&to_string(&rng.string()).unwrap());
+                        text.push(':');
+                        write(rng, depth - 1, text);
+                    }
+                    text.push('}');
+                }
+            }
+        }
+
+        #[test]
+        fn parse_reads_what_serde_json_reads_when_every_length_fits_u16() {
+            let (mut read, mut rejected, mut broken) = (0, 0, 0);
+            for seed in 0..600 {
+                let mut rng = Rng::new(seed);
+                let mut text = String::new();
+                write(&mut rng, 3, &mut text);
+                let mut bytes = text.into_bytes();
+                if rng.chance(10) {
+                    bytes.truncate(rng.below(bytes.len()));
+                }
+                let plain = from_slice::<Value>(&bytes).ok();
+                let expected = plain.clone().filter(fits);
+                assert!(parse(&bytes).ok() == expected, "seed {seed}");
+                match (plain, expected) {
+                    (_, Some(_)) => read += 1,
+                    (Some(_), None) => rejected += 1,
+                    (None, None) => broken += 1,
+                }
+            }
+            assert!(read > 100 && rejected > 20 && broken > 20, "{read} {rejected} {broken}");
+        }
+    }
+}
+
 bit::field! {
     /// ```
     /// # use app::{Version, parse, stringify};

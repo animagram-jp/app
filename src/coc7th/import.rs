@@ -8,7 +8,7 @@ use core::{
     fmt::{self, Display, Formatter},
     iter::Iterator,
     option::Option::{self, None, Some},
-    primitive::{str, u8, u64},
+    primitive::{str, u8, u16, u64},
     result::Result::{self, Err, Ok},
     slice::from_ref,
 };
@@ -22,6 +22,7 @@ use crate::{
         ArtAndCraft, Backstory, Characteristic, Fighting, Firearms, Investigator, MEMO_SLOTS, Memo,
         Occupation, Pilot, Science, Skill, SkillValue, Specialization, Specialty, Survival,
     },
+    json,
     object::{Identifier, Record, new_identifier},
 };
 
@@ -45,7 +46,7 @@ pub struct Imported {
 }
 
 pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
-    let root: Value = serde_json::from_slice(body).map_err(ImportError::Json)?;
+    let root = json::parse(body).map_err(ImportError::Json)?;
     if !root.is_object() {
         return Err(ImportError::Root);
     }
@@ -53,7 +54,7 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     record.head.stamp(now_in_ms);
     let mut skipped = Vec::new();
     let identifier = root.get("identifier").and_then(|identifier| {
-        let identifier = identifier.as_str().and_then(|text| text.parse::<Identifier>().ok());
+        let identifier = Identifier::decode(&mut from_ref(identifier));
         if identifier.is_none() {
             skipped.push(String::from("identifier"));
         }
@@ -128,7 +129,10 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
                 }
                 other => other.to_string(),
             };
-            investigator.memos.push(Memo { title: key.clone(), body });
+            match u16::try_from(body.len()) {
+                Ok(_) => investigator.memos.push(Memo { title: key.clone(), body }),
+                Err(_) => skipped.push(key.clone()),
+            }
         }
     }
     for key in ["Possessions", "Wealth"] {
@@ -286,8 +290,10 @@ fn numbers<const N: usize>(value: &Value) -> [Value; N] {
 mod tests {
     use alloc::vec::Vec;
 
+    use serde_json::{json, to_vec};
+
     use super::*;
-    use crate::{Output, parse};
+    use crate::{Output, Rng, parse};
 
     const SAMPLE: &str = r#"{
         "Profile": {
@@ -462,6 +468,88 @@ mod tests {
                 Memo { title: "Scenarios".to_string(), body: "A\nB: 共闘".to_string() },
             ]
         );
+    }
+
+    #[test]
+    fn a_sheet_is_refused_or_encodes_whatever_the_lengths_are() {
+        const MAX: usize = u16::MAX as usize;
+        let (mut refused, mut skipped, mut kept) = (0, 0, 0);
+        for seed in 0..300 {
+            let mut rng = Rng::new(seed);
+            let length = |rng: &mut Rng, share: usize| {
+                if rng.chance(50) { rng.below(8) } else { MAX / share - 4 + rng.below(6) }
+            };
+            let name = "a".repeat(length(&mut rng, 1));
+            let skill = format!("Science ({})", "b".repeat(length(&mut rng, 1)));
+            let text = "c".repeat(length(&mut rng, 1));
+            let lines: Vec<(String, Option<String>)> = (0..1 + rng.below(3))
+                .map(|_| {
+                    let scenario = "d".repeat(length(&mut rng, 3));
+                    (scenario, rng.chance(50).then(|| "e".repeat(length(&mut rng, 3))))
+                })
+                .collect();
+            let value = "g".repeat(length(&mut rng, 1));
+            let object = json!({ "f": value });
+            let document = json!({
+                "Profile": { "Name": name },
+                "Skills": { skill.as_str(): [1, 2, 0, 0, 0] },
+                "Notes": {
+                    "1": text,
+                    "2": lines
+                        .iter()
+                        .map(|(scenario, text)| match text {
+                            Some(text) => json!({ "scenario": scenario, "text": text }),
+                            None => json!({ "scenario": scenario }),
+                        })
+                        .collect::<Vec<_>>(),
+                    "3": object,
+                },
+            });
+            let read = [name.len(), skill.len(), text.len(), value.len()]
+                .into_iter()
+                .chain(lines.iter().flat_map(|(scenario, text)| {
+                    [scenario.len(), text.as_ref().map_or(0, String::len)]
+                }))
+                .all(|bytes| bytes <= MAX);
+            let joined = lines
+                .iter()
+                .map(|(scenario, text)| match text {
+                    Some(text) => format!("{scenario}: {text}"),
+                    None => scenario.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let memos = [("1", text), ("2", joined), ("3", object.to_string())];
+            let imported = import(&to_vec(&document).unwrap(), 0);
+            if !read {
+                assert!(matches!(imported, Err(ImportError::Json(_))), "seed {seed}");
+                refused += 1;
+                continue;
+            }
+            let imported = imported.unwrap();
+            let fit = |(_, body): &&(&str, String)| body.len() <= MAX;
+            assert_eq!(
+                imported.skipped,
+                memos.iter().filter(|memo| !fit(memo)).map(|(title, _)| *title).collect::<Vec<_>>(),
+                "seed {seed}"
+            );
+            let sheet = imported.investigator.body;
+            assert_eq!(
+                sheet.memos,
+                memos
+                    .iter()
+                    .filter(fit)
+                    .map(|(title, body)| Memo { title: title.to_string(), body: body.clone() })
+                    .collect::<Vec<_>>(),
+                "seed {seed}"
+            );
+            assert!(parse::<Investigator>(&sheet.to_bytes()) == Some(sheet.clone()), "seed {seed}");
+            match sheet.memos.len() {
+                3 => kept += 1,
+                _ => skipped += 1,
+            }
+        }
+        assert!(refused > 20 && skipped > 20 && kept > 20, "{refused} {skipped} {kept}");
     }
 
     #[test]

@@ -14,6 +14,8 @@ use core::{
 };
 
 use arbitrary_int::u2;
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+use serde_json::Value;
 
 use crate::{
     ColorScheme, Input, Language as Lang, Output,
@@ -52,6 +54,16 @@ bit::field! {
 impl Input<'_> for Identifier {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         Some(Self(Input::decode(input)?))
+    }
+}
+
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+impl Input<'_, Value> for Identifier {
+    fn decode(input: &mut &[Value]) -> Option<Self> {
+        let (head, tail) = input.split_first()?;
+        let identifier = head.as_str()?.parse().ok()?;
+        *input = tail;
+        Some(identifier)
     }
 }
 
