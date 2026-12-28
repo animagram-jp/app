@@ -133,10 +133,7 @@ mod tests {
     use super::*;
     use crate::{
         Output,
-        calendar::{
-            appointment::Spatial,
-            import::{import, overwrite},
-        },
+        calendar::{appointment::Spatial, handler::Handler, import::import},
         event::store::list,
         file_store::{MemoryHandles, MemoryStore},
         object::Identifier,
@@ -185,7 +182,7 @@ mod tests {
 
     pub(super) fn stored(body: &[u8]) -> MemoryStore {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        assert!(overwrite(&mut store, import(body, 0).unwrap()).unwrap());
+        assert!(Handler::set_imported(&mut store, import(body, 0).unwrap()).unwrap());
         store
     }
 

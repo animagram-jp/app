@@ -1,5 +1,5 @@
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -7,8 +7,7 @@ use alloc::{
 use core::{
     fmt::{self, Display, Formatter},
     iter::Iterator,
-    option::Option::{self, None, Some},
-    primitive::{bool, str, u8, u16, u64},
+    primitive::{str, u8, u16, u64},
     result::Result::{self, Err, Ok},
     slice::from_ref,
 };
@@ -18,14 +17,13 @@ use serde_json::{Value, json};
 use crate::{
     Input, Language,
     calendar::{
-        Kind, YEAR_DAY,
+        YEAR_DAY,
         appointment::{Appointment, Cell, Parent, Spatial, Tag},
         parse_date, parse_time, tags,
     },
     event::store,
     file_store::FileStore,
-    object::{Identifier, ObjectError, Record, identify},
-    parse,
+    object::{Identifier, ObjectError, Record},
     time::{Format, Length, Stamp, display},
 };
 
@@ -128,31 +126,6 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
     Ok(Imported { tags, appointments })
 }
 
-pub fn overwrite(store: &mut impl FileStore, mut imported: Imported) -> Result<bool, ImportError> {
-    let tags = imported.tags.iter().map(|tag| (tag.head.get::<Identifier>(), Some(tag.parent)));
-    let appointments = imported.appointments.iter().map(|a| (a.head.get::<Identifier>(), None));
-    let schemas: BTreeMap<Identifier, Option<Parent>> = tags.chain(appointments).collect();
-    for (_, bytes) in store.range(0, u32::MAX) {
-        let Some((identifier, schema)) = identify(bytes).and_then(|i| Some((i, *schemas.get(&i)?)))
-        else {
-            continue;
-        };
-        let agrees = match Kind::from(bytes[0]) {
-            Kind::Tag => schema.is_some_and(|parent| {
-                parse::<Record<Tag>>(bytes).is_none_or(|present| present.parent == parent)
-            }),
-            Kind::Appointment => schema.is_none(),
-            Kind::Other => true,
-        };
-        if !agrees {
-            return Err(format_error("identifier", &identifier.to_string()));
-        }
-    }
-    let tags = store::import(store, &mut imported.tags);
-    let appointments = store::import(store, &mut imported.appointments);
-    Ok(tags || appointments)
-}
-
 pub fn export(store: &impl FileStore) -> Result<Vec<u8>, ObjectError> {
     let date = |day: Stamp| display(day, Language::Ja, YEAR_DAY, Format::Iso);
     let page = |parent: Parent| {
@@ -244,14 +217,13 @@ fn format_error(kind: &str, text: &str) -> ImportError {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{format, string::String, vec};
+    use alloc::{format, string::String};
 
     use super::*;
     use crate::{
         bit::Zero,
         calendar::tests::{at, imported, sample, stored},
         event::store::{ids, list},
-        file_store::{MemoryHandles, MemoryStore},
         object::{Created, Modified},
         time::{Zone, from_unix_timestamp_in_ms},
     };
@@ -378,150 +350,5 @@ mod tests {
         let fits = note(usize::from(u16::MAX));
         assert!(import(fits.as_bytes(), 0).is_ok());
         assert!(rejected(&note(usize::from(u16::MAX) + 1)));
-    }
-
-    fn document(replace: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
-        let [location, status, r#type, appointment] =
-            [1, 2, 3, 4].map(|n| Identifier([n; 16]).to_string());
-        let mut document = serde_json::json!({
-            "locations": [{ "identifier": location, "position": 1, "title": "a" }],
-            "statuses": [{ "identifier": status, "position": 1, "title": "b" }],
-            "types": [{ "identifier": r#type, "position": 1, "title": "c" }],
-            "appointments": [{
-                "identifier": appointment,
-                "cells": [{ "day": "2026-10-02", "spatial": location }],
-                "start": "09:00",
-                "end": "10:00",
-                "title": "d",
-                "type": [r#type],
-                "status": status,
-                "note": "",
-            }],
-        });
-        replace(&mut document);
-        serde_json::to_vec(&document).unwrap()
-    }
-
-    fn pages(bytes: &[u8]) -> [serde_json::Value; 4] {
-        let document = value(bytes);
-        ["locations", "statuses", "types", "appointments"].map(|page| document[page].clone())
-    }
-
-    fn read(store: &mut MemoryStore, body: &[u8], now_in_ms: u64) -> Result<bool, ImportError> {
-        overwrite(store, import(body, now_in_ms)?)
-    }
-
-    fn contents(store: &MemoryStore) -> Vec<(u32, Vec<u8>)> {
-        store.range(0, u32::MAX).map(|(id, bytes)| (id, bytes.to_vec())).collect()
-    }
-
-    const EARLIER: u64 = 946684800000;
-    const LATER: u64 = 946771200000;
-
-    #[test]
-    fn a_record_of_the_same_schema_and_identifier_is_overwritten_in_place() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        assert!(read(&mut store, &document(|_| {}), EARLIER).unwrap());
-        let before = contents(&store);
-        let body = document(|document| {
-            document["types"][0]["title"] = "renamed".into();
-            document["appointments"][0]["note"] = "edited".into();
-        });
-        assert!(read(&mut store, &body, LATER).unwrap());
-        let after = contents(&store);
-        assert_eq!(after.len(), 4);
-        for (index, (before, after)) in before.iter().zip(&after).enumerate() {
-            assert_eq!(before.0, after.0);
-            assert_eq!(before.1 == after.1, index < 2);
-        }
-        assert_eq!(pages(&export(&store).unwrap()), pages(&body));
-        let at = |now_in_ms: u64| from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
-        let heads =
-            [tags(&store, Parent::Type)[0].head, list::<Appointment>(&store).unwrap()[0].head];
-        for head in heads {
-            assert_eq!(
-                (head.get::<Created>().0, head.get::<Modified>().0),
-                (at(EARLIER), at(LATER))
-            );
-        }
-    }
-
-    #[test]
-    fn a_record_of_a_new_identifier_is_added_and_an_unnamed_one_stays() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        read(&mut store, &document(|_| {}), EARLIER).unwrap();
-        let before = contents(&store);
-        let body = document(|document| {
-            for page in ["locations", "statuses", "types"] {
-                document[page] = serde_json::json!([]);
-            }
-            document["locations"] = serde_json::json!([{ "identifier": Identifier([5; 16]).to_string(), "position": 2, "title": "e" }]);
-            document["appointments"][0]["identifier"] = Identifier([6; 16]).to_string().into();
-        });
-        assert!(read(&mut store, &body, LATER).unwrap());
-        let after = contents(&store);
-        assert_eq!(after[..before.len()], before);
-        assert_eq!(after.len(), before.len() + 2);
-        assert_eq!(tags(&store, Parent::Location).len(), 2);
-        assert_eq!(list::<Appointment>(&store).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn a_document_already_held_changes_nothing() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        assert!(read(&mut store, &sample(), EARLIER).unwrap());
-        store.save().unwrap();
-        let before = contents(&store);
-        assert!(!read(&mut store, &sample(), LATER).unwrap());
-        assert_eq!(contents(&store), before);
-        assert!(store.pending().is_empty());
-    }
-
-    #[test]
-    fn an_identifier_held_under_another_schema_rejects_the_whole_document() {
-        let swapped = [
-            document(|document| {
-                document["locations"][0]["identifier"] = Identifier([2; 16]).to_string().into();
-                document["statuses"][0]["identifier"] = Identifier([5; 16]).to_string().into();
-            }),
-            document(|document| {
-                document["types"][0]["identifier"] = Identifier([4; 16]).to_string().into();
-                document["appointments"][0]["identifier"] = Identifier([5; 16]).to_string().into();
-            }),
-            document(|document| {
-                document["types"] = serde_json::json!([]);
-                document["appointments"][0]["identifier"] = Identifier([3; 16]).to_string().into();
-            }),
-        ];
-        for body in swapped {
-            let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-            read(&mut store, &document(|_| {}), EARLIER).unwrap();
-            let before = contents(&store);
-            assert!(matches!(
-                read(&mut store, &body, LATER),
-                Err(ImportError::Value { kind, .. }) if kind == "identifier"
-            ));
-            assert_eq!(contents(&store), before);
-        }
-    }
-
-    #[test]
-    fn a_damaged_record_is_overwritten_and_other_records_are_left_alone() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        read(&mut store, &document(|_| {}), EARLIER).unwrap();
-        let ids: Vec<u32> = contents(&store).into_iter().map(|(id, _)| id).collect();
-        for id in [ids[0], ids[3]] {
-            let bytes = store.get(id).unwrap();
-            let cut = bytes[..bytes.len() - 1].to_vec();
-            store.set(id, cut);
-        }
-        let mut state = vec![u8::MAX];
-        state.extend([4; 16]);
-        let other = store.issue_id();
-        store.set(other, state.clone());
-        assert!(read(&mut store, &document(|_| {}), LATER).unwrap());
-        assert_eq!(contents(&store).len(), 5);
-        assert_eq!(store.get(other), Some(&state[..]));
-        assert_eq!(pages(&export(&store).unwrap()), pages(&document(|_| {})));
     }
 }

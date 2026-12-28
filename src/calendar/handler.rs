@@ -1,4 +1,10 @@
-use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use alloc::{
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 use core::{
     cell::RefCell,
     mem::replace,
@@ -16,10 +22,10 @@ use crate::{
     ColorScheme, Decimal, Error, Language, VERSION,
     bit::Zero,
     calendar::{
-        self, CalendarError, Entry, HOUR_MINUTE, MONTH_DAY,
+        self, CalendarError, Entry, HOUR_MINUTE, Kind, MONTH_DAY,
         appointment::{Appointment, Cell, Parent, Tag},
         grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, draw_box, lane_box, lanes, span},
-        import::{self, ImportError},
+        import::{self, ImportError, Imported},
         page::{Dialog, Header, Page, StepButton, SurfaceList},
     },
     event::{
@@ -31,7 +37,7 @@ use crate::{
     host::{Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit},
     object::{
         self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
-        ToastPart, new_identifier,
+        ToastPart, identify, new_identifier,
     },
     parse, stringify,
     time::{
@@ -1177,18 +1183,6 @@ impl<S: FileStore> Handler<S> {
         }
     }
 
-    fn import_commands(&mut self, body: &[u8]) -> Result<Vec<Command>, ImportError> {
-        let Some(store) = self.store.as_mut() else {
-            return Ok(vec![]);
-        };
-        let imported = import::import(body, self.now_in_ms)?;
-        if import::overwrite(store, imported)? {
-            Ok(self.preservation.mark(Persistence::Unsaved))
-        } else {
-            Ok(vec![])
-        }
-    }
-
     fn persist(&mut self, id: u32, mut entry: Record<Appointment>) {
         if let Some(store) = self.store.as_mut() {
             entry.head.touch(self.now_in_ms);
@@ -1230,6 +1224,22 @@ impl<S: FileStore> Handler<S> {
 
     pub fn dirty(&self) -> bool {
         !self.preservation.saved()
+    }
+
+    fn attachment_commands(&self) -> Vec<Command> {
+        let controls = [Page::Import.to_dom(), Page::Reload.to_dom()];
+        let mut commands = self.preservation.draw();
+        if self.store.is_some() {
+            commands.extend(
+                controls.map(|id| Command::RemoveAttribute { id, attribute: Attribute::Disabled }),
+            );
+        } else {
+            let preservation = Preservation::<{ Header::Preservation.number()[0] }>::to_dom();
+            commands.extend([preservation].into_iter().chain(controls).map(|id| {
+                Command::SetAttribute { id, attribute: Attribute::Disabled, value: String::new() }
+            }));
+        }
+        commands
     }
 
     fn header_commands(&self) -> Vec<Command> {
@@ -1455,6 +1465,46 @@ impl<S: FileStore> Handler<S> {
 }
 
 impl<S: Mount> Handler<S> {
+    pub(super) fn set_imported(store: &mut S, mut imported: Imported) -> Result<bool, ImportError> {
+        let tags = imported.tags.iter().map(|t| (t.head.get::<Identifier>(), Some(t.parent)));
+        let appointments = imported.appointments.iter().map(|a| (a.head.get::<Identifier>(), None));
+        let schemas: BTreeMap<Identifier, Option<Parent>> = tags.chain(appointments).collect();
+        for (_, bytes) in store.range(0, u32::MAX) {
+            let Some((identifier, schema)) =
+                identify(bytes).and_then(|i| Some((i, *schemas.get(&i)?)))
+            else {
+                continue;
+            };
+            let agrees = match Kind::from(bytes[0]) {
+                Kind::Tag => schema.is_some_and(|parent| {
+                    parse::<Record<Tag>>(bytes).is_none_or(|present| present.parent == parent)
+                }),
+                Kind::Appointment => schema.is_none(),
+                Kind::Other => true,
+            };
+            if !agrees {
+                return Err(ImportError::Value {
+                    kind: String::from("identifier"),
+                    text: identifier.to_string(),
+                });
+            }
+        }
+        let tags = Self::set(store, &mut imported.tags);
+        let appointments = Self::set(store, &mut imported.appointments);
+        Ok(tags || appointments)
+    }
+
+    fn import_commands(&mut self, body: &[u8]) -> Result<Vec<Command>, ImportError> {
+        let Some(store) = self.store.as_mut() else {
+            return Ok(vec![]);
+        };
+        if Self::set_imported(store, import::import(body, self.now_in_ms)?)? {
+            Ok(self.preservation.mark(Persistence::Unsaved))
+        } else {
+            Ok(vec![])
+        }
+    }
+
     fn toggle_lock(&mut self) -> Vec<Command> {
         if self.keyring.is_unlocked() {
             let mut commands = self.lock();
@@ -1673,7 +1723,7 @@ impl<S: Mount> event::Handler for Handler<S> {
 
     fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
         self.lost = store::lost(&mut self.store);
-        (vec![], vec![])
+        (vec![], self.attachment_commands())
     }
 
     fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>) {
@@ -1687,13 +1737,16 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 
     fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
+        let mut commands = self.attachment_commands();
         if replace(&mut self.attached, true) {
-            return (vec![], vec![]);
+            return (vec![], commands);
         }
         let Some(checked) = self.store.as_ref().map(calendar::check) else {
-            return (vec![], vec![]);
+            return (vec![], commands);
         };
-        let mut commands = if self.loaded() { self.draw_records() } else { vec![] };
+        if self.loaded() {
+            commands.extend(self.draw_records());
+        }
         commands.extend(match checked {
             Err(CalendarError::Kind(_) | CalendarError::Object(_)) => {
                 self.toast.show("保存データが壊れています")
@@ -1737,10 +1790,12 @@ mod tests {
         calendar::{
             YEAR_DAY,
             appointment::{CardPart, Field, Spatial},
+            tests::sample,
         },
         event::gesture::Thresholds,
         file_store::{FileStoreError, MemoryHandles, MemoryStore, cases::FaultInjector},
         host::{Flags, FnName, KeyName, dom::Id, states},
+        object::{Created, Modified},
         time::pack,
     };
 
@@ -2179,9 +2234,7 @@ mod tests {
     }
 
     fn read_sample<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
-        let sample =
-            fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap();
-        read(handler, &sample)
+        read(handler, &sample())
     }
 
     #[test]
@@ -2277,6 +2330,157 @@ mod tests {
         assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(1)).unwrap(), "Studio 1");
         assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(6)).unwrap(), "Studio 2");
         assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(28)).unwrap(), "Studio 4");
+    }
+
+    fn document(replace: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        let [location, status, r#type, appointment] =
+            [1, 2, 3, 4].map(|n| Identifier([n; 16]).to_string());
+        let mut document = serde_json::json!({
+            "locations": [{ "identifier": location, "position": 1, "title": "a" }],
+            "statuses": [{ "identifier": status, "position": 1, "title": "b" }],
+            "types": [{ "identifier": r#type, "position": 1, "title": "c" }],
+            "appointments": [{
+                "identifier": appointment,
+                "cells": [{ "day": "2026-10-02", "spatial": location }],
+                "start": "09:00",
+                "end": "10:00",
+                "title": "d",
+                "type": [r#type],
+                "status": status,
+                "note": "",
+            }],
+        });
+        replace(&mut document);
+        serde_json::to_vec(&document).unwrap()
+    }
+
+    fn pages(bytes: &[u8]) -> [serde_json::Value; 4] {
+        let document: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        ["locations", "statuses", "types", "appointments"].map(|page| document[page].clone())
+    }
+
+    fn set_document(
+        store: &mut MemoryStore,
+        body: &[u8],
+        now_in_ms: u64,
+    ) -> Result<bool, ImportError> {
+        Handler::set_imported(store, import::import(body, now_in_ms)?)
+    }
+
+    fn contents(store: &MemoryStore) -> Vec<(u32, Vec<u8>)> {
+        store.range(0, u32::MAX).map(|(id, bytes)| (id, bytes.to_vec())).collect()
+    }
+
+    const EARLIER: u64 = 946684800000;
+    const LATER: u64 = 946771200000;
+
+    #[test]
+    fn a_record_of_the_same_schema_and_identifier_is_overwritten_in_place() {
+        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        assert!(set_document(&mut store, &document(|_| {}), EARLIER).unwrap());
+        let before = contents(&store);
+        let body = document(|document| {
+            document["types"][0]["title"] = "renamed".into();
+            document["appointments"][0]["note"] = "edited".into();
+        });
+        assert!(set_document(&mut store, &body, LATER).unwrap());
+        let after = contents(&store);
+        assert_eq!(after.len(), 4);
+        for (index, (before, after)) in before.iter().zip(&after).enumerate() {
+            assert_eq!(before.0, after.0);
+            assert_eq!(before.1 == after.1, index < 2);
+        }
+        assert_eq!(pages(&import::export(&store).unwrap()), pages(&body));
+        let at = |now_in_ms: u64| from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
+        let heads = [
+            calendar::tags(&store, Parent::Type)[0].head,
+            store::list::<Appointment>(&store).unwrap()[0].head,
+        ];
+        for head in heads {
+            assert_eq!(
+                (head.get::<Created>().0, head.get::<Modified>().0),
+                (at(EARLIER), at(LATER))
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_of_a_new_identifier_is_added_and_an_unnamed_one_stays() {
+        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        set_document(&mut store, &document(|_| {}), EARLIER).unwrap();
+        let before = contents(&store);
+        let body = document(|document| {
+            for page in ["locations", "statuses", "types"] {
+                document[page] = serde_json::json!([]);
+            }
+            document["locations"] = serde_json::json!([{ "identifier": Identifier([5; 16]).to_string(), "position": 2, "title": "e" }]);
+            document["appointments"][0]["identifier"] = Identifier([6; 16]).to_string().into();
+        });
+        assert!(set_document(&mut store, &body, LATER).unwrap());
+        let after = contents(&store);
+        assert_eq!(after[..before.len()], before);
+        assert_eq!(after.len(), before.len() + 2);
+        assert_eq!(calendar::tags(&store, Parent::Location).len(), 2);
+        assert_eq!(store::list::<Appointment>(&store).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_document_already_held_changes_nothing() {
+        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        assert!(set_document(&mut store, &sample(), EARLIER).unwrap());
+        store.save().unwrap();
+        let before = contents(&store);
+        assert!(!set_document(&mut store, &sample(), LATER).unwrap());
+        assert_eq!(contents(&store), before);
+        assert!(store.pending().is_empty());
+    }
+
+    #[test]
+    fn an_identifier_held_under_another_schema_rejects_the_whole_document() {
+        let swapped = [
+            document(|document| {
+                document["locations"][0]["identifier"] = Identifier([2; 16]).to_string().into();
+                document["statuses"][0]["identifier"] = Identifier([5; 16]).to_string().into();
+            }),
+            document(|document| {
+                document["types"][0]["identifier"] = Identifier([4; 16]).to_string().into();
+                document["appointments"][0]["identifier"] = Identifier([5; 16]).to_string().into();
+            }),
+            document(|document| {
+                document["types"] = serde_json::json!([]);
+                document["appointments"][0]["identifier"] = Identifier([3; 16]).to_string().into();
+            }),
+        ];
+        for body in swapped {
+            let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+            set_document(&mut store, &document(|_| {}), EARLIER).unwrap();
+            let before = contents(&store);
+            assert!(matches!(
+                set_document(&mut store, &body, LATER),
+                Err(ImportError::Value { kind, .. }) if kind == "identifier"
+            ));
+            assert_eq!(contents(&store), before);
+        }
+    }
+
+    #[test]
+    fn a_damaged_record_is_overwritten_and_other_records_are_left_alone() {
+        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        set_document(&mut store, &document(|_| {}), EARLIER).unwrap();
+        let ids: Vec<u32> = contents(&store).into_iter().map(|(id, _)| id).collect();
+        for id in [ids[0], ids[3]] {
+            let bytes = store.get(id).unwrap();
+            let cut = bytes[..bytes.len() - 1].to_vec();
+            store.set(id, cut);
+        }
+        let mut state = vec![u8::MAX];
+        state.extend([4; 16]);
+        let other = store.issue_id();
+        store.set(other, state.clone());
+        assert!(set_document(&mut store, &document(|_| {}), LATER).unwrap());
+        assert_eq!(contents(&store).len(), 5);
+        assert_eq!(store.get(other), Some(&state[..]));
+        assert_eq!(pages(&import::export(&store).unwrap()), pages(&document(|_| {})));
     }
 
     #[test]
@@ -4351,7 +4555,15 @@ mod tests {
         handler.close();
         let (events, _) = save_pressed(&mut handler);
         assert!(matches!(events.as_slice(), [Event::StoreLost(_)]));
-        assert!(handler.process_lost().1.is_empty());
+        let controls = [
+            Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+            Page::Import.to_dom(),
+            Page::Reload.to_dom(),
+        ];
+        let disabled = |commands: &[Command]| {
+            controls.clone().map(|id| states(commands, &id, Attribute::Disabled).last().copied())
+        };
+        assert_eq!(disabled(&handler.process_lost().1), [Some(true); 3]);
         assert!(save_pressed(&mut handler).1.is_empty());
 
         let reopened = handler.process_opened(Ok(disk.clone()));
@@ -4359,7 +4571,9 @@ mod tests {
             matches!(reopened.0.as_slice(), [Event::StoreAttached(_)]) && reopened.1.is_empty()
         );
         let attached = handler.process_attached();
-        assert!(attached.0.is_empty() && attached.1.is_empty());
+        assert!(attached.0.is_empty());
+        assert_eq!(disabled(&attached.1), [Some(false); 3]);
+        assert_eq!(attached.1.len(), 4);
         assert!(handler.dirty());
         save_pressed(&mut handler);
         assert!(!handler.dirty());

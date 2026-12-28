@@ -465,6 +465,10 @@ pub trait FileStore: Sized {
                 Some(bytes) => self.set(id, bytes),
                 None => self.delete(id),
             }
+            let index = self.index_mut();
+            if id > index.next_id {
+                index.next_id = id;
+            }
         }
     }
 
@@ -2189,6 +2193,8 @@ mod memory_tests {
             reopened.replay(store.pending());
             assert_eq!(snapshot(&reopened), snapshot(&store), "seed {seed}");
             assert_eq!(reopened.pending(), store.pending(), "seed {seed}");
+            let issued = reopened.issue_id();
+            assert!(store.pending().iter().all(|(id, _)| *id < issued), "seed {seed}");
         }
     }
 

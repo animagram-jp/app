@@ -13,7 +13,7 @@ translations: none
 | new | handle: Self::Handle | `Result<Self, FileStoreError>` | ハンドルからsnapshot / logを読み、RAM index(`Index`)を復元する(同期)。デフォルト実装 |
 | issue_id | &mut self | `u32` | 新規idを発行する。デフォルト実装 |
 | pending | &self | `Vec<(u32, Option<Vec<u8>>)>` | 未保存の差分(`Some`はset、`None`はdelete)を取り出す。ハンドルの失効で開き直すとき、旧ストアから差分を持ち出すために使う。デフォルト実装 |
-| replay | &mut self, diff: Vec<(u32, Option<Vec<u8>>)> | | 差分を`set` / `delete`として積み直す。デフォルト実装 |
+| replay | &mut self, diff: Vec<(u32, Option<Vec<u8>>)> | | 差分を`set` / `delete`として積み直し、`next_id`を差分のid以上にする。デフォルト実装 |
 | get | &self, id: u32 | `Option<&[u8]>` | idに対応する現在値を返す(memory参照のみ)。デフォルト実装 |
 | decode | &self, id: u32 | `Option<T>`(`T: Input`) | idに対応する現在値を`T`として読む。値が無い、または読み切れなければ`None`。デフォルト実装 |
 | range | &self, from: u32, to: u32 | `impl Iterator<Item = (u32, &[u8])>` | `from <= id < to`の現在値をid順に返す。デフォルト実装 |
@@ -167,6 +167,7 @@ pub struct MemoryHandles {
     - 再発行されるidは必ず削除済み(`memory`に生存エントリが無い)ものなので、衝突する相手が存在しない。log上に残る旧set / deleteは`build_memory`が順に適用するため、復元結果も正しい。
     - 削除済み最大idのwatermark永続化は不要で、再利用禁止に伴うu32発行回数の生涯上限(2^32-1)も生じない。
     - `save()`がset済みidで`next_id`を押し上げるのは、callerが`issue_id()`を経由せず任意のidで`set()`した場合にもプロセス内単調性を守るための防御で、この仕様と両立する。
+    - `replay()`が差分のidで`next_id`を押し上げるのは、開き直す前のstoreが払い出した未保存のidを、開き直したstoreの`issue_id()`が再び払い出さないため。
 
 # 容量とcompactの負荷
 
@@ -244,6 +245,7 @@ whatwg/fs specによれば、`FileSystemSyncAccessHandle`系メソッドが投�
 - `save` / `discard` / `compact`は失敗しても`unsaved` / `deleted`を維持するので、同じ呼び出しの再試行は冪等。
 - ブラウザ側のcallerは再試行せず、storeを開き直す。`event::store::retryable`が`InvalidState`と`NoModificationAllowed`を対象とし、`event::store::failed`が`Event::StoreLost`を出す。`process_lost`が`pending()`で未保存の差分を取り出して`close()`し、workerのループ(`arena::serve_event`)が`Mount::open`を呼び直し、`process_opened`が`new`のあと`replay`で差分を積み直す。
 - handlerがstoreを持った時は、`event::store::startup`(起動時)と`event::store::opened`(開き直しの成功時)が`Event::StoreAttached`を出す。storeの中身に依る描画は`process_attached`が行う。
+- handlerは、storeが無い間、保存のチェックボックスなどstoreを要する入力を不活性にする。HTMLには不活性で記述し、`process_attached`で活性にし、`process_lost`で不活性にする。
 - 開き直しの`Mount::open`が`NoModificationAllowed`を返す間は、`REOPEN_INTERVAL_IN_MS`(250)間隔で`REOPEN_ATTEMPTS`(40)回まで呼び直す。それ以外の失敗と、回数を使い切ったあとの失敗は`Command::Error`になり、`NoModificationAllowed`以外では`Command::Reload`も出す。
 - 回数を使い切ったあとの失敗が`NoModificationAllowed`の時は、`Queue::opened`が`Command::Vacancy`を出して、ほかのページがそのstoreを手放すのを待つ。storeを開いたページは`Command::Occupancy`を出している(起動時は`event::store::startup`、開き直しの成功時は`Queue::opened`)。名前は`event::store::tenancy`(`{name}.{version}.tenancy`)で、両方に同じものを使う。
 - `Occupancy`を出したページがすべて無くなる(閉じる、再読み込み、ほかへ移る)と、待っているページに`Event::Vacancy`が届く。`Queue`は、ページが`visible`ならすぐ開き直しに入り、`hidden`なら`visible`になるまで保留する。再読み込みしたページが、隠れているページより先にstoreを開き直せるようにするため。両方が`visible`の時は、待っていたページが先に開く。
@@ -468,7 +470,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | `versions_of_a_store_do_not_share_data` | 同名でversionが違うstoreは別ファイル |
 | `the_versions_of_a_store_are_listed_while_one_is_open` | 同名で版の違うstoreを2つ作り、片方を開いたまま`Mount::versions`が両方の版を返す。名前の違うstoreの版は返さない |
 | `a_file_name_gives_the_version_only_for_its_own_store` | `StoreId::version_in`は`StoreId::file`の逆で、別のstoreの名前、版の無い名前、16進6桁でない版からは`None` |
-| `a_reopened_store_replays_the_pending_diff_exactly` | 再オープンしたstoreに未保存の差分を`replay`すると、元の現在値と未保存の差分が一致する |
+| `a_reopened_store_replays_the_pending_diff_exactly` | 再オープンしたstoreに未保存の差分を`replay`すると、元の現在値と未保存の差分が一致し、次の`issue_id`が差分のどのidよりも大きい |
 | `short_reads_and_writes_are_looped_to_completion` | `read_all` / `append`のループ。1回のread / writeを3バイトまでに制限しても、`save` / `compact` / `discard`とreopenの結果が変わらない |
 | `stalled_io_fails_as_unknown_instead_of_looping` | 進捗0を返し続けるread / writeで、`save` / `discard` / `compact`が`Unknown`で失敗し(ループしない)、RAMと未保存の差分が変わらない |
 | `every_method_refuses_a_shrunken_log` | logを`log_end`より縮めると、`save` / `discard` / `compact`が`Unknown`("shrank")で失敗し、ファイルのサイズもRAMも変わらない |
@@ -481,7 +483,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 モデルが採用している仕様(これに沿わない実装は上のテストで落ちる):
 
 - 未確認バッチは次のopenで可視になりうる。ただし、その前に`save()`か`compact()`が成功すれば切除される。
-- `discard`は`next_id`を巻き戻さない。`save`は、callerが直接`set`したidで`next_id`を押し上げる。
+- `discard`は`next_id`を巻き戻さない。`save`は、callerが直接`set`したidで`next_id`を押し上げる。`replay`は、差分のidで押し上げる。
 - `compact`は未保存の差分に触れない。
 
 実OPFS(Chromium 158、Firefox 162)で確かめた挙動:

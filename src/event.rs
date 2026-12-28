@@ -1,15 +1,15 @@
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
 use core::{
+    cmp::PartialEq,
     fmt::Debug,
     future::Future,
-    option::Option,
-    primitive::{f64, i32, u8, u32, u64},
+    option::Option::{self, None, Some},
+    primitive::{bool, f64, i32, u8, u32, u64},
 };
 #[cfg(feature = "vault")]
 use core::{
     mem,
-    option::Option::{None, Some},
-    primitive::{bool, str, u16, usize},
+    primitive::{str, u16, usize},
     result::Result::{self, Err, Ok},
 };
 
@@ -21,6 +21,7 @@ use crate::{
         Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
         VisibilityState,
     },
+    object::{Body, Created, Identifier, Record, identify},
 };
 #[cfg(feature = "vault")]
 use crate::{
@@ -260,6 +261,41 @@ pub trait Handler: Sized {
             Ok(StoreId { version, ..id })
         }
     }
+    fn set<B: Body + PartialEq>(store: &mut Self::Store, records: &mut [Record<B>]) -> bool {
+        let mut existing = BTreeMap::new();
+        for (id, bytes) in store.range(0, u32::MAX) {
+            if Record::<B>::matches(bytes)
+                && let Some(identifier) = identify(bytes)
+            {
+                existing.entry(identifier).or_insert(id);
+            }
+        }
+        let mut changed = false;
+        for record in records {
+            let identifier: Identifier = record.head.get();
+            let id = match existing.get(&identifier) {
+                Some(&id) => {
+                    if let Some(present) = store.decode::<Record<B>>(id) {
+                        if present.body == record.body {
+                            record.head = present.head;
+                            continue;
+                        }
+                        record.head.set(present.head.get::<Created>());
+                    }
+                    id
+                }
+                None => {
+                    let id = store.issue_id();
+                    existing.insert(identifier, id);
+                    id
+                }
+            };
+            store.encode(id, record);
+            changed = true;
+        }
+        changed
+    }
+
     fn ready(
         viewport_width_in_px: f64,
         viewport_height_in_px: f64,
@@ -646,7 +682,7 @@ pub mod file {
 }
 
 pub mod store {
-    use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
+    use alloc::{string::String, vec, vec::Vec};
     use core::{
         cmp::PartialEq,
         iter::Iterator,
@@ -663,7 +699,7 @@ pub mod store {
         event::{Event, Opened},
         file_store::{FileStore, FileStoreError, Mount, StoreId},
         host::Command,
-        object::{Body, Created, Identifier, ObjectError, Record, identify},
+        object::{Body, ObjectError, Record},
     };
 
     crate::enumerate! {
@@ -759,44 +795,6 @@ pub mod store {
 
     pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
         ids::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
-    }
-
-    pub fn import<B: Body + PartialEq>(
-        store: &mut impl FileStore,
-        records: &mut [Record<B>],
-    ) -> bool {
-        let mut existing = BTreeMap::new();
-        for (id, bytes) in store.range(0, u32::MAX) {
-            if Record::<B>::matches(bytes)
-                && let Some(identifier) = identify(bytes)
-            {
-                existing.entry(identifier).or_insert(id);
-            }
-        }
-        let mut changed = false;
-        for record in records {
-            let identifier: Identifier = record.head.get();
-            let id = match existing.get(&identifier) {
-                Some(&id) => {
-                    if let Some(present) = store.decode::<Record<B>>(id) {
-                        if present.body == record.body {
-                            record.head = present.head;
-                            continue;
-                        }
-                        record.head.set(present.head.get::<Created>());
-                    }
-                    id
-                }
-                None => {
-                    let id = store.issue_id();
-                    existing.insert(identifier, id);
-                    id
-                }
-            };
-            store.encode(id, record);
-            changed = true;
-        }
-        changed
     }
     #[cfg(test)]
     mod tests {

@@ -20,7 +20,7 @@ use crate::{
     },
     file_store::{FileStore, Mount, StoreId},
     host::{Attribute, Command, ElementEvent, EventType},
-    object::{self, Form, List, Preservation, Record, Toast, ToastPart},
+    object::{self, Form, Identifier, List, Preservation, Record, Toast, ToastPart},
 };
 
 pub(super) const CHARACTER_STORE: StoreId = StoreId { name: "investigators", version: VERSION };
@@ -52,11 +52,13 @@ pub struct Handler<S: FileStore> {
 
 impl<S: FileStore> Handler<S> {
     pub fn save(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let result = match self.investigators.as_mut() {
-            Some(investigators) => investigators.save(),
-            None => Ok(()),
+        let Some(investigators) = self.investigators.as_mut() else {
+            let mut commands =
+                self.toast.show(String::from(Notice::Unsaved.display(self.language)));
+            commands.extend(self.attachment_commands());
+            return (vec![], commands);
         };
-        match result {
+        match investigators.save() {
             Ok(()) => {
                 let mut commands = self.preservation.mark(Persistence::Stored);
                 commands.extend(self.option_commands());
@@ -72,6 +74,22 @@ impl<S: FileStore> Handler<S> {
 
     fn saved_investigators(&self) -> Vec<Record<Investigator>> {
         self.investigators.as_ref().and_then(|store| store::list(store).ok()).unwrap_or_default()
+    }
+
+    fn attachment_commands(&self) -> Vec<Command> {
+        let mut commands = self.preservation.draw();
+        if self.investigators.is_some() {
+            commands.push(Command::RemoveAttribute {
+                id:        Page::Import.to_dom(),
+                attribute: Attribute::Disabled,
+            });
+        } else {
+            let preservation = Preservation::<{ Header::Preservation.number()[0] }>::to_dom();
+            commands.extend([preservation, Page::Import.to_dom()].map(|id| {
+                Command::SetAttribute { id, attribute: Attribute::Disabled, value: String::new() }
+            }));
+        }
+        commands
     }
 
     fn option_commands(&self) -> Vec<Command> {
@@ -99,6 +117,15 @@ impl<S: FileStore> Handler<S> {
         )
     }
 
+    fn unlock_commands(&mut self) -> Vec<Command> {
+        let dialog = object::Dialog::Authentication;
+        let commands = dialog.show(self.language);
+        self.dialog = Some(dialog);
+        commands
+    }
+}
+
+impl<S: Mount> Handler<S> {
     fn import(&mut self, body: &[u8]) -> Vec<Command> {
         let imported = match import::import(body, self.now_in_ms) {
             Ok(imported) => imported,
@@ -110,16 +137,19 @@ impl<S: FileStore> Handler<S> {
             }
         };
         self.investigator = imported.investigator;
-        let changed = self
-            .investigators
-            .as_mut()
-            .is_none_or(|store| store::import(store, from_mut(&mut self.investigator)));
+        let changed = match self.investigators.as_mut() {
+            Some(store) => Self::set(store, from_mut(&mut self.investigator)),
+            None => true,
+        };
         let mut commands = Investigator::draw::<
             { Header::Investigator.number()[0] },
             { MainSection::Sheet.number()[0] },
         >(&self.investigator, self.language);
         if changed {
             commands.extend(self.preservation.mark(Persistence::Unsaved));
+        }
+        if self.investigators.is_none() {
+            commands.extend(self.attachment_commands());
         }
         if !imported.skipped.is_empty() {
             let message = format!(
@@ -132,15 +162,6 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn unlock_commands(&mut self) -> Vec<Command> {
-        let dialog = object::Dialog::Authentication;
-        let commands = dialog.show(self.language);
-        self.dialog = Some(dialog);
-        commands
-    }
-}
-
-impl<S: Mount> Handler<S> {
     fn toggle_lock(&mut self) -> Vec<Command> {
         if self.keyring.is_unlocked() {
             let mut commands = self.lock();
@@ -284,14 +305,22 @@ impl<S: Mount> event::Handler for Handler<S> {
 
     fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
         self.lost = store::lost(&mut self.investigators);
-        (vec![], vec![])
+        (vec![], self.attachment_commands())
     }
     fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>) {
         store::opened(self.id, &mut self.investigators, &mut self.lost, opened)
     }
 
     fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
-        (vec![], self.option_commands())
+        if !self.preservation.saved()
+            && self.investigator.head.get::<Identifier>() != Identifier::ZERO
+            && let Some(store) = self.investigators.as_mut()
+        {
+            Self::set(store, from_mut(&mut self.investigator));
+        }
+        let mut commands = self.attachment_commands();
+        commands.extend(self.option_commands());
+        (vec![], commands)
     }
 
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -331,6 +360,7 @@ impl<S: Mount> event::Handler for Handler<S> {
 enum Notice {
     Unreadable,
     Skipped,
+    Unsaved,
 }
 
 impl Notice {
@@ -340,6 +370,8 @@ impl Notice {
             (Self::Unreadable, Language::Ja) => "データを読み込めませんでした",
             (Self::Skipped, Language::En(_)) => "Skipped",
             (Self::Skipped, Language::Ja) => "取り込めなかった項目",
+            (Self::Unsaved, Language::En(_)) => "The data could not be saved",
+            (Self::Unsaved, Language::Ja) => "データを保存できませんでした",
         }
     }
 }
@@ -407,7 +439,7 @@ mod tests {
 #[cfg(test)]
 mod handler_tests {
     use alloc::{format, string::String, vec::Vec};
-    use std::fs;
+    use std::{fs, thread};
 
     use super::*;
     use crate::{
@@ -535,6 +567,14 @@ mod handler_tests {
             Command::SetText { value, .. } if value == Section::Skill.display(Language::Ja)
         )));
         let store = handler.process_attached().1;
+        let mut attachment =
+            Preservation::<{ Header::Preservation.number()[0] }>::new(Persistence::Stored).draw();
+        attachment.push(Command::RemoveAttribute {
+            id:        Page::Import.to_dom(),
+            attribute: Attribute::Disabled,
+        });
+        let (attached, store) = store.split_at(attachment.len());
+        assert_eq!(attached, attachment);
         assert_eq!(
             appearance.iter().map(written).collect::<Vec<_>>(),
             [
@@ -634,10 +674,14 @@ mod handler_tests {
         }
     }
 
-    fn read_sample(handler: &mut Handler<MemoryStore>) -> (Vec<Event>, Vec<Command>) {
+    fn read(handler: &mut Handler<MemoryStore>, text: &str) -> (Vec<Event>, Vec<Command>) {
         let request = start(handler);
-        let bytes = SAMPLE.as_bytes().to_vec();
+        let bytes = text.as_bytes().to_vec();
         handler.process_file(request, FileEvent::Part { size: bytes.len() as u32, bytes })
+    }
+
+    fn read_sample(handler: &mut Handler<MemoryStore>) -> (Vec<Event>, Vec<Command>) {
+        read(handler, SAMPLE)
     }
 
     fn ready() -> Handler<MemoryStore> {
@@ -987,6 +1031,65 @@ mod handler_tests {
             Some(true)
         );
         assert_eq!(MemoryStore::new(disk).unwrap().get(1), Some(&b"kept"[..]));
+    }
+
+    fn walk(seed: u64) {
+        let preservation = Preservation::<{ Header::Preservation.number()[0] }>::to_dom();
+        let mut rng = Rng::new(seed);
+        let mut handler = ready();
+        let disk = block_on(MemoryStore::open(CHARACTER_STORE, true)).unwrap();
+        let mut disabled = [true, true];
+        let mut imported: Vec<Identifier> = Vec::new();
+        let mut read_while_lost = false;
+        let mut commands = handler.initial_draw().1;
+        commands.extend(handler.process_attached().1);
+        for step in 0..80 {
+            let context = format!("seed {seed} step {step}");
+            for (disabled, id) in disabled.iter_mut().zip([&preservation, &Page::Import.to_dom()]) {
+                if let Some(&state) = states(&commands, id, Attribute::Disabled).last() {
+                    *disabled = state;
+                }
+            }
+            let attached = handler.investigators.is_some();
+            assert_eq!(disabled[0], !attached || handler.preservation.saved(), "{context}");
+            assert_eq!(disabled[1], !attached, "{context}");
+            if handler.preservation.saved() {
+                let committed =
+                    store::list::<Investigator>(&MemoryStore::new(disk.clone()).unwrap());
+                let committed: Vec<Identifier> =
+                    committed.unwrap().iter().map(|record| record.head.get()).collect();
+                assert!(imported.iter().all(|i| committed.contains(i)), "{context}");
+            }
+            commands = match rng.below(5) {
+                0 if attached || !read_while_lost => {
+                    read_while_lost = !attached;
+                    let text = format!(r#"{{ "Profile": {{ "Name": "{seed}-{step}" }} }}"#);
+                    let commands = read(&mut handler, &text).1;
+                    imported.push(handler.investigator.head.get());
+                    commands
+                }
+                1 => process_element(&mut handler, EventType::Change, preservation.clone(), "").1,
+                2 if attached => handler.process_lost().1,
+                3 if !attached => {
+                    read_while_lost = false;
+                    let mut commands = handler.process_opened(Ok(disk.clone())).1;
+                    commands.extend(handler.process_attached().1);
+                    commands
+                }
+                4 => {
+                    let option = Page::InvestigatorOption(1 + rng.below(3) as u16).to_dom();
+                    process_element(&mut handler, EventType::Click, option, "").1
+                }
+                _ => Vec::new(),
+            };
+        }
+    }
+
+    #[test]
+    fn a_random_walk_keeps_the_controls_and_the_disk_in_step_with_the_store() {
+        for seed in 0..60 {
+            thread::spawn(move || walk(seed)).join().unwrap();
+        }
     }
 
     fn process_element(
