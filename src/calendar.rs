@@ -4,7 +4,7 @@ pub mod handler;
 pub mod import;
 pub mod page;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
@@ -19,11 +19,15 @@ use core::{
 use arbitrary_int::{traits::Integer, u4, u5, u13};
 
 use crate::{
+    Language,
     bit::Zero,
     calendar::appointment::{Appointment, Cell, Parent, Tag},
     event::store,
     file_store::FileStore,
-    object::{self, Conflict, Merged, ObjectError, Record},
+    object::{
+        self, Conflict, Merged, ObjectError, Record,
+        dispute::{Choice, Dispute},
+    },
     parse, sync,
     time::{Day, Length, Month, Stamp, Unit, YEARS, Year, days_in_month},
 };
@@ -52,6 +56,56 @@ crate::enumerate! {
 pub enum Entry {
     Existing(u32),
     New(Vec<Cell>),
+    Disputed(Box<Disputed>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Disputed {
+    Tag(Dispute<Tag>),
+    Appointment(Box<Dispute<Appointment>>),
+}
+
+impl Disputed {
+    pub fn list(store: &impl FileStore) -> Vec<Self> {
+        let tags = Dispute::list(store).into_iter().map(Self::Tag);
+        let appointments = Dispute::list(store).into_iter().map(Box::new);
+        tags.chain(appointments.map(Self::Appointment)).collect()
+    }
+
+    pub fn settled(store: &impl FileStore) -> Vec<u32> {
+        let mut settled = Dispute::<Tag>::settled(store);
+        settled.extend(Dispute::<Appointment>::settled(store));
+        settled
+    }
+
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Tag(dispute) => &dispute.current.title,
+            Self::Appointment(dispute) => &dispute.current.title,
+        }
+    }
+
+    pub fn choices(&self, tags: &[Record<Tag>], language: Language) -> Vec<Choice> {
+        match self {
+            Self::Tag(dispute) => dispute.choices(
+                language,
+                |item| item.display(language),
+                |tag, item| tag.describe(item, language),
+            ),
+            Self::Appointment(dispute) => dispute.choices(
+                language,
+                |item| item.display(language),
+                |appointment, item| appointment.describe(item, tags, language),
+            ),
+        }
+    }
+
+    pub fn resolve(&self, store: &mut impl FileStore, chosen: &[usize], now_in_ms: u64) {
+        match self {
+            Self::Tag(dispute) => dispute.resolve(store, chosen, now_in_ms),
+            Self::Appointment(dispute) => dispute.resolve(store, chosen, now_in_ms),
+        }
+    }
 }
 
 pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {

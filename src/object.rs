@@ -28,6 +28,8 @@ use crate::{
     time::{Stamp, Zone, from_unix_timestamp_in_ms},
 };
 
+pub mod dispute;
+
 #[derive(Debug)]
 pub enum ObjectError {
     Decode(u32),
@@ -486,7 +488,18 @@ impl<const INPUT_NUMBER: u16> Preservation<INPUT_NUMBER> {
 
     pub fn draw(&self) -> Vec<Command> {
         vec![
-            Command::RemoveAttribute { id: Self::to_dom(), attribute: Attribute::Checked },
+            if self.persistence == Persistence::Synced {
+                Command::SetAttribute {
+                    id:        Self::to_dom(),
+                    attribute: Attribute::Checked,
+                    value:     String::new(),
+                }
+            } else {
+                Command::RemoveAttribute {
+                    id:        Self::to_dom(),
+                    attribute: Attribute::Checked,
+                }
+            },
             if self.saved() {
                 Command::SetAttribute {
                     id:        Self::to_dom(),
@@ -619,7 +632,7 @@ impl<const BUTTON_NUMBER: u16, const DIV_NUMBER: u16> Language<BUTTON_NUMBER, DI
 
 pub trait Content {
     fn display(&self, language: Lang) -> &'static str;
-    fn reveal(&self) -> Vec<Command>;
+    fn reveal(&self, language: Lang) -> Vec<Command>;
     fn conceal() -> Vec<Command>;
 }
 
@@ -629,7 +642,7 @@ pub trait Content {
 /// struct Entry;
 /// impl Content for Entry {
 ///     fn display(&self, _: Language) -> &'static str { "Save" }
-///     fn reveal(&self) -> Vec<Command> { vec![] }
+///     fn reveal(&self, _: Language) -> Vec<Command> { vec![] }
 ///     fn conceal() -> Vec<Command> { vec![] }
 /// }
 /// let dialog = Dialog::<Entry, 1, 1, 2>::Authentication;
@@ -653,6 +666,7 @@ pub trait Content {
 pub enum Dialog<E, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16> {
     Authentication,
     Entry(E),
+    Stranger,
 }
 
 impl<E, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16>
@@ -671,10 +685,20 @@ impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL
             (Self::Authentication, Lang::En(_)) => "Login",
             (Self::Authentication, Lang::Ja) => "ログイン",
             (Self::Entry(entry), _) => entry.display(language),
+            (Self::Stranger, Lang::En(_)) => "Move",
+            (Self::Stranger, Lang::Ja) => "移す",
         }
     }
 
-    pub fn show(&self, language: Lang) -> Vec<Command> {
+    fn display_cancel(&self, language: Lang) -> &'static str {
+        match (self, language) {
+            (Self::Stranger, Lang::En(_)) => "Log out",
+            (Self::Stranger, Lang::Ja) => "ログアウト",
+            _ => Cancel::<CANCEL_NUMBER>::display(language),
+        }
+    }
+
+    pub fn draw(&self, language: Lang) -> Vec<Command> {
         let mut commands = match self {
             Self::Authentication => {
                 let mut commands = E::conceal();
@@ -683,7 +707,12 @@ impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL
             }
             Self::Entry(entry) => {
                 let mut commands = Authentication::conceal::<LABEL_NUMBER>();
-                commands.extend(entry.reveal());
+                commands.extend(entry.reveal(language));
+                commands
+            }
+            Self::Stranger => {
+                let mut commands = Authentication::conceal::<LABEL_NUMBER>();
+                commands.extend(E::conceal());
                 commands
             }
         };
@@ -693,8 +722,13 @@ impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL
         });
         commands.push(Command::SetText {
             id:    Cancel::<CANCEL_NUMBER>::to_dom(),
-            value: String::from(Cancel::<CANCEL_NUMBER>::display(language)),
+            value: String::from(self.display_cancel(language)),
         });
+        commands
+    }
+
+    pub fn show(&self, language: Lang) -> Vec<Command> {
+        let mut commands = self.draw(language);
         commands.push(Command::ShowModal { id: Self::to_dom() });
         commands
     }
@@ -708,8 +742,25 @@ impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL
     pub fn reset(&self) -> Vec<Command> {
         match self {
             Self::Authentication => Authentication::reset::<LABEL_NUMBER>(),
-            Self::Entry(_) => vec![],
+            Self::Entry(_) | Self::Stranger => vec![],
         }
+    }
+}
+
+/// ```
+/// # use app::{Language, object::explain_stranger};
+/// assert_eq!(explain_stranger(Language::Ja)[0], "別のアカウントのデータです");
+/// ```
+pub fn explain_stranger(language: Lang) -> [&'static str; 2] {
+    match language {
+        Lang::En(_) => [
+            "This data belongs to another account",
+            "Moving sends everything on this device to the account you are logged in to",
+        ],
+        Lang::Ja => [
+            "別のアカウントのデータです",
+            "移すと、この端末のデータをすべて、ログイン中のアカウントに送ります",
+        ],
     }
 }
 
@@ -1014,16 +1065,24 @@ mod preservation_tests {
     }
 
     #[test]
-    fn every_mark_unchecks_the_box_and_disables_it_exactly_when_the_new_persistence_is_saved() {
+    fn every_mark_checks_the_box_once_synced_and_disables_it_once_saved() {
         for &from in Persistence::LIST {
             for &to in Persistence::LIST {
                 let mut preservation = Preservation::<2>::new(from);
                 let commands = preservation.mark(to);
                 let id = Preservation::<2>::to_dom();
                 let expected = vec![
-                    Command::RemoveAttribute {
-                        id:        id.clone(),
-                        attribute: Attribute::Checked,
+                    if to == Persistence::Synced {
+                        Command::SetAttribute {
+                            id:        id.clone(),
+                            attribute: Attribute::Checked,
+                            value:     String::new(),
+                        }
+                    } else {
+                        Command::RemoveAttribute {
+                            id:        id.clone(),
+                            attribute: Attribute::Checked,
+                        }
                     },
                     if to.saved() {
                         Command::SetAttribute {
@@ -1058,7 +1117,7 @@ mod dialog_tests {
             "Save"
         }
 
-        fn reveal(&self) -> Vec<Command> {
+        fn reveal(&self, _: Lang) -> Vec<Command> {
             vec![Command::SetText {
                 id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
                 value: String::from("revealed"),

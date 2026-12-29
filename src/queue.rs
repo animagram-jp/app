@@ -151,9 +151,11 @@ impl Queue {
         self.events.push_back(event);
 
         while let Some(event) = self.events.pop_front() {
-            let (new_events, new_commands) = self.dispatch(event);
-            self.events.extend(new_events);
-            self.commands.extend(new_commands);
+            let dispatched = self.dispatch(event);
+            for (events, commands) in [dispatched, self.handler.resume()] {
+                self.events.extend(events);
+                self.commands.extend(commands);
+            }
         }
     }
 
@@ -236,10 +238,13 @@ impl Queue {
 
         queue.visibility = VisibilityState::from(visibility_state);
 
-        let (events, commands) = queue.handler.initial_draw();
-        queue.commands.extend(commands);
-        for event in events {
-            queue.run(now_in_ms, event);
+        for (events, commands) in
+            [queue.handler.process_visibility(queue.visibility), queue.handler.initial_draw()]
+        {
+            queue.commands.extend(commands);
+            for event in events {
+                queue.run(now_in_ms, event);
+            }
         }
 
         RUNNING.store(true, Ordering::Relaxed);

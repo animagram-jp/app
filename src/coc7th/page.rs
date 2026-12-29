@@ -121,7 +121,7 @@ impl Content for Entry {
         ""
     }
 
-    fn reveal(&self) -> Vec<Command> {
+    fn reveal(&self, _: Language) -> Vec<Command> {
         Vec::new()
     }
 

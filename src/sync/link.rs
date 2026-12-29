@@ -1,4 +1,4 @@
-use alloc::{format, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 use core::{
     mem,
     ops::Range,
@@ -8,6 +8,7 @@ use core::{
 };
 
 use crate::{
+    Language,
     event::{Response, STATUS_OK, STATUS_UNAUTHORIZED},
     file_store::{FileStore, FileStoreError},
     host::{Command, Method, VisibilityState},
@@ -44,6 +45,28 @@ pub enum Notice {
     Store(FileStoreError),
 }
 
+impl Notice {
+    /// ```
+    /// # use app::{Language, sync::link::Notice};
+    /// let blocked = |grown| Notice::Blocked { count: 2, grown };
+    /// assert_eq!(blocked(true).display(Language::Ja), Some("2件を同期できません".into()));
+    /// assert_eq!(blocked(false).display(Language::Ja), None);
+    /// ```
+    pub fn display(&self, language: Language) -> Option<String> {
+        match (self, language) {
+            (Self::Blocked { count, grown: true }, Language::En(_)) => {
+                Some(format!("Cannot sync: {count}"))
+            }
+            (Self::Blocked { count, grown: true }, Language::Ja) => {
+                Some(format!("{count}件を同期できません"))
+            }
+            (Self::Expired, Language::En(_)) => Some(String::from("Log in to sync")),
+            (Self::Expired, Language::Ja) => Some(String::from("同期するにはログインが必要です")),
+            _ => None,
+        }
+    }
+}
+
 struct Flight {
     request: Request,
     sent:    u64,
@@ -78,6 +101,20 @@ impl Link {
 
     pub const fn standing(&self) -> Option<Standing> {
         self.standing
+    }
+
+    pub const fn deferred(&self) -> bool {
+        self.deferred
+    }
+
+    pub fn await_login(&mut self) -> Option<Vec<Command>> {
+        if self.renewing {
+            return None;
+        }
+        let mut output = (Vec::new(), Vec::new());
+        self.renewing = true;
+        self.poll(&mut output);
+        Some(output.1)
     }
 
     pub fn stop(&mut self) {
@@ -300,7 +337,7 @@ impl Link {
 
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 mod tests {
-    use alloc::{string::String, vec};
+    use alloc::vec;
     use core::cell::Cell;
 
     use super::*;

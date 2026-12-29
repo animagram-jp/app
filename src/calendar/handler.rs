@@ -1,4 +1,5 @@
 use alloc::{
+    boxed::Box,
     collections::BTreeMap,
     format,
     string::{String, ToString},
@@ -22,24 +23,33 @@ use crate::{
     ColorScheme, Decimal, Error, Language, VERSION,
     bit::Zero,
     calendar::{
-        self, CalendarError, Entry, HOUR_MINUTE, Kind, MONTH_DAY,
-        appointment::{Appointment, Cell, Parent, Tag},
+        self, CalendarError, Disputed, Entry, HOUR_MINUTE, Kind, MONTH_DAY,
+        appointment::{Appointment, Cell, Field, Parent, Tag},
         grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, draw_box, lane_box, lanes, span},
         import::{self, ImportError, Imported},
         page::{Dialog, Header, Page, StepButton, SurfaceList},
     },
     event::{
-        self, Event, FileEvent, Handler as _, Keyring, Opened, file,
+        self, Event, FileEvent, Handler as _, Keyring, Login, Opened, Response, file,
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
     file_store::{self, FileStore, Mount},
-    host::{Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit},
+    host::{
+        Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit,
+        VisibilityState,
+    },
     object::{
         self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
-        ToastPart, identify, new_identifier,
+        ToastPart,
+        dispute::{self, Choice},
+        identify, new_identifier,
     },
-    parse, stringify, sync,
+    parse, stringify,
+    sync::{
+        Cipher, Standing,
+        link::{Context, Link, Notice},
+    },
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
         from_unix_timestamp_in_ms, shift, sub, youbi,
@@ -47,6 +57,8 @@ use crate::{
 };
 
 const AXIS_ELEMENT_MAX_COUNTS: [u16; 2] = [7, 4];
+const OPTION_MAX_COUNT: u16 = 4;
+const CHOICE_MAX_COUNT: u16 = Field::LIST.len() as u16 - 1;
 const DAY_LIST: List = List::new(|n| Page::Day(n).to_dom(), AXIS_ELEMENT_MAX_COUNTS[0]);
 const LOCATION_LIST: List = List::new(
     |n| Page::Location(n).to_dom(),
@@ -81,14 +93,20 @@ impl Decimal for RowInRem {
 
 impl Content for Entry {
     fn display(&self, language: Language) -> &'static str {
-        match language {
-            Language::En(_) => "Save",
-            Language::Ja => "保存",
+        match (self, language) {
+            (Self::Disputed(_), Language::En(_)) => "Apply",
+            (Self::Disputed(_), Language::Ja) => "決定",
+            (_, Language::En(_)) => "Save",
+            (_, Language::Ja) => "保存",
         }
     }
 
-    fn reveal(&self) -> Vec<Command> {
-        let mut commands = Appointment::reveal::<{ Dialog::List.number()[0] }>();
+    fn reveal(&self, language: Language) -> Vec<Command> {
+        if let Self::Disputed(_) = self {
+            return Self::conceal();
+        }
+        let mut commands = Choice::conceal::<{ Dialog::List.number()[0] }>(CHOICE_MAX_COUNT);
+        commands.extend(Appointment::reveal::<{ Dialog::List.number()[0] }>(language));
         commands.push(if matches!(self, Self::New(_)) {
             Command::SetAttribute {
                 id:        Page::Delete.to_dom(),
@@ -113,6 +131,7 @@ impl Content for Entry {
             Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
             Command::SetText { id: Page::Message.to_dom(), value: String::new() },
         ]);
+        commands.extend(Choice::conceal::<{ Dialog::List.number()[0] }>(CHOICE_MAX_COUNT));
         commands.extend(Appointment::conceal::<{ Dialog::List.number()[0] }>());
         commands.push(Command::SetAttribute {
             id:        Page::Delete.to_dom(),
@@ -199,6 +218,8 @@ pub struct Handler<S: FileStore> {
         >,
     >,
     keyring:              Keyring,
+    link:                 Link,
+    stale:                bool,
     create:               Option<CreateDrag>,
     row_in_rem:           f64,
     drag:                 Option<Drag>,
@@ -241,9 +262,11 @@ impl<S: FileStore> Handler<S> {
     }
 
     pub(crate) fn loaded(&self) -> bool {
-        self.store
-            .as_ref()
-            .is_some_and(|store| store.range(0, u32::MAX).any(|(_, bytes)| !sync::is_state(bytes)))
+        self.store.as_ref().is_some_and(|store| {
+            store.range(0, u32::MAX).any(|(_, bytes)| {
+                Record::<Tag>::matches(bytes) || Record::<Appointment>::matches(bytes)
+            })
+        })
     }
 
     pub fn new(viewport_width_in_px: f64, today: Stamp, rem_in_px: f64) -> Self {
@@ -260,6 +283,8 @@ impl<S: FileStore> Handler<S> {
             bands: RefCell::new(Vec::new()),
             dialog: None,
             keyring: Keyring::LOCKED,
+            link: Link::new(STORE_IDENTIFIER.name),
+            stale: false,
             create: None,
             row_in_rem: ROW_IN_REM,
             drag: None,
@@ -730,6 +755,9 @@ impl<S: FileStore> Handler<S> {
         let Some(object::Dialog::Entry(entry)) = self.dialog.clone() else {
             return vec![];
         };
+        if let Entry::Disputed(disputed) = &entry {
+            return self.resolve(disputed, value);
+        }
         if !self.loaded() {
             return Self::reject("データがありません");
         }
@@ -778,7 +806,72 @@ impl<S: FileStore> Handler<S> {
                 entry.edit(draft, &locations)?;
                 Ok((id, entry))
             }
+            Entry::Disputed(_) => Err("入力を読み取れません"),
         }
+    }
+
+    fn disputes(&self) -> Vec<Disputed> {
+        self.store.as_ref().map(Disputed::list).unwrap_or_default()
+    }
+
+    fn draw_dispute(&mut self, disputed: Disputed) -> Vec<Command> {
+        let tags =
+            self.store.as_ref().and_then(|store| store::list(store).ok()).unwrap_or_default();
+        let (heading, choices) =
+            (String::from(disputed.title()), disputed.choices(&tags, self.language));
+        let dialog = object::Dialog::Entry(Entry::Disputed(Box::new(disputed)));
+        let mut commands = dialog.draw(self.language);
+        commands.extend(Choice::reveal::<{ Dialog::List.number()[0] }>(
+            &choices,
+            CHOICE_MAX_COUNT,
+            self.language,
+        ));
+        commands.extend([
+            Command::SetText { id: Page::Heading.to_dom(), value: heading },
+            Command::SetText {
+                id:    Page::Message.to_dom(),
+                value: String::from(dispute::explain(self.language)),
+            },
+        ]);
+        self.dialog = Some(dialog);
+        commands
+    }
+
+    fn show_dispute(&mut self) -> Vec<Command> {
+        let Some(disputed) = self.disputes().into_iter().next() else {
+            return vec![];
+        };
+        let mut commands = self.draw_dispute(disputed);
+        commands.push(Command::ShowModal { id: Page::Dialog.to_dom() });
+        commands
+    }
+
+    fn resolve(&mut self, disputed: &Disputed, value: &str) -> Vec<Command> {
+        let mut commands = Vec::new();
+        if self.disputes().contains(disputed)
+            && let Some(store) = self.store.as_mut()
+        {
+            disputed.resolve(store, &Choice::decode(value), self.now_in_ms);
+            commands.extend(self.mark_dirty());
+            commands.extend(self.redraw());
+        }
+        commands.extend(match self.disputes().into_iter().next() {
+            Some(next) => self.draw_dispute(next),
+            None => self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default(),
+        });
+        commands
+    }
+
+    fn redraw(&mut self) -> Vec<Command> {
+        self.locations = self.count_locations();
+        self.fit_rectgrid();
+        let mut commands = self.draw_records();
+        commands.extend(self.option_commands());
+        commands
+    }
+
+    fn editing(&self) -> bool {
+        self.dialog.is_some() || self.drag.is_some() || self.create.is_some()
     }
 
     fn drag_cancel(&mut self) -> Vec<Command> {
@@ -891,34 +984,6 @@ impl<S: FileStore> Handler<S> {
         self.base
     }
 
-    fn click_control(&mut self, page: Page) -> (Vec<Event>, Vec<Command>) {
-        match page {
-            Page::Step(button) => {
-                self.base = match button {
-                    StepButton::Today => self.today,
-                    _ => {
-                        shift(self.base, TimeUnit::Day, self.step_days(button)).unwrap_or(self.base)
-                    }
-                };
-                (vec![], self.date_commands())
-            }
-            Page::Toast(ToastPart::Slot(n)) => (vec![], vec![Toast::hide(n)]),
-            Page::LanguageOption(l) => {
-                self.language = l;
-                let mut commands = self.date_commands();
-                commands.extend(self.header_commands());
-                commands.push(object::Language::<
-                    { Header::Language.number()[0] },
-                    { Header::Language.number()[1] },
-                >::draw(l));
-                (vec![], commands)
-            }
-            Page::Delete => (vec![], self.delete_commands()),
-            Page::Reload => self.discard_commands(),
-            _ => (vec![], vec![]),
-        }
-    }
-
     fn step_days(&self, button: StepButton) -> i64 {
         let (unit, page) = if self.month() {
             (i64::from(Day::Week.days()), i64::from(Month::days()))
@@ -950,18 +1015,21 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn option_commands(&self) -> Vec<Command> {
-        if !self.loaded() {
-            return vec![];
+        let mut commands = Vec::new();
+        for parent in [Parent::Status, Parent::Type, Parent::Location] {
+            let tags = self.tags(parent);
+            for (tag, n) in tags.iter().zip(1..=OPTION_MAX_COUNT) {
+                commands.extend(Tag::draw_option::<{ Dialog::List.number()[0] }>(n, tag));
+            }
+            commands.extend((1..=OPTION_MAX_COUNT).skip(tags.len()).map(|n| {
+                Command::SetAttribute {
+                    id:        Tag::to_option::<{ Dialog::List.number()[0] }>(parent, n),
+                    attribute: Attribute::Hidden,
+                    value:     String::new(),
+                }
+            }));
         }
-        [
-            (Parent::Status, usize::MAX),
-            (Parent::Type, usize::MAX),
-            (Parent::Location, usize::from(AXIS_ELEMENT_MAX_COUNTS[1])),
-        ]
-        .into_iter()
-        .flat_map(|(parent, count)| self.tags(parent).into_iter().take(count).zip(1u16..))
-        .flat_map(|(tag, n)| Tag::draw_option::<{ Dialog::List.number()[0] }>(n, &tag))
-        .collect()
+        commands
     }
 
     fn visible_cards(&self, entries: &BTreeMap<u32, Record<Appointment>>) -> Vec<Card> {
@@ -1138,6 +1206,14 @@ impl<S: FileStore> Handler<S> {
             .filter_map(|id| Some((id, self.appointment(id)?)))
             .collect();
         let (statuses, types) = (self.tags(Parent::Status), self.tags(Parent::Type));
+        let disputes = self.disputes();
+        let disputed: Vec<u32> = disputes
+            .iter()
+            .filter_map(|disputed| match disputed {
+                Disputed::Appointment(dispute) => Some(dispute.subject),
+                Disputed::Tag(_) => None,
+            })
+            .collect();
         let cards =
             if self.month() { self.month_cards(&entries) } else { self.visible_cards(&entries) };
         let rem = |length: Px| length.get() / self.rem_in_px;
@@ -1163,6 +1239,7 @@ impl<S: FileStore> Handler<S> {
                 ([rem(x), rem(y)], [rem(width), rem(height)]),
                 &statuses,
                 &types,
+                disputed.contains(&card.id),
                 self.language,
             ));
         }
@@ -1175,7 +1252,23 @@ impl<S: FileStore> Handler<S> {
             });
         }
         *self.placed.borrow_mut() = placed;
+        commands.extend(self.draw_conflict(disputes.len()));
         commands
+    }
+
+    fn draw_conflict(&self, count: usize) -> [Command; 2] {
+        let id = Page::Conflict.to_dom();
+        [
+            Command::SetText {
+                id:    id.clone(),
+                value: format!("{} {count}", dispute::display(self.language)),
+            },
+            if count == 0 {
+                Command::SetAttribute { id, attribute: Attribute::Hidden, value: String::new() }
+            } else {
+                Command::RemoveAttribute { id, attribute: Attribute::Hidden }
+            },
+        ]
     }
 
     fn mark_dirty(&mut self) -> Vec<Command> {
@@ -1191,38 +1284,6 @@ impl<S: FileStore> Handler<S> {
             entry.head.touch(self.now_in_ms);
             store.encode(id, &entry);
         }
-    }
-
-    fn save_commands(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let Some(store) = self.store.as_mut() else {
-            return (vec![], vec![]);
-        };
-        if let Err(error) = store.save() {
-            let (events, mut commands) = store::failed(self.store_identifier, error);
-            commands.extend(self.preservation.mark(Persistence::Unsaved));
-            return (events, commands);
-        }
-        (vec![], self.preservation.mark(Persistence::Stored))
-    }
-
-    pub fn discard_commands(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let Some(store) = self.store.as_mut() else {
-            return (vec![], vec![]);
-        };
-        if let Err(error) = store.discard() {
-            return store::failed(self.store_identifier, error);
-        }
-        let locations = self.count_locations();
-        let mut commands = Vec::new();
-        if locations != self.locations {
-            self.locations = locations;
-            self.fit_rectgrid();
-            commands.extend(self.draw_locations());
-        }
-        commands.extend(self.band_commands());
-        commands.extend(self.card_commands());
-        commands.extend(self.preservation.mark(Persistence::Stored));
-        (vec![], commands)
     }
 
     pub fn dirty(&self) -> bool {
@@ -1468,6 +1529,65 @@ impl<S: FileStore> Handler<S> {
 }
 
 impl<S: Mount> Handler<S> {
+    fn click_control(&mut self, page: Page) -> (Vec<Event>, Vec<Command>) {
+        match page {
+            Page::Step(button) => {
+                self.base = match button {
+                    StepButton::Today => self.today,
+                    _ => {
+                        shift(self.base, TimeUnit::Day, self.step_days(button)).unwrap_or(self.base)
+                    }
+                };
+                (vec![], self.date_commands())
+            }
+            Page::Toast(ToastPart::Slot(n)) => (vec![], vec![Toast::hide(n)]),
+            Page::LanguageOption(l) => {
+                self.language = l;
+                let mut commands = self.date_commands();
+                commands.extend(self.header_commands());
+                commands.push(object::Language::<
+                    { Header::Language.number()[0] },
+                    { Header::Language.number()[1] },
+                >::draw(l));
+                (vec![], commands)
+            }
+            Page::Delete => (vec![], self.delete_commands()),
+            Page::Reload => self.discard_commands(),
+            Page::Conflict => (vec![], self.show_dispute()),
+            _ => (vec![], vec![]),
+        }
+    }
+
+    fn save_commands(&mut self) -> (Vec<Event>, Vec<Command>) {
+        let Some(store) = self.store.as_mut() else {
+            return (vec![], vec![]);
+        };
+        if self.link.standing() == Some(Standing::Settled) {
+            for id in Disputed::settled(store) {
+                store.delete(id);
+            }
+        }
+        if let Err(error) = store.save() {
+            let (events, mut commands) = store::failed(self.store_identifier, error);
+            commands.extend(self.preservation.mark(Persistence::Unsaved));
+            return (events, commands);
+        }
+        let commands = self.preservation.mark(Persistence::Stored);
+        self.synchronize_after(commands, Link::start)
+    }
+
+    pub fn discard_commands(&mut self) -> (Vec<Event>, Vec<Command>) {
+        let Some(store) = self.store.as_mut() else {
+            return (vec![], vec![]);
+        };
+        if let Err(error) = store.discard() {
+            return store::failed(self.store_identifier, error);
+        }
+        let mut commands = self.redraw();
+        commands.extend(self.preservation.mark(Persistence::Stored));
+        self.synchronize_after(commands, Link::start)
+    }
+
     pub(super) fn set_imported(store: &mut S, mut imported: Imported) -> Result<bool, ImportError> {
         let tags = imported.tags.iter().map(|t| (t.head.get::<Identifier>(), Some(t.parent)));
         let appointments = imported.appointments.iter().map(|a| (a.head.get::<Identifier>(), None));
@@ -1508,11 +1628,109 @@ impl<S: Mount> Handler<S> {
         }
     }
 
+    fn log_out(&mut self) -> Vec<Command> {
+        let mut commands = self.lock();
+        self.link.stop();
+        commands.push(self.draw_lock());
+        commands.extend(self.mark_saved(Persistence::Stored));
+        commands
+    }
+
+    fn mark_saved(&mut self, persistence: Persistence) -> Vec<Command> {
+        if self.preservation.saved() && self.preservation.persistence() != persistence {
+            self.preservation.mark(persistence)
+        } else {
+            vec![]
+        }
+    }
+
+    fn synchronize<O>(
+        &mut self,
+        act: impl FnOnce(&mut Link, Option<Context<'_, S, Cipher<CalendarError>>>) -> O,
+    ) -> O {
+        let editing = self.editing();
+        let Self { link, store, keyring, now_in_ms, .. } = self;
+        let context = store.as_mut().zip(keyring.session()).map(|(store, session)| Context {
+            store,
+            user: session.user,
+            codec: Cipher::new(session.root(), STORE_IDENTIFIER.name, calendar::merge, *now_in_ms),
+            editing,
+            now_in_ms: *now_in_ms,
+        });
+        act(link, context)
+    }
+
+    fn synchronize_after(
+        &mut self,
+        mut commands: Vec<Command>,
+        act: impl FnOnce(
+            &mut Link,
+            Option<Context<'_, S, Cipher<CalendarError>>>,
+        ) -> (Vec<Notice>, Vec<Command>),
+    ) -> (Vec<Event>, Vec<Command>) {
+        let output = self.synchronize(act);
+        let (events, announced) = self.announce(output);
+        commands.extend(announced);
+        (events, commands)
+    }
+
+    fn announce(
+        &mut self,
+        (notices, mut commands): (Vec<Notice>, Vec<Command>),
+    ) -> (Vec<Event>, Vec<Command>) {
+        let mut events = Vec::new();
+        for notice in notices {
+            if let Some(message) = notice.display(self.language) {
+                commands.extend(self.toast.show(message));
+            }
+            commands.extend(match notice {
+                Notice::Changed => self.redraw(),
+                Notice::Settled => self.mark_saved(Persistence::Synced),
+                Notice::Blocked { .. } | Notice::Failed => self.mark_saved(Persistence::Stored),
+                Notice::Unauthorized => {
+                    let mut commands = self.mark_saved(Persistence::Stored);
+                    commands.extend(self.renew());
+                    commands
+                }
+                Notice::Expired => self.log_out(),
+                Notice::Stranger(_) => self.show_stranger(),
+                Notice::Store(error) => {
+                    let (lost, mut commands) = store::failed(self.store_identifier, error);
+                    events.extend(lost);
+                    commands.extend(self.redraw());
+                    if !self.store.as_ref().is_some_and(FileStore::is_saved) {
+                        commands.extend(self.preservation.mark(Persistence::Unsaved));
+                    }
+                    commands
+                }
+            });
+        }
+        (events, commands)
+    }
+
+    fn show_stranger(&mut self) -> Vec<Command> {
+        let dialog = object::Dialog::Stranger;
+        let mut commands = dialog.show(self.language);
+        self.dialog = Some(dialog);
+        let [heading, message] = object::explain_stranger(self.language);
+        commands.extend([
+            Command::SetText { id: Page::Heading.to_dom(), value: String::from(heading) },
+            Command::SetText { id: Page::Message.to_dom(), value: String::from(message) },
+        ]);
+        commands
+    }
+
+    fn move_store(&mut self) -> (Vec<Event>, Vec<Command>) {
+        let commands = self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default();
+        self.synchronize_after(commands, |link, context| match context {
+            Some(context) => link.reset(context),
+            None => (vec![], vec![]),
+        })
+    }
+
     fn toggle_lock(&mut self) -> Vec<Command> {
         if self.keyring.is_unlocked() {
-            let mut commands = self.lock();
-            commands.push(self.draw_lock());
-            commands
+            self.log_out()
         } else {
             let mut commands = vec![self.draw_lock()];
             commands.extend(self.unlock_commands());
@@ -1644,10 +1862,18 @@ impl<S: Mount> event::Handler for Handler<S> {
                 _ => (vec![], vec![]),
             },
             EventType::Close if page == Some(Page::Dialog) => {
-                (vec![], self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default())
+                let Some(dialog) = self.dialog.take() else {
+                    return (vec![], vec![]);
+                };
+                let mut commands = dialog.reset();
+                if matches!(dialog, object::Dialog::Stranger) {
+                    commands.extend(self.log_out());
+                }
+                (vec![], commands)
             }
             EventType::Submit if page == Some(Page::Form) => match self.dialog {
                 Some(object::Dialog::Authentication) => (vec![], self.submit_unlock(&event.value)),
+                Some(object::Dialog::Stranger) => self.move_store(),
                 _ => (vec![], self.submit(&event.value)),
             },
             EventType::Scroll => {
@@ -1717,11 +1943,52 @@ impl<S: Mount> event::Handler for Handler<S> {
                 return (vec![], self.toast.show(notice));
             }
         };
-        self.locations = self.count_locations();
-        self.fit_rectgrid();
-        commands.extend(self.draw_records());
-        commands.extend(self.option_commands());
+        commands.extend(self.redraw());
         (vec![], commands)
+    }
+
+    fn process_visibility(&mut self, state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
+        self.synchronize_after(vec![], |link, context| link.process_visibility(state, context))
+    }
+
+    fn process_timeout(&mut self, request: u32) -> (Vec<Event>, Vec<Command>) {
+        let output = self.synchronize(|link, context| link.process_timeout(request, context));
+        self.announce(output.unwrap_or_default())
+    }
+
+    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
+        let output = self.synchronize(|link, context| link.process_response(response, context));
+        self.announce(output.unwrap_or_default())
+    }
+
+    fn process_login(&mut self, login: Login) -> (Vec<Event>, Vec<Command>) {
+        let mut commands = Vec::new();
+        match login {
+            Login::Accepted => return self.synchronize_after(commands, Link::start),
+            Login::Unreachable => match self.link.await_login() {
+                Some(awaiting) => commands.extend(awaiting),
+                None => return (vec![], commands),
+            },
+            Login::Refused | Login::Unregistered | Login::Abandoned => {
+                commands.extend(self.log_out());
+            }
+        }
+        if let Some(message) = login.display(self.language) {
+            commands.extend(self.toast.show(message));
+        }
+        (vec![], commands)
+    }
+
+    fn resume(&mut self) -> (Vec<Event>, Vec<Command>) {
+        if self.editing() {
+            return (vec![], vec![]);
+        }
+        let commands = if replace(&mut self.stale, false) { self.redraw() } else { vec![] };
+        if self.link.deferred() {
+            self.synchronize_after(commands, Link::resume)
+        } else {
+            (vec![], commands)
+        }
     }
 
     fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -1742,7 +2009,8 @@ impl<S: Mount> event::Handler for Handler<S> {
     fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
         let mut commands = self.attachment_commands();
         if replace(&mut self.attached, true) {
-            return (vec![], commands);
+            self.stale = true;
+            return self.synchronize_after(commands, Link::process_attached);
         }
         let Some(checked) = self.store.as_ref().map(calendar::check) else {
             return (vec![], commands);
@@ -1756,7 +2024,7 @@ impl<S: Mount> event::Handler for Handler<S> {
             }
             Ok(()) => self.option_commands(),
         });
-        (vec![], commands)
+        self.synchronize_after(commands, Link::process_attached)
     }
 
     fn keyring(&mut self) -> &mut Keyring {
@@ -1781,6 +2049,9 @@ fn corner_cursor(corner: Corner) -> Option<Keyword> {
         [None, None] => None,
     }
 }
+
+#[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
+mod simulation;
 
 #[cfg(test)]
 mod tests {
@@ -1917,6 +2188,7 @@ mod tests {
             page_states(&commands, Attribute::Hidden)
                 .into_iter()
                 .filter_map(|(page, hidden)| hidden.then_some(page))
+                .filter(|page| !matches!(page, Page::Conflict | Page::List))
                 .collect::<Vec<_>>(),
             Vec::<Page>::new()
         );
@@ -1940,6 +2212,7 @@ mod tests {
             page_states(&commands, Attribute::Hidden)
                 .into_iter()
                 .filter_map(|(page, hidden)| hidden.then_some(page))
+                .filter(|page| !matches!(page, Page::Conflict | Page::List))
                 .collect::<Vec<_>>(),
             (4..=7).map(Page::Day).chain((13..=28).map(Page::Location)).collect::<Vec<_>>()
         );
@@ -1965,6 +2238,7 @@ mod tests {
             page_states(&commands, Attribute::Hidden)
                 .into_iter()
                 .filter_map(|(page, hidden)| hidden.then_some(page))
+                .filter(|page| !matches!(page, Page::Conflict | Page::List))
                 .collect::<Vec<_>>(),
             (2..=7).map(Page::Day).chain((5..=28).map(Page::Location)).collect::<Vec<_>>()
         );
@@ -2220,7 +2494,8 @@ mod tests {
         )
         .1;
         assert_eq!(text_of(&commands, &Page::Title.to_dom()).unwrap(), "3");
-        assert_eq!(texts(&commands).len(), 2);
+        assert_eq!(text_of(&commands, &Page::DayTitle(1).to_dom()).unwrap(), "10/3(土)");
+        assert_eq!(texts(&commands).len(), 3);
     }
 
     fn start<S: Mount>(handler: &mut Handler<S>) -> u32 {
@@ -4361,6 +4636,7 @@ mod tests {
                     None => 0,
                     Some(object::Dialog::Entry(_)) => 1,
                     Some(object::Dialog::Authentication) => 2,
+                    Some(object::Dialog::Stranger) => unreachable!(),
                 };
                 assert_eq!(state, model, "{seed} {step}");
                 assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
@@ -4734,6 +5010,7 @@ mod tests {
             page_states(&commands, Attribute::Hidden)
                 .into_iter()
                 .filter_map(|(page, hidden)| hidden.then_some(page))
+                .filter(|page| !matches!(page, Page::Conflict | Page::List))
                 .collect::<Vec<_>>(),
             (1..=28).map(Page::Location).collect::<Vec<_>>()
         );
@@ -4961,14 +5238,10 @@ mod tests {
 
         let (handler, _) = drag_fixture();
         let commands = handler.option_commands();
-        assert!(!commands.iter().any(|command| matches!(
-            command,
-            Command::SetAttribute { attribute: Attribute::Hidden, .. }
-        )));
         let shown: Vec<Id> = commands
-            .into_iter()
+            .iter()
             .filter_map(|command| match command {
-                Command::RemoveAttribute { id, attribute: Attribute::Hidden } => Some(id),
+                Command::RemoveAttribute { id, attribute: Attribute::Hidden } => Some(id.clone()),
                 _ => None,
             })
             .collect();
@@ -4977,6 +5250,13 @@ mod tests {
             .chain((1..=4).map(|n| (Parent::Location, n)))
             .map(|(parent, n)| Tag::to_option::<LIST>(parent, n));
         assert_eq!(shown, present.collect::<Vec<_>>());
+        for (parent, count) in [(Parent::Status, 1), (Parent::Type, 1), (Parent::Location, 4)] {
+            for n in 1..=OPTION_MAX_COUNT {
+                let id = Tag::to_option::<LIST>(parent, n);
+                let hidden = states(&commands, &id, Attribute::Hidden);
+                assert_eq!(hidden, [n > count], "{parent:?} {n}");
+            }
+        }
     }
 
     #[test]

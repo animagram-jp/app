@@ -216,7 +216,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | `host::js` | `SOURCE, array, member, object, function, identifiers, namespace, references, methods, literals, address, command, event` | - | テストとdoctestだけが使う。host.jsとarena.jsのソースから語彙と識別子を読み、Rust側の定義と照合する。doctestは`cfg(test)`の無いライブラリをリンクするため、wasm32以外では常にコンパイルされる。 |
 | event.rs | `event` | `Event, Response, FileEvent, ConnectionEvent, WindowEvent, VisualViewportEvent, Opened, BODY_SIZE_MAX, STATUS_*` | `crate::{event::gesture, file_store, host}` | appが受け取るeventの型。`BODY_SIZE_MAX`は`Fetch`と`Response`の本文の上限で、bytesの長さがu16であることから決まる。 |
 | | | `Handler` | `crate::{credential, event::gesture, file_store, host, object, vault}` | アプリのtrait。`type Store: FileStore`を持つ。`Handler::find`は、開くstoreの版を選ぶ既定の実装。`Handler::set`は、レコードを`FileStore`に`set`する既定の実装で、`identifier`が同じレコードをidと`Created`を保って上書きし、無ければ新規に作る。本文が同じなら書かず、渡したレコードの`Head`を保存済みのものに揃える。 |
-| | | `Keyring, Session, Unlocked, *_REQUEST` | `crate::{credential, host, vault}` | feature `vault`. 端末側のログイン状態と、認証のリクエスト番号。 |
+| | | `Keyring, Session, Unlocked, Login, *_REQUEST` | `crate::{credential, host, vault}` | feature `vault`. 端末側のログイン状態、ログインの結果、認証のリクエスト番号。 |
 | | `event::file` | `Read, Progress` | `crate::{event, host::{self, dom}}` | `Read`は`ReadFile`を出し、`FileEvent::Part`を`size`に達するまで連結する。`start`のたびに`request`を進め、進行中の`request`でない`File`は読み飛ばす。結果は`Progress`。 |
 | | `event::store` | `Persistence, open, opened, lost, failed, retryable, startup` | `crate::{event, file_store, host}` | ストアの開閉と失効。 |
 | | | `tenancy, occupancy, vacancy` | `crate::{file_store, host}` | ページ間のstoreの占有。 |
@@ -227,13 +227,14 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `List, Toast, ToastPart` | `crate::{bit, host::{self, dom}}` | 連番の要素の表示と、トースト。 |
 | | | `Preservation, Appearance, Language` | `crate::{event::store, host::{self, dom}}` | ヘッダーの保存状態、配色、言語。 |
 | | | `Dialog, Content, Authentication, Submit, Cancel, Form` | `crate::host::{self, dom}` | ダイアログと認証フォーム。 |
+| object/dispute.rs | `object::dispute` | `Dispute::{list, settled, choices, resolve}, Choice::{reveal, conceal, decode}, display, explain` | `crate::{event::store, file_store, host, object}` | [Server.md](./reference/Server.md). `Conflict`と対象のレコードの組と、その値を選ぶ2択の行。 |
 | credential.rs | `credential` | `normalize, salt, stretch, extract, authentication_key, wrap_key` | - | feature `credential`. 認証プロトコル。serverと共有する。emailの正規化、`salt` / `extract`(PRF出力) / `authentication_key` / `wrap_key`のHKDF導出、`stretch`(Argon2id、feature `vault`)。 |
 | | | `verifier, verify, digest, to_hexadecimal, from_hexadecimal, CredentialError` | - | `verifier` / `verify`はHMACと定数時間比較。 |
 | vault.rs | `vault` | `Root, generate_root, wrap_root, unwrap_root, store_key, VaultError` | `crate::credential` | feature `vault`. `Root`(`generation`と`root_key`)の生成と`wrap_key`による包み込み、store名ごとの`store_key`。 |
 | | | `encrypt_record, decrypt_record, read_generation, PLAINTEXT_SIZE_MAX` | `crate::{credential, server::sync}` | レコードのAEAD(XChaCha20-Poly1305、先頭に`generation`を置き、`generation`と`identifier`をAADに束ねる)。 |
 | sync.rs | `sync` | `Replica::{request, respond, reset, user, blocked}, Request, Dispatch, Answer, Standing, is_state` | `crate::{bit, file_store, object, server::sync}` | [Server.md](./reference/Server.md). feature `sync`. `FileStore`上の端末側の同期。`is_state`は、同期の状態のレコードを見分ける。 |
 | | | `Codec, Cipher` | `crate::{credential, object, vault}` | `Replica`に暗号とマージを渡すtraitと、feature `vault`のその実装。 |
-| sync/link.rs | `sync::link` | `Link::{start, resume, reset, stop, process_attached, process_visibility, process_timeout, process_response}, Context, Notice` | `crate::{event, file_store, host, object, sync}` | `Replica`とhostの間で、送る時機と応答の対応付けを持つ。 |
+| sync/link.rs | `sync::link` | `Link::{start, resume, deferred, await_login, reset, stop, process_attached, process_visibility, process_timeout, process_response}, Context, Notice` | `crate::{event, file_store, host, object, sync}` | `Replica`とhostの間で、送る時機と応答の対応付けを持つ。 |
 | meet.rs | `meet` | `Meet::{start, offer, discard, send, is_open, process_timeout, process_response, process_connection}, Notice, SendError` | `crate::{event, host, server::meet}` | [Meet.md](./reference/Meet.md). feature `meet`. 端末側の接続管理。 |
 | | | `Signal, Payload, decode` | `crate::{host, server::meet}` | signalの符号化と復号。 |
 | | | `split, Assembly, AssemblyError` | - | メッセージの分割と連結。 |
@@ -250,7 +251,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | coc7th/roll.rs | `coc7th::roll` | `Roll, SuccessLevel, Difficulty, roll_skill, roll_combined` | `crate::coc7th::dice` | ロール種別と成功度。 |
 | | | `BoutOfMadness, MadnessRealTime, MadnessSummary, PhobiaAndMania, Phobia, Mania, FailedCasting, FailedCastingMinor, FailedCastingMajor, FailureOrSuccess, SaneOrInsane, DevelopedOrUndeveloped` | - | ロールの結果の語彙と表。 |
 | coc7th/handler.rs | `coc7th::handler` | `Handler, CHARACTER_STORE_IDENTIFIER` | `crate::{bit, coc7th::{self, import, investigator, page}, event::{self, file, store}, file_store, host, object}` | DOMを操作する、ドメイン固有のステートを持つ`Handler`定義。`Record<Investigator>`のフィールドとhostの`dom::Id`を相互にバルクマッピングして、DOMと内部データを相互変換する。importしたシートは`Handler::set`で`FileStore`に`set`する。storeが無い間はシートを`Handler`が持ち、storeが付いた時に`set`する。storeが無い間は、保存のチェックボックスとimport入力を不活性にする。 |
-| calendar.rs | `calendar` | `Kind, Entry, CalendarError` | `crate::{calendar::appointment, object}` | feature `calendar`. カレンダーアプリ。FileStoreの要素のidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う。 |
+| calendar.rs | `calendar` | `Kind, Entry, Disputed, CalendarError` | `crate::{calendar::appointment, object}` | feature `calendar`. カレンダーアプリ。FileStoreの要素のidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う。 |
 | | | `tags, check, merge` | `crate::{calendar::appointment, event::store, file_store, object}` | `tags`は`position`の昇順。0はNoneとして末尾。同値は保存順。`merge`は[Server.md](./reference/Server.md)。 |
 | | | `parse_time, parse_date, YEAR_DAY, MONTH_DAY, HOUR_MINUTE` | `crate::{bit, time}` | 時刻と日付の読み取りと、表示範囲。 |
 | calendar/grid.rs | `calendar::grid` | `Grid, Axis, Day, Month, Cell, Clock, CLOCK, AXES` | `crate::time` | 座標。 |
@@ -259,7 +260,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Field, CardPart` | `crate::host::{self, dom}` | フォームとカードの構成要素。 |
 | calendar/import.rs | `calendar::import` | `import, export, Imported, ImportError` | `crate::{calendar::{self, appointment}, event::store, file_store, object, time}` | `import`はJSONから`Record<Tag>`と`Record<Appointment>`を組み、`export`は`FileStore`からJSONを組む。 |
 | calendar/page.rs | `calendar::page` | `Page::{to_dom, from_dom}, Header, Dialog, StepButton, SurfaceList` | `crate::{calendar::grid, host::dom, object}` | 位置番号と、`dom::Id`と対応する`Page`。 |
-| calendar/handler.rs | `calendar::handler` | `Handler, Band, BandKind, STORE_IDENTIFIER` | `crate::{bit, calendar::{self, appointment, grid, import, page}, event::{self, file, gesture, store}, file_store, host, object, time}` | `Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断は`Handler`が行う。`Handler::set_imported`は、importしたレコードを`Handler::set`で`FileStore`に`set`する。配列(`locations`、`statuses`、`types`、`appointments`)と`identifier`が同じレコードを上書きし、無ければ新規に作る。JSONに無いレコードは残す。同じ`identifier`が別の配列の種別で保存されていれば、何も`set`せずに全体を拒否する。storeが無い間は、保存のチェックボックス、import入力、再読み込みボタンを不活性にする。 |
+| calendar/handler.rs | `calendar::handler` | `Handler, Band, BandKind, STORE_IDENTIFIER` | `crate::{bit, calendar::{self, appointment, grid, import, page}, event::{self, file, gesture, store}, file_store, host, object, sync, time}` | `Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断は`Handler`が行う。`Handler::set_imported`は、importしたレコードを`Handler::set`で`FileStore`に`set`する。配列(`locations`、`statuses`、`types`、`appointments`)と`identifier`が同じレコードを上書きし、無ければ新規に作る。JSONに無いレコードは残す。同じ`identifier`が別の配列の種別で保存されていれば、何も`set`せずに全体を拒否する。storeが無い間は、保存のチェックボックス、import入力、再読み込みボタンを不活性にする。 |
 | server.rs | `server` | `Principal, Action, Resource, authorize` | - | [Server.md](./reference/Server.md). feature `server`. 認可。 |
 | | | `Open` | `crate::file_store` | feature `server`. `root`の下の`FileStore`を開くtrait。 |
 | server/meet.rs | `server::meet` | `Kind, Signal, encode, POLL_SIZE_MAX, MeetError` | `crate::event` | [Meet.md](./reference/Meet.md). feature `meet`. P2Pシグナリングのワイヤ(`Kind` / `Signal`とpollのencode)。 |

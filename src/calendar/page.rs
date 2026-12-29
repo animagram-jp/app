@@ -23,6 +23,7 @@ crate::enumerate! {
         Zoom,
         Reload,
         Preservation,
+        Conflict,
         Appearance,
         Language,
         Import,
@@ -34,9 +35,9 @@ impl Header {
         match self {
             Self::Other | Self::Axis => [0, 0],
             Self::Unlock | Self::Step | Self::Zoom | Self::Reload => [1, 0],
-            Self::Preservation | Self::Import => [2, 0],
-            Self::Appearance => [2, 2],
-            Self::Language => [3, 3],
+            Self::Preservation | Self::Conflict | Self::Import => [2, 0],
+            Self::Appearance => [3, 2],
+            Self::Language => [4, 3],
         }
     }
 }
@@ -116,6 +117,7 @@ pub enum Page {
     Step(StepButton),
     Zoom,
     Reload,
+    Conflict,
     Import,
     LanguageOption(Language),
     AppearanceOption(ColorScheme),
@@ -182,6 +184,7 @@ impl Page {
             ),
             Self::Zoom => join(header(), &[(Tag::Input, Header::Zoom.number()[0])]),
             Self::Reload => join(header(), &[(Tag::Button, Header::Reload.number()[0])]),
+            Self::Conflict => join(header(), &[(Tag::Button, Header::Conflict.number()[0])]),
             Self::Import => {
                 join(header(), &[(Tag::Label, Header::Import.number()[0]), (Tag::Input, 0)])
             }
@@ -279,6 +282,9 @@ impl Page {
             [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Reload.number()[0] => {
                 Self::Reload
             }
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Conflict.number()[0] => {
+                Self::Conflict
+            }
             [(Tag::Main, 0), (Tag::Ol, 0)] => Self::TimeAxis,
             [(Tag::Main, 0), (Tag::Ol, 0), (Tag::Li, row @ 1..), (Tag::Span, side @ 1..)] => {
                 Self::AxisLabel(*side, *row)
@@ -339,6 +345,7 @@ mod tests {
             Page::Title,
             Page::Zoom,
             Page::Reload,
+            Page::Conflict,
             Page::Import,
             Page::Unlock,
             Page::LanguageOption(Language::En(En::Gb)),
@@ -421,7 +428,7 @@ mod tests {
             Header::Axis => Vec::from([at(Tag::Fieldset, first)]),
             Header::Step => Vec::from([at(Tag::Div, first)]),
             Header::Zoom | Header::Preservation => Vec::from([at(Tag::Input, first)]),
-            Header::Reload => Vec::from([at(Tag::Button, first)]),
+            Header::Reload | Header::Conflict => Vec::from([at(Tag::Button, first)]),
             Header::Appearance | Header::Language => {
                 Vec::from([at(Tag::Button, first), at(Tag::Div, second)])
             }

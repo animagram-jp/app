@@ -30,7 +30,11 @@ use crate::{
         dom::{self, Id},
         parse_url_search_params,
     },
-    object::{Body, Identifier, Merge, Record, Side, select},
+    object::{
+        Body, Identifier, Merge, Record, Side,
+        dispute::{self, Choice},
+        select,
+    },
     time::{Format, Length, Stamp, Unit, add, diff, display, shift},
 };
 
@@ -40,6 +44,18 @@ crate::enumerate! {
         Location,
         Status,
         Type,
+    }
+}
+
+impl Parent {
+    pub fn display(self, language: Language) -> &'static str {
+        match self {
+            Self::Other => Field::Other,
+            Self::Location => Field::Spatial,
+            Self::Status => Field::Status,
+            Self::Type => Field::Type,
+        }
+        .display(language)
     }
 }
 
@@ -82,6 +98,32 @@ impl Field {
             Self::Date => &[Part::Year, Part::Month, Part::Day],
             Self::Start | Self::End => &[Part::Hour, Part::Minute],
             _ => &[],
+        }
+    }
+
+    /// ```
+    /// # use app::{Language, calendar::appointment::Field};
+    /// assert_eq!(Field::Spatial.display(Language::Ja), "場所");
+    /// ```
+    pub fn display(self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Other, _) => "",
+            (Self::Title, Language::En(_)) => "Title",
+            (Self::Title, Language::Ja) => "タイトル",
+            (Self::Type, Language::En(_)) => "Type",
+            (Self::Type, Language::Ja) => "種別",
+            (Self::Status, Language::En(_)) => "Status",
+            (Self::Status, Language::Ja) => "状態",
+            (Self::Date, Language::En(_)) => "Date",
+            (Self::Date, Language::Ja) => "日付",
+            (Self::Spatial, Language::En(_)) => "Location",
+            (Self::Spatial, Language::Ja) => "場所",
+            (Self::Start, Language::En(_)) => "Start",
+            (Self::Start, Language::Ja) => "開始",
+            (Self::End, Language::En(_)) => "End",
+            (Self::End, Language::Ja) => "終了",
+            (Self::Note, Language::En(_)) => "Note",
+            (Self::Note, Language::Ja) => "メモ",
         }
     }
 
@@ -214,6 +256,20 @@ crate::enumerate! {
     }
 }
 
+impl TagItem {
+    pub fn display(self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Other, _) => "",
+            (Self::Parent, Language::En(_)) => "Kind",
+            (Self::Parent, Language::Ja) => "分類",
+            (Self::Position, Language::En(_)) => "Order",
+            (Self::Position, Language::Ja) => "並び順",
+            (Self::Title, Language::En(_)) => "Name",
+            (Self::Title, Language::Ja) => "名前",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     pub parent:   Parent,
@@ -260,6 +316,15 @@ impl Tag {
 
     pub fn project(record: &Record<Self>) -> (Identifier, &str) {
         (record.head.get(), &record.title)
+    }
+
+    pub fn describe(&self, item: TagItem, language: Language) -> String {
+        match item {
+            TagItem::Other => String::new(),
+            TagItem::Parent => String::from(self.parent.display(language)),
+            TagItem::Position => self.position.to_string(),
+            TagItem::Title => self.title.clone(),
+        }
     }
 
     pub fn draw_name<const OL_NUMBER: u16>(n: u16, record: Option<&Record<Self>>) -> Command {
@@ -384,6 +449,20 @@ crate::enumerate! {
     }
 }
 
+impl AppointmentItem {
+    pub fn display(self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Other, _) => "",
+            (Self::Place, Language::En(_)) => "Date and location",
+            (Self::Place, Language::Ja) => "日時と場所",
+            (Self::Title, _) => Field::Title.display(language),
+            (Self::Types, _) => Field::Type.display(language),
+            (Self::Status, _) => Field::Status.display(language),
+            (Self::Note, _) => Field::Note.display(language),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Appointment {
     pub cells:  Vec<Cell>,
@@ -441,12 +520,46 @@ impl Appointment {
         })
     }
 
+    pub fn describe(
+        &self,
+        item: AppointmentItem,
+        tags: &[Record<Tag>],
+        language: Language,
+    ) -> String {
+        let titles = |parent: Parent| -> Vec<&str> {
+            self.derive(parent, tags)
+                .into_iter()
+                .map(|position| position.map_or("", |position| Tag::project(&tags[position]).1))
+                .collect()
+        };
+        match item {
+            AppointmentItem::Other => String::new(),
+            AppointmentItem::Place => {
+                let mut lines: Vec<String> = self
+                    .cells
+                    .iter()
+                    .zip(titles(Parent::Location))
+                    .map(|(cell, title)| {
+                        format!("{} {title}", display(cell.day, language, YEAR_DAY, Format::Iso))
+                    })
+                    .collect();
+                lines.push(self.format_times(language).join("–"));
+                lines.join("\n")
+            }
+            AppointmentItem::Title => self.title.clone(),
+            AppointmentItem::Types => titles(Parent::Type).join(", "),
+            AppointmentItem::Status => titles(Parent::Status).join(", "),
+            AppointmentItem::Note => self.note.clone(),
+        }
+    }
+
     pub fn draw_card<const OL_NUMBER: u16>(
         &self,
         n: u16,
         (base, size): ([f64; 2], [f64; 2]),
         statuses: &[Record<Tag>],
         types: &[Record<Tag>],
+        disputed: bool,
         language: Language,
     ) -> Vec<Command> {
         let title = |parent: Parent, tags: &[Record<Tag>]| {
@@ -462,6 +575,9 @@ impl Appointment {
         commands.extend(CardPart::list().iter().map(|part| Command::SetText {
             id:    part.to_dom::<OL_NUMBER>(n),
             value: match part {
+                CardPart::Status if disputed => {
+                    format!("{} {}", dispute::display(language), title(Parent::Status, statuses))
+                }
                 CardPart::Status => title(Parent::Status, statuses),
                 CardPart::Time => self.format_times(language).join("–"),
                 CardPart::Title => self.title.clone(),
@@ -504,7 +620,11 @@ impl Appointment {
         .collect()
     }
 
-    pub fn reveal<const DL_NUMBER: u16>() -> Vec<Command> {
+    pub fn reveal<const DL_NUMBER: u16>(language: Language) -> Vec<Command> {
+        let names = Field::list().iter().map(|field| Command::SetText {
+            id:    Choice::to_name::<DL_NUMBER>(field.number()),
+            value: String::from(field.display(language)),
+        });
         once(Command::RemoveAttribute {
             id:        Self::to_form::<DL_NUMBER>(),
             attribute: Attribute::Hidden,
@@ -515,6 +635,7 @@ impl Appointment {
                 .flat_map(|field| field.to_dom::<DL_NUMBER>())
                 .map(|id| Command::RemoveAttribute { id, attribute: Attribute::Disabled }),
         )
+        .chain(names)
         .collect()
     }
 
@@ -847,10 +968,11 @@ mod tests {
             ([0.0; 2], [1.0; 2]),
             &statuses,
             &types,
+            false,
             Language::Ja,
         ));
         commands.extend(entry.draw_form::<DL>(0, &locations, &statuses, &types, Language::Ja));
-        commands.extend(Appointment::reveal::<DL>());
+        commands.extend(Appointment::reveal::<DL>(Language::Ja));
         commands.extend(Appointment::conceal::<DL>());
         commands
     }

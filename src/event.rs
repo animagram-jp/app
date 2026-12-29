@@ -25,7 +25,7 @@ use crate::{
 };
 #[cfg(feature = "vault")]
 use crate::{
-    Error, FrameError, Input, Output,
+    Error, FrameError, Input, Language, Output,
     credential::{self, CredentialError, KEY_LENGTH, Key, PASSKEY_PROTOCOL, PRF_SALT, PROTOCOL},
     host::Method,
     object::Form,
@@ -246,6 +246,36 @@ fn get_credential(allow: Vec<Vec<u8>>) -> Command {
     Command::GetCredential { request: GET_CREDENTIAL_REQUEST, allow, salt: PRF_SALT.to_vec() }
 }
 
+#[cfg(feature = "vault")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Login {
+    Accepted,
+    Refused,
+    Unreachable,
+    Unregistered,
+    Abandoned,
+}
+
+#[cfg(feature = "vault")]
+impl Login {
+    /// ```
+    /// # use app::{Language, event::Login};
+    /// assert_eq!(Login::Unreachable.display(Language::Ja), Some("サーバーに接続できません"));
+    /// assert_eq!(Login::Accepted.display(Language::Ja), None);
+    /// ```
+    pub const fn display(self, language: Language) -> Option<&'static str> {
+        match (self, language) {
+            (Self::Accepted | Self::Abandoned, _) => None,
+            (Self::Refused, Language::En(_)) => Some("Email or password is incorrect"),
+            (Self::Refused, Language::Ja) => Some("メールアドレスかパスワードが違います"),
+            (Self::Unreachable, Language::En(_)) => Some("Cannot reach the server"),
+            (Self::Unreachable, Language::Ja) => Some("サーバーに接続できません"),
+            (Self::Unregistered, Language::En(_)) => Some("Could not create the account"),
+            (Self::Unregistered, Language::Ja) => Some("アカウントを作成できませんでした"),
+        }
+    }
+}
+
 pub trait Handler: Sized {
     type Store: FileStore;
     fn find(
@@ -347,6 +377,10 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
+    fn resume(&mut self) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
     fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
@@ -415,6 +449,20 @@ pub trait Handler: Sized {
     }
 
     #[cfg(feature = "vault")]
+    fn renew(&mut self) -> Vec<Command> {
+        let keyring = self.keyring();
+        if keyring.session.take().is_some() {
+            keyring.ceremony = None;
+        }
+        self.login()
+    }
+
+    #[cfg(feature = "vault")]
+    fn process_login(&mut self, _login: Login) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    #[cfg(feature = "vault")]
     fn register(&mut self) -> Vec<Command> {
         let Some(unlocked) = &self.keyring().unlocked else {
             return vec![];
@@ -458,39 +506,43 @@ pub trait Handler: Sized {
     }
 
     #[cfg(feature = "vault")]
-    fn process_credential(&mut self, response: &Response) -> Vec<Command> {
+    fn process_credential(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
         let keyring = self.keyring();
         let Some(ceremony) = keyring.ceremony.take() else {
-            return vec![];
+            return (vec![], vec![]);
         };
-        let failure = |keyring: &mut Keyring, ceremony: &Ceremony, error: CredentialError| {
-            if !matches!(ceremony, Ceremony::Add) {
-                *keyring = Keyring::LOCKED;
+        let failure = |handler: &mut Self, ceremony: &Ceremony, error: CredentialError| {
+            let mut commands = vec![Command::Error { error: Error::Credential(error) }];
+            if matches!(ceremony, Ceremony::Add) {
+                return (vec![], commands);
             }
-            vec![Command::Error { error: Error::Credential(error) }]
+            *handler.keyring() = Keyring::LOCKED;
+            let (events, abandoned) = handler.process_login(Login::Abandoned);
+            commands.extend(abandoned);
+            (events, commands)
         };
         if response.status != STATUS_OK {
             let name = String::from_utf8_lossy(&response.body).into_owned();
-            return failure(keyring, &ceremony, CredentialError::Ceremony(name));
+            return failure(self, &ceremony, CredentialError::Ceremony(name));
         }
         let Some((identity, output)) = read_credential(&response.body) else {
-            return failure(keyring, &ceremony, CredentialError::Output(response.body.len()));
+            return failure(self, &ceremony, CredentialError::Output(response.body.len()));
         };
         if output.is_empty() && response.request == CREATE_CREDENTIAL_REQUEST {
             keyring.ceremony = Some(ceremony);
-            return vec![get_credential(vec![identity])];
+            return (vec![], vec![get_credential(vec![identity])]);
         }
         let Ok(output) = <[u8; KEY_LENGTH]>::try_from(output) else {
-            return failure(keyring, &ceremony, CredentialError::Output(output.len()));
+            return failure(self, &ceremony, CredentialError::Output(output.len()));
         };
         let stretch = credential::extract(&output);
         match ceremony {
             Ceremony::Issue => {
                 let unlocked = Unlocked::new(PASSKEY_PROTOCOL, String::new(), identity, &stretch);
                 *keyring = Keyring { unlocked: Some(unlocked), session: None, ceremony: None };
-                self.login()
+                (vec![], self.login())
             }
-            Ceremony::Add => self.wrap(identity, &stretch),
+            Ceremony::Add => (vec![], self.wrap(identity, &stretch)),
         }
     }
 
@@ -500,11 +552,12 @@ pub trait Handler: Sized {
             REGISTER_REQUEST => {
                 return match response.status {
                     STATUS_CREATED | STATUS_CONFLICT => (vec![], self.login()),
+                    _ if self.keyring().is_unlocked() => self.process_login(Login::Unregistered),
                     _ => (vec![], vec![]),
                 };
             }
             CREATE_CREDENTIAL_REQUEST | GET_CREDENTIAL_REQUEST => {
-                return (vec![], self.process_credential(response));
+                return self.process_credential(response);
             }
             LOGIN_REQUEST => {}
             _ => return (vec![], vec![]),
@@ -518,25 +571,34 @@ pub trait Handler: Sized {
                 _ => (vec![], vec![]),
             };
         };
-        if response.status != STATUS_OK {
-            return (vec![], vec![]);
+        match response.status {
+            STATUS_OK => {}
+            STATUS_UNAUTHORIZED => return self.process_login(Login::Refused),
+            _ => return self.process_login(Login::Unreachable),
         }
         match read_session(&response.body, &unlocked.wrap_key) {
             Ok(session) => {
                 keyring.session = Some(session);
-                if !matches!(keyring.ceremony, Some(Ceremony::Add)) {
-                    return (vec![], vec![]);
+                let name =
+                    matches!(keyring.ceremony, Some(Ceremony::Add)).then(|| unlocked.email.clone());
+                let (events, mut commands) = self.process_login(Login::Accepted);
+                if let Some(name) = name {
+                    commands.push(match create_credential(name) {
+                        Ok(command) => command,
+                        Err(error) => {
+                            self.keyring().ceremony = None;
+                            Command::Error { error }
+                        }
+                    });
                 }
-                let name = unlocked.email.clone();
-                match create_credential(name) {
-                    Ok(command) => (vec![], vec![command]),
-                    Err(error) => {
-                        keyring.ceremony = None;
-                        (vec![], vec![Command::Error { error }])
-                    }
-                }
+                (events, commands)
             }
-            Err(error) => (vec![], vec![Command::Error { error }]),
+            Err(error) => {
+                let (events, abandoned) = self.process_login(Login::Abandoned);
+                let mut commands = vec![Command::Error { error }];
+                commands.extend(abandoned);
+                (events, commands)
+            }
         }
     }
 }
