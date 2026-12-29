@@ -26,7 +26,7 @@ use crate::{
         gesture::{Pointer, Thresholds, detect_device},
         store,
     },
-    file_store::{FileStoreError, StoreId},
+    file_store::{self, FileStoreError},
     host::{Command, EventType, PointerButton, QUEUE, RUNNING, VisibilityState},
 };
 
@@ -42,9 +42,9 @@ pub struct Queue {
     events:     VecDeque<Event>,
     handler:    Handler<Store>,
     commands:   Vec<Command>,
-    reopen:     Option<StoreId>,
-    awaited:    Option<StoreId>,
-    vacant:     Option<StoreId>,
+    reopen:     Option<file_store::Identifier>,
+    awaited:    Option<file_store::Identifier>,
+    vacant:     Option<file_store::Identifier>,
     visibility: VisibilityState,
 }
 
@@ -118,15 +118,15 @@ impl Queue {
                 handler.process_session(&response)
             }
             Event::Response(response) => handler.process_response(&response),
-            Event::StoreLost(id) => {
-                self.reopen = Some(id);
+            Event::StoreLost(identifier) => {
+                self.reopen = Some(identifier);
                 handler.process_lost()
             }
             Event::StoreAttached(_) => handler.process_attached(),
             Event::Persistent => handler.process_persistent(),
             Event::BestEffort => handler.process_best_effort(),
             Event::Vacancy { name } => {
-                if self.awaited.is_some_and(|id| store::tenancy(id) == name) {
+                if self.awaited.is_some_and(|identifier| store::tenancy(identifier) == name) {
                     self.vacant = self.awaited.take();
                 }
                 self.claim();
@@ -140,9 +140,9 @@ impl Queue {
 
     fn claim(&mut self) {
         if self.visibility == VisibilityState::Visible
-            && let Some(id) = self.vacant.take()
+            && let Some(identifier) = self.vacant.take()
         {
-            self.reopen = Some(id);
+            self.reopen = Some(identifier);
         }
     }
 
@@ -172,12 +172,17 @@ impl Queue {
         not(any(test, all(target_arch = "wasm32", target_feature = "atomics"))),
         expect(dead_code, reason = "only `serve` drives the reopen flow")
     )]
-    pub(crate) fn opened(&mut self, now_in_ms: u64, id: StoreId, opened: Opened<Store>) {
+    pub(crate) fn opened(
+        &mut self,
+        now_in_ms: u64,
+        identifier: file_store::Identifier,
+        opened: Opened<Store>,
+    ) {
         match &opened {
-            Ok(_) => self.commands.push(store::occupancy(id)),
+            Ok(_) => self.commands.push(store::occupancy(identifier)),
             Err(FileStoreError::NoModificationAllowed(_)) => {
-                self.awaited = Some(id);
-                self.commands.push(store::vacancy(id));
+                self.awaited = Some(identifier);
+                self.commands.push(store::vacancy(identifier));
             }
             Err(_) => {}
         }
@@ -193,7 +198,7 @@ impl Queue {
         not(any(test, all(target_arch = "wasm32", target_feature = "atomics"))),
         expect(dead_code, reason = "only `serve` drives the reopen flow")
     )]
-    pub(crate) fn reopen_wanted(&mut self) -> Option<StoreId> {
+    pub(crate) fn reopen_wanted(&mut self) -> Option<file_store::Identifier> {
         self.reopen.take()
     }
 
@@ -522,11 +527,11 @@ mod tests {
     fn a_lost_store_is_remembered_once_for_the_serve_loop() {
         let mut queue = new_queue();
         assert!(queue.reopen_wanted().is_none());
-        let id = StoreId { name: "x", version: VERSION };
-        queue.run(0, Event::StoreLost(id));
-        assert_eq!(queue.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", VERSION)));
+        let identifier = file_store::Identifier { name: "x", version: VERSION };
+        queue.run(0, Event::StoreLost(identifier));
+        assert_eq!(queue.reopen_wanted().map(|i| (i.name, i.version)), Some(("x", VERSION)));
         assert!(queue.reopen_wanted().is_none());
-        queue.opened(0, id, block_on(Store::open(id, true)));
+        queue.opened(0, identifier, block_on(Store::open(identifier, true)));
         assert!(queue.events.is_empty());
     }
 
@@ -535,42 +540,44 @@ mod tests {
         let visibility = |state| Event::Window(WindowEvent::Visibility { state });
         let mut queue = new_queue();
         queue.take_commands();
-        let id = StoreId { name: "x", version: VERSION };
+        let identifier = file_store::Identifier { name: "x", version: VERSION };
 
-        queue.opened(0, id, Err(FileStoreError::NoModificationAllowed(String::new())));
-        assert!(queue.take_commands().contains(&store::vacancy(id)));
+        queue.opened(0, identifier, Err(FileStoreError::NoModificationAllowed(String::new())));
+        assert!(queue.take_commands().contains(&store::vacancy(identifier)));
         assert!(queue.reopen_wanted().is_none());
 
         queue.run(
             0,
-            Event::Vacancy { name: store::tenancy(StoreId { name: "y", version: VERSION }) },
+            Event::Vacancy {
+                name: store::tenancy(file_store::Identifier { name: "y", version: VERSION }),
+            },
         );
         assert!(queue.reopen_wanted().is_none());
 
         queue.run(0, visibility(VisibilityState::Hidden));
-        queue.run(0, Event::Vacancy { name: store::tenancy(id) });
+        queue.run(0, Event::Vacancy { name: store::tenancy(identifier) });
         assert!(queue.reopen_wanted().is_none());
         queue.run(0, visibility(VisibilityState::Visible));
-        assert_eq!(queue.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", VERSION)));
+        assert_eq!(queue.reopen_wanted().map(|i| (i.name, i.version)), Some(("x", VERSION)));
         queue.run(0, visibility(VisibilityState::Hidden));
         queue.run(0, visibility(VisibilityState::Visible));
-        queue.run(0, Event::Vacancy { name: store::tenancy(id) });
+        queue.run(0, Event::Vacancy { name: store::tenancy(identifier) });
         assert!(queue.reopen_wanted().is_none());
 
         queue.take_commands();
-        queue.opened(0, id, block_on(Store::open(id, true)));
-        assert!(queue.take_commands().contains(&store::occupancy(id)));
+        queue.opened(0, identifier, block_on(Store::open(identifier, true)));
+        assert!(queue.take_commands().contains(&store::occupancy(identifier)));
     }
 
     #[test]
     fn a_store_that_fails_for_another_reason_is_not_awaited() {
         let mut queue = new_queue();
         queue.take_commands();
-        let id = StoreId { name: "x", version: VERSION };
+        let identifier = file_store::Identifier { name: "x", version: VERSION };
 
-        queue.opened(0, id, Err(FileStoreError::InvalidState(String::new())));
-        assert!(!queue.take_commands().contains(&store::vacancy(id)));
-        queue.run(0, Event::Vacancy { name: store::tenancy(id) });
+        queue.opened(0, identifier, Err(FileStoreError::InvalidState(String::new())));
+        assert!(!queue.take_commands().contains(&store::vacancy(identifier)));
+        queue.run(0, Event::Vacancy { name: store::tenancy(identifier) });
         assert!(queue.reopen_wanted().is_none());
     }
 }

@@ -17,7 +17,7 @@ use arbitrary_int::{traits::Integer, u1, u2};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-use crate::file_store::{FileStoreError, Mount, StoreId};
+use crate::file_store::{self, FileStoreError, Mount};
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
 use crate::queue::Store;
 use crate::{
@@ -1860,7 +1860,7 @@ pub const REOPEN_ATTEMPTS: u32 = 40;
 #[wasm_bindgen]
 pub async fn serve() {
     let mut timer = Timer::NONE;
-    let mut retry: Option<(StoreId, u32, u64)> = None;
+    let mut retry: Option<(file_store::Identifier, u32, u64)> = None;
     while RUNNING.load(Ordering::Relaxed) {
         {
             let slot: *mut Option<Queue> = &raw mut QUEUE;
@@ -1877,22 +1877,23 @@ pub async fn serve() {
                 flush(&commands);
                 queue.reopen_wanted()
             });
-            if let Some(id) = wanted {
-                retry = Some((id, 0, 0));
+            if let Some(identifier) = wanted {
+                retry = Some((identifier, 0, 0));
             }
-            if let Some((id, attempts, due_in_ms)) = retry
+            if let Some((identifier, attempts, due_in_ms)) = retry
                 && now_in_ms() >= due_in_ms
             {
-                match Store::open(id, true).await {
+                match Store::open(identifier, true).await {
                     Err(FileStoreError::NoModificationAllowed(_)) if attempts < REOPEN_ATTEMPTS => {
-                        retry = Some((id, attempts + 1, now_in_ms() + REOPEN_INTERVAL_IN_MS));
+                        retry =
+                            Some((identifier, attempts + 1, now_in_ms() + REOPEN_INTERVAL_IN_MS));
                     }
                     opened => {
                         retry = None;
                         // SAFETY: same as above; nothing else borrows `QUEUE` across the `await`.
                         if let Some(queue) = unsafe { (*slot).as_mut() } {
                             let now_in_ms = now_in_ms();
-                            queue.opened(now_in_ms, id, opened);
+                            queue.opened(now_in_ms, identifier, opened);
                             let mut commands = queue.take_commands();
                             timer.hold(&mut commands, now_in_ms);
                             flush(&commands);

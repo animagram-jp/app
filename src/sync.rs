@@ -681,7 +681,7 @@ mod tests {
     use crate::{
         VERSION, block_on,
         event::{BODY_SIZE_MAX, store},
-        file_store::{MemoryHandles, MemoryStore, StoreId, cases},
+        file_store::{self, MemoryHandles, MemoryStore, cases},
         server::sync::{encode_pull, encode_push},
     };
 
@@ -1257,8 +1257,10 @@ mod tests {
 
     #[test]
     fn a_failed_save_leaves_the_store_as_it_was_and_the_exchange_is_repeated() {
-        let id = StoreId { name: "sync_failed_save", version: VERSION };
-        let mut store = block_on(store::open::<cases::FaultInjector<MemoryStore>>(id)).unwrap();
+        let store_identifier =
+            file_store::Identifier { name: "sync_failed_save", version: VERSION };
+        let mut store =
+            block_on(store::open::<cases::FaultInjector<MemoryStore>>(store_identifier)).unwrap();
         let mut replica = Replica::new();
         let mut codec = Plain { merge: unreachable, closed: BTreeSet::new() };
         let pull = Request::Pull { epoch: 0, since: 0 };

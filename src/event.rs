@@ -1,33 +1,34 @@
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
 use core::{
+    cmp::PartialEq,
     fmt::Debug,
     future::Future,
-    option::Option,
-    primitive::{f64, i32, u8, u32, u64},
+    option::Option::{self, None, Some},
+    primitive::{bool, f64, i32, u8, u32, u64},
 };
 #[cfg(feature = "vault")]
 use core::{
     mem,
-    option::Option::{None, Some},
-    primitive::{bool, str, u16, usize},
+    primitive::{str, u16, usize},
     result::Result::{self, Err, Ok},
 };
 
 use self::gesture::{Gesture, Pointer};
 use crate::{
     ColorScheme,
-    file_store::{FileStore, FileStoreError, Mount, StoreId},
+    file_store::{self, FileStore, FileStoreError, Mount},
     host::{
         Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
         VisibilityState,
     },
+    object::{Body, Created, Identifier, Record, identify},
 };
 #[cfg(feature = "vault")]
 use crate::{
     Error, FrameError, Input, Output,
     credential::{self, CredentialError, KEY_LENGTH, Key, PASSKEY_PROTOCOL, PRF_SALT, PROTOCOL},
     host::Method,
-    object::{Form, Identifier},
+    object::Form,
     vault::{self, Root, VaultError},
 };
 
@@ -44,8 +45,8 @@ pub enum Event {
     },
     Timeout(u32),
     Response(Response),
-    StoreLost(StoreId),
-    StoreAttached(StoreId),
+    StoreLost(file_store::Identifier),
+    StoreAttached(file_store::Identifier),
     Persistent,
     BestEffort,
     Vacancy {
@@ -247,12 +248,49 @@ fn get_credential(allow: Vec<Vec<u8>>) -> Command {
 
 pub trait Handler: Sized {
     type Store: FileStore;
-    fn find(id: StoreId) -> impl Future<Output = Result<StoreId, FileStoreError>>
+    fn find(
+        identifier: file_store::Identifier,
+    ) -> impl Future<Output = Result<file_store::Identifier, FileStoreError>>
     where
         Self::Store: Mount,
     {
-        async move { Ok(id.find(&<Self::Store as Mount>::versions(id.name).await?)) }
+        async move { Ok(identifier.find(&<Self::Store as Mount>::versions(identifier.name).await?)) }
     }
+    fn set<B: Body + PartialEq>(store: &mut Self::Store, records: &mut [Record<B>]) -> bool {
+        let mut existing = BTreeMap::new();
+        for (id, bytes) in store.range(0, u32::MAX) {
+            if Record::<B>::matches(bytes)
+                && let Some(identifier) = identify(bytes)
+            {
+                existing.entry(identifier).or_insert(id);
+            }
+        }
+        let mut changed = false;
+        for record in records {
+            let identifier: Identifier = record.head.get();
+            let id = match existing.get(&identifier) {
+                Some(&id) => {
+                    if let Some(present) = store.decode::<Record<B>>(id) {
+                        if present.body == record.body {
+                            record.head = present.head;
+                            continue;
+                        }
+                        record.head.set(present.head.get::<Created>());
+                    }
+                    id
+                }
+                None => {
+                    let id = store.issue_id();
+                    existing.insert(identifier, id);
+                    id
+                }
+            };
+            store.encode(id, record);
+            changed = true;
+        }
+        changed
+    }
+
     fn ready(
         viewport_width_in_px: f64,
         viewport_height_in_px: f64,
@@ -639,7 +677,7 @@ pub mod file {
 }
 
 pub mod store {
-    use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
+    use alloc::{string::String, vec, vec::Vec};
     use core::{
         cmp::PartialEq,
         iter::Iterator,
@@ -654,9 +692,9 @@ pub mod store {
     use crate::{
         Error,
         event::{Event, Opened},
-        file_store::{FileStore, FileStoreError, Mount, StoreId},
+        file_store::{self, FileStore, FileStoreError, Mount},
         host::Command,
-        object::{Body, Created, Identifier, ObjectError, Record, identify},
+        object::{Body, ObjectError, Record},
     };
 
     crate::enumerate! {
@@ -673,8 +711,8 @@ pub mod store {
         }
     }
 
-    pub async fn open<S: Mount>(id: StoreId) -> Result<S, FileStoreError> {
-        S::open(id, true).await.and_then(S::new)
+    pub async fn open<S: Mount>(identifier: file_store::Identifier) -> Result<S, FileStoreError> {
+        S::open(identifier, true).await.and_then(S::new)
     }
 
     pub fn lost<S: FileStore>(store: &mut Option<S>) -> Vec<(u32, Option<Vec<u8>>)> {
@@ -689,7 +727,7 @@ pub mod store {
     }
 
     pub fn opened<S: FileStore>(
-        id: StoreId,
+        identifier: file_store::Identifier,
         store: &mut Option<S>,
         lost: &mut Vec<(u32, Option<Vec<u8>>)>,
         opened: Opened<S>,
@@ -698,7 +736,7 @@ pub mod store {
             Ok(mut reopened) => {
                 reopened.replay(take(lost));
                 *store = Some(reopened);
-                (vec![Event::StoreAttached(id)], vec![])
+                (vec![Event::StoreAttached(identifier)], vec![])
             }
             Err(error) => {
                 let reload = !matches!(error, FileStoreError::NoModificationAllowed(_));
@@ -715,35 +753,41 @@ pub mod store {
         matches!(error, FileStoreError::InvalidState(_) | FileStoreError::NoModificationAllowed(_))
     }
 
-    pub fn failed(id: StoreId, error: FileStoreError) -> (Vec<Event>, Vec<Command>) {
-        let events = if retryable(&error) { vec![Event::StoreLost(id)] } else { vec![] };
+    pub fn failed(
+        identifier: file_store::Identifier,
+        error: FileStoreError,
+    ) -> (Vec<Event>, Vec<Command>) {
+        let events = if retryable(&error) { vec![Event::StoreLost(identifier)] } else { vec![] };
         (events, vec![Command::Error { error: Error::FileStore(error) }])
     }
 
-    pub fn startup(id: StoreId, errors: &[Error]) -> (Vec<Event>, Vec<Command>) {
+    pub fn startup(
+        identifier: file_store::Identifier,
+        errors: &[Error],
+    ) -> (Vec<Event>, Vec<Command>) {
         let mut failures = errors.iter().filter_map(|error| match error {
             Error::FileStore(error) => Some(error),
             _ => None,
         });
         match failures.next() {
-            None => (vec![Event::StoreAttached(id)], vec![occupancy(id)]),
+            None => (vec![Event::StoreAttached(identifier)], vec![occupancy(identifier)]),
             Some(first) if retryable(first) || failures.any(retryable) => {
-                (vec![Event::StoreLost(id)], vec![])
+                (vec![Event::StoreLost(identifier)], vec![])
             }
             Some(_) => (vec![], vec![]),
         }
     }
 
-    pub fn tenancy(id: StoreId) -> String {
-        id.file("tenancy")
+    pub fn tenancy(identifier: file_store::Identifier) -> String {
+        identifier.file("tenancy")
     }
 
-    pub fn occupancy(id: StoreId) -> Command {
-        Command::Occupancy { name: tenancy(id) }
+    pub fn occupancy(identifier: file_store::Identifier) -> Command {
+        Command::Occupancy { name: tenancy(identifier) }
     }
 
-    pub fn vacancy(id: StoreId) -> Command {
-        Command::Vacancy { name: tenancy(id) }
+    pub fn vacancy(identifier: file_store::Identifier) -> Command {
+        Command::Vacancy { name: tenancy(identifier) }
     }
 
     pub fn ids<B: Body>(store: &impl FileStore) -> impl Iterator<Item = u32> {
@@ -753,44 +797,6 @@ pub mod store {
     pub fn list<B: Body>(store: &impl FileStore) -> Result<Vec<Record<B>>, ObjectError> {
         ids::<B>(store).map(|id| store.decode(id).ok_or(ObjectError::Decode(id))).collect()
     }
-
-    pub fn import<B: Body + PartialEq>(
-        store: &mut impl FileStore,
-        records: &mut [Record<B>],
-    ) -> bool {
-        let mut existing = BTreeMap::new();
-        for (id, bytes) in store.range(0, u32::MAX) {
-            if Record::<B>::matches(bytes)
-                && let Some(identifier) = identify(bytes)
-            {
-                existing.entry(identifier).or_insert(id);
-            }
-        }
-        let mut changed = false;
-        for record in records {
-            let identifier: Identifier = record.head.get();
-            let id = match existing.get(&identifier) {
-                Some(&id) => {
-                    if let Some(present) = store.decode::<Record<B>>(id) {
-                        if present.body == record.body {
-                            record.head = present.head;
-                            continue;
-                        }
-                        record.head.set(present.head.get::<Created>());
-                    }
-                    id
-                }
-                None => {
-                    let id = store.issue_id();
-                    existing.insert(identifier, id);
-                    id
-                }
-            };
-            store.encode(id, record);
-            changed = true;
-        }
-        changed
-    }
     #[cfg(test)]
     mod tests {
         use alloc::string::String;
@@ -798,7 +804,8 @@ pub mod store {
         use super::*;
         use crate::{FrameError, Version};
 
-        const ID: StoreId = StoreId { name: "x", version: Version([1, 0, 0]) };
+        const IDENTIFIER: file_store::Identifier =
+            file_store::Identifier { name: "x", version: Version([1, 0, 0]) };
 
         #[test]
         fn a_store_that_opened_is_occupied_and_one_that_may_open_later_is_lost() {
@@ -806,30 +813,36 @@ pub mod store {
             let busy = || failed(FileStoreError::NoModificationAllowed(String::new()));
             let broken = || failed(FileStoreError::Unsupported(String::new()));
 
-            let (events, commands) = startup(ID, &[]);
-            assert!(matches!(events[..], [Event::StoreAttached(id)] if id.name == ID.name));
-            assert_eq!(commands, [occupancy(ID)]);
+            let (events, commands) = startup(IDENTIFIER, &[]);
+            assert!(
+                matches!(events[..], [Event::StoreAttached(identifier)] if identifier.name == IDENTIFIER.name)
+            );
+            assert_eq!(commands, [occupancy(IDENTIFIER)]);
 
-            let (events, commands) = startup(ID, &[Error::Frame(FrameError::Decode)]);
-            assert!(matches!(events[..], [Event::StoreAttached(id)] if id.name == ID.name));
-            assert_eq!(commands, [occupancy(ID)]);
+            let (events, commands) = startup(IDENTIFIER, &[Error::Frame(FrameError::Decode)]);
+            assert!(
+                matches!(events[..], [Event::StoreAttached(identifier)] if identifier.name == IDENTIFIER.name)
+            );
+            assert_eq!(commands, [occupancy(IDENTIFIER)]);
 
             for errors in [vec![busy()], vec![broken(), busy()], vec![busy(), broken()]] {
-                let (events, commands) = startup(ID, &errors);
-                assert!(matches!(events[..], [Event::StoreLost(id)] if id.name == ID.name));
+                let (events, commands) = startup(IDENTIFIER, &errors);
+                assert!(
+                    matches!(events[..], [Event::StoreLost(identifier)] if identifier.name == IDENTIFIER.name)
+                );
                 assert!(commands.is_empty());
             }
 
-            let (events, commands) = startup(ID, &[broken()]);
+            let (events, commands) = startup(IDENTIFIER, &[broken()]);
             assert!(events.is_empty());
             assert!(commands.is_empty());
         }
 
         #[test]
         fn occupancy_and_vacancy_name_the_same_tenancy() {
-            assert_eq!(tenancy(ID), "x.000001.tenancy");
-            assert_eq!(occupancy(ID), Command::Occupancy { name: tenancy(ID) });
-            assert_eq!(vacancy(ID), Command::Vacancy { name: tenancy(ID) });
+            assert_eq!(tenancy(IDENTIFIER), "x.000001.tenancy");
+            assert_eq!(occupancy(IDENTIFIER), Command::Occupancy { name: tenancy(IDENTIFIER) });
+            assert_eq!(vacancy(IDENTIFIER), Command::Vacancy { name: tenancy(IDENTIFIER) });
         }
     }
 }

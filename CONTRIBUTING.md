@@ -39,10 +39,7 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 
 # Commands
 
-- Setup: `rustup toolchain install && rustup toolchain install nightly --profile minimal --component rustfmt`
-    - コンパイラ、cargo、clippyはstable(`rust-toolchain.toml`)。
-    - `RUSTC_BOOTSTRAP=1`は、stableのcargoとrustcにnightly専用の機能を受け付けさせる。feature `file_store`のwasmビルド、そのclippy、ブラウザテストに付ける。これらが使うnightly専用の機能は、`-Zbuild-std`と、`src/lib.rs`の`feature(stdarch_wasm_atomic_wait)`(`arena.rs`の`memory_atomic_wait32`と`memory_atomic_notify`)。
-    - feature `file_store`の無いwasmビルドと、ネイティブのビルド、テストには`RUSTC_BOOTSTRAP=1`を付けない。
+- Setup: `rustup toolchain install && rustup toolchain install nightly --profile minimal --component rustfmt && cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" --locked`
 - Formatting: `cargo +nightly fmt`
 - Check: `cargo clippy --all-targets --all-features`, `cargo clippy --all-features --test host`
 - Check (wasm): `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
@@ -64,8 +61,6 @@ cargo test --features server --lib # server feature (sync, meet, account, sessio
 - [Mozilla: geckodriver](https://github.com/mozilla/geckodriver/releases)
 
 ```bash
-cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" --locked
-
 geckodriver --port 8000 & RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-memory -Clink-arg=--shared-memory -Clink-arg=--max-memory=134217728 -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base" GECKODRIVER_REMOTE=http://127.0.0.1:8000 WASM_BINDGEN_TEST_TIMEOUT=60 cargo test --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --lib --tests
 
 GECKODRIVER_REMOTE=http://127.0.0.1:8000 cargo test --test host # host.js on a page (tests/host.rs)
@@ -186,44 +181,119 @@ appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本�
 
 # Source files
 
-Directoryの空欄は、上の行と同じ。
+空欄は、同上を意味する。`-`は、該当が無いことを意味する。
+Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、テストだけが使うものを除く。
 
-| Directory | File | Content |
-|-|-|-|
-| src/ | lib.rs | `enumerate!, WireError, wire_error!, Input::{decode, from_bytes}, Output::{encode, to_bytes}, Decimal, scalar!, json_integer!, wire_enum!, parse, stringify, Version, VERSION, Language`. |
-| | bit.rs | Building types with fixed memory layouts: `Unit::{Bit, Byte}, Bits, Field, composite!`. |
-|-|-|-|
-| src/ | time.rs | タイムゾーンとセンチ秒、カレンダー加減算に対応したu64モジュール。 |
-| | file_store.rs | [FileStore.md](./reference/FileStore.md). `trait FileStore, trait Mount::{open, names, versions} -> Future, struct OpfsStore, FsStore, MemoryStore`. |
-| | object.rs | [Object.md](./reference/Object.md). `Identifier, Created, Modified, Head::{stamp, touch}, trait Body::{Kind, KIND}, Record<B>::{head, body, decode}`と、`[kind: u8][Head][B]`を[Wire format](#wire-format)で並べるその`Output`。レコードのマージ`merge, select, trait Merge::{Item, CONFLICT, merge}, Conflict::{differences, adopt}`([Server.md](./reference/Server.md))。`new_identifier`、レコードのバイト列から`identifier`を読む`identify`。 |
-|-|-|-|
-| src/ | queue.rs | startとprocessの公開apiを持つ、Queueインスタンス。eventsとcommandsの2つのキューを持ち、handler::Handler.process_*へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`host::serve`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。`start`は最初の描画のcommandsを積んだ`Queue`を`host::QUEUE`に置き、書き出しはhostに任せる。時刻はhostが読み、`Queue::{process, run, opened}`に渡す。 |
-| | arena.rs | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ(`Arena::{notify, wait}`はshared memoryのビルドだけ)。queueには依存しない。 |
-| distribution/js/ | arena.js | arena.rsと同じレイアウトとリングバッファのJavaScript側の実装(`Ring, Arena::{write_ring, read_ring}`)と、フレームを読み書きする`Frame`、スカラーの`decode / encode`。DOMに依存しない。`read_ring`は、arena.rsでは`f`を呼んでからreadカウンタを進めるが、こちらでは`destination`へコピーしてreadカウンタを進めたあとに、呼び出し側(`Host::drain`)がコマンドを実行する。この順序は次の3つを理由とする。(1)window agentでは、コマンドの実行(`focus`, `showModal`, `close`)が同期でDOMイベントを発火し、`emit`から`process_event`、`drain`へ再入する。readカウンタを進める前に実行すると、再入した`drain`が同じフレームをもう一度読む。(2)再入した`process_event`が`memory.grow`を起こすと、shared memoryでない場合は`buffer`がdetachされ、リング上を指すviewが無効になる。(3)`TextDecoder.decode`は、shared memory上のviewを受け取らない。再入した`drain`は外側の`command_frame`を上書きするため、`execute`はDOMを操作する前にフレームの`decode`を終える。 |
-| distribution/ | host.js | `main`, `Host::{serve, drain, emit, queue}`, `Command::{IDENTIFIER, execute}`, `Event::{IDENTIFIER, encode}`, `Connection::{create, negotiate, description, candidate, data, discard}`([Meet.md](./reference/Meet.md)), `Credential::{create, get}`(WebAuthn), host.rsと対応する語彙の表. DOMの`Event`は`globalThis.Event`と書く. |
-| src/ | host.rs | ホストとの境界。Command, Eventのフレーム形式(host.jsの`Command.IDENTIFIER` / `Event.IDENTIFIER`。識別子の名前はvariantのパスから`js::address`で決まる)、DOM語彙(dom::Id、Attribute、StylePropertyなど)、接続の語彙(ConnectionCommand、Description、Candidate、SdpType、ConnectionState)。`RESPONSE_SIZE_MAX`と`FETCH_SIZE_MAX`は、本文が`BODY_SIZE_MAX`の`Response`と`Fetch`のフレームの大きさで、`Ring::EVENT`と`Ring::COMMAND`の`frame_max`になる。`ReadFile`は`offset`(ファイル先頭からのバイト数)から1フレームに収まる分を読み、`File`の`Part`(ファイル全体の`size`と読んだ`bytes`)を返す。読めなければ`Unreadable`を返す。`Command`と`Event`の識別子は、入れ子のenumを含む宣言順に1から振る。宣言順は、featureに依らないもの、ストア、認証、接続の順で、その中では前提になるものを先に置く。wasm側のhostもここに置く: `now_in_ms`、`QUEUE`と`RUNNING`、`serve`、`process_event`、`flush`、`emit`、`report_error`。`process_event`は1フレームを`Queue::process`に渡し、commandsを`flush`する。`serve`(async。shared memoryのビルドだけ)はイベントループで、処理待ちの開き直しがあれば`Store::open`をawaitして、結果を`Queue::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`QUEUE`をそのworkerで破棄する(`Queue`はそのインスタンスのJS handleを持つため)。worker.jsは、2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。`serve`は`Timer`を持ち、`Command::SetTimeout`をcommandsから抜いて取り込み、イベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
-| tests/ | host.rs, host/ | host.jsをブラウザの実ページで動かすテスト。`Site`がdistributionのJavaScriptと`tests/host/index.html`を配信し、appの代わりの`tests/host/app.js`がeventフレームを同期XHRでテスト側へ渡す。テスト側のクロージャが`Event`を受けて`Command`を返し、`Browser`がWebDriver(`GECKODRIVER_REMOTE`)でページを操作する。 |
-|-|-|-|
-| src/ | event.rs | appが受け取るeventの型(Element / Gesture / Window / VisualViewport / Response / File / StoreLost / StoreAttached / Timeout / Connection / Vacancy), `Handler` trait, `type Store: FileStore`, `Handler::find`(開くstoreの版を選ぶ既定の実装), `gesture::Pointer`, `FileStore`上のレコード操作`store::{ids, list, import}`(`import`は`identifier`が同じレコードをidと`Created`を保って上書きし、無ければ新規に作る。本文が同じなら書かず、渡したレコードの`Head`を保存済みのものに揃える)、ページ間のstoreの占有`store::{tenancy, occupancy, vacancy}`, `BODY_SIZE_MAX`(`Fetch`と`Response`の本文の上限。bytesの長さがu16であることから決まる), `file::Read`(`ReadFile`を出し、`FileEvent::Part`を`size`に達するまで連結する。`start`のたびに`request`を進め、進行中の`request`でない`File`は読み飛ばす。結果は`file::Progress`). |
-| | credential.rs | 認証プロトコル。email の正規化、`salt` / `extract`(PRF出力) / `authentication_key` / `wrap_key` の HKDF 導出、`stretch`(Argon2id、feature `vault`)、`verifier` / `verify`(HMAC + 定数時間比較)、`digest`、`hex`。server と共有する。 |
-| | vault.rs | `Root`(`generation`と`root_key`)の生成と `wrap_key` による包み込み、store 名ごとの `store_key`、レコードの AEAD(XChaCha20-Poly1305、先頭に`generation`を置き、`generation`と`identifier` を AAD に束ねる)。 |
-|-|-|-|
-| src/ | coc7th.rs, coc7th/ | CoC7thアプリ。coc7th.rs(`Kind`と、`merge`([Server.md](./reference/Server.md)))、investigator(`object::Body`と`object::Merge`を実装する`Investigator`。能力値の3つの数値、`SkillValue`(技能ポイントの保存用のbit配置)、`Specialty` / `Specialization`(専門分野と自由記入の技能)、`Memo`を本体に持つ。`Section`, `Profile`, `Characteristic`, `SecondaryAttribute`, `Skill`, `Backstory`などのenumは、言語別の`display`とDOM id の`number` / `dom`を定義する。シート内の見出しは`Label`。シートに値を出すenumは、要求に必要な保存データを数値と参照の組で返す`project`(`SkillValue`は返さない)と、それを呼んで`Command`を返す`draw`を定義し、`Investigator::{draw, draw_label, draw_option}`がそれらを束ねる。DOM idの確定に必要な位置番号は、`object.rs`のオブジェクトと同じくconstジェネリクスで受け取る。`Dice`と`dice`(表示・ロール)を含む)、import(JSONから`Record<Investigator>`を組む。読めない項目は`Imported::skipped`に入れる)、page(`Header`, `Dialog`, `MainSection`の位置番号、シート外の見出しの`Label`、`dom::Id`と対応する`Page::{to_dom, from_dom}`、`Page::draw_label`)。investigatorとpageは互いを参照せず、handlerがpageの位置番号をinvestigatorに渡す。handler(DOMを操作する、ドメイン固有のステートを持つHandler定義。`Record<Investigator>`のフィールドとhostのdom::Idを相互にバルクマッピングして、DOMと内部データを相互変換する)、roll(ロール種別と成功度) |
-| | calendar.rs, calendar/ | カレンダーアプリ(feature `calendar`)。calendar.rs(`Kind`、`Entry`、`tags`(`position`の昇順。0はNoneとして末尾。同値は保存順) / `check` / `merge`([Server.md](./reference/Server.md))、`parse_time` / `parse_date`。FileStoreのidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う)、appointment(`object::Body`と`object::Merge`を実装する`Tag` / `Appointment`、`Tag`の`Parent`、`Appointment`が持つ`Cell`(`day`と`Spatial`)、フォームの`Field`、カードの`CardPart`を定義する。`Tag::project`が`identifier`と`title`を、`Appointment::project`が`Parent`ごとの参照を返し、`Appointment::derive`が参照を`Tag`の並びの位置に直す。`draw_card` / `draw_form`などはそれを呼んで`Command`を返し、`shift` / `move_to` / `resize`は変更後の値を返し、`edit`は自身を書き換える。DOM idの確定に必要な位置番号は、`object.rs`のオブジェクトと同じくconstジェネリクスで受け取る)、import(JSONから`Record<Tag>`と`Record<Appointment>`を組む`import`、それを`FileStore`に書く`overwrite`、`FileStore`からJSONを組む`export`。`overwrite`は、配列(`locations`、`statuses`、`types`、`appointments`)と`identifier`が同じレコードを上書きし、無ければ新規に作る。JSONに無いレコードは残す。同じ`identifier`が別の配列の種別で保存されていれば、何も書かずに全体を拒否する)、grid(座標・レーン)、page(位置番号と、`dom::Id`と対応する`Page::{to_dom, from_dom}`)。appointmentとpageは互いを参照せず、handlerがpageの位置番号をappointmentに渡す。handler(`Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断はhandler)。 |
-|-|-|-|
-| src/ | server/ | [Server.md](./reference/Server.md). feature `meet, sync`, feature `server`: `account, queue, event, handler, host, http, session, Principal, Action, Resource, authorize`. |
-| | meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. 端末側の接続管理`Meet::{start, offer, discard, send, is_open, process_timeout, process_response, process_connection}`と`Notice`。signalの符号化と復号(`Signal`, `decode`)、メッセージの分割と連結(`split`, `Assembly`)。 |
-| src/server/ | meet.rs | [Meet.md](./reference/Meet.md). feature `meet`. P2P シグナリングのワイヤ(`Kind` / `Signal` と poll の encode)。feature `server` ではサーバー側の `Board`(`target` ごとの待ち行列、寿命、在席)を含む. |
-| src/ | sync.rs, sync/ | [Server.md](./reference/Server.md). feature `sync`. `FileStore`上の端末側の同期`Replica::{request, respond, reset, user, blocked}`と、`Request`、`Dispatch`、`Answer`、`Standing`、暗号とマージを渡す`trait Codec`と、その`vault`による実装`Cipher`。link(`Replica`とhostの間で、送る時機と応答の対応付けを持つ`Link::{start, resume, reset, stop, process_attached, process_visibility, process_timeout, process_response}`と、`Context`、`Notice`)。同期の状態のレコードを見分ける`is_state`。 |
-| src/server/ | sync.rs | feature `sync`. 同期レコードのワイヤ(`Record, Entry, Flags, Status, Outcome` と pull / push の encode、decode)。feature `server` ではサーバー側の `Collection<S>`(`identifier` と `version` の索引、`epoch`、`pull` の分割、`push` の版照合)を含む. |
-| | account.rs | feature `server`。`User`(`object::Body`を実装する。`email, wrappers, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root`)と `Account<S>`(有効化、ログイン、パスワード変更、wrapperの追加)。`parse_allowlist`. |
-| | http.rs | feature `server`。HTTP/1.1 の厳格な部分集合。`frame` がバッファから1リクエストの長さと keep-alive を区切る(不完全なら `None`、上限超過と区切れないものは `HttpError`)。`Message` の `Input`(メソッド、パス、ヘッダ、本文)と `Response` の `Output`。 |
-| | queue.rs | feature `server`。`Queue<S: Open>`。events と commands の2つのキューを持つ。`process` が1フレームを `Event::Request` に decode し(失敗は `Command::reject`)、`run` が events を消費するまで `dispatch` を繰り返す。`Request::Session` は `Handler::admit`(認証と認可)が `Event::Session`(`session` を持つ)として積み直し、`dispatch` が `Handler::process_*` へ移譲する。`process_*` は client と同じ `(Vec<Event>, Vec<Command>)` を返す。 |
-| | event.rs | feature `server`。`Event`(`Request { cookie, request } / Session { session, request } / Maintain`)、`Credential`、`Request`(`Health / Activate / Issue / Revoke / Session`)。`Event::decode` は `Message` のメソッドとパスで variant を決め、本文を wire format で読む。`cookie` は Cookie ヘッダの値で、無ければ 0...0。失敗は `None`。 |
-| | handler.rs | feature `server`。`Handler<S: Open>`(pepper、allowlist、各ストア、`Board`)。`admit` と、`event::Request` / `session::Request` の各 variant に対応する `process_*`。`Command::Response`(`status` は `event::STATUS_*`)を返す。 |
-| | host.rs | feature `server`. `use std`. `now`、`Command`(`Error / Response { status, cookie, body }`。`cookie` は `None` で変更なし、0...0 で消去、それ以外で発行)、`Command::reject`(`Error` から `status` を決める)、`Command::response`(`http::Response` と `Set-Cookie` への変換)、`serve`(接続スレッド、`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとの`Event::Maintain`と接続スレッドの終了の検出)。接続ごとに `http::frame` で1リクエストを区切り、`process_event` が `Mutex<Queue>` にフレームを渡して commands を受け取る。`flush` が `Connection` ヘッダを付けて `emit` で書き出し、keep-alive でなければ切断する。区切れないものはここで拒否する。 |
-| | session.rs | feature `server`. `Record`(`digest, user, device, peer, created, seen`)と `Session<S>`(発行、認証、失効、purge)。`Cookie`(セッションのキー、32 bytes)。`Request`(セッションの要るリクエスト)と、その `access`(`Action` と `Resource`)。Cookie ヘッダの組み立てと解析. |
-| src/bin/ | server.rs | 環境変数を読んで `Handler<FsStore>` を開き、`Queue` に渡して `serve` する. |
+| Path | Module | Item | Dependency | Content |
+|-|-|-|-|-|
+| lib.rs | - | `WireError, wire_error!, FrameError` | - | エラーのwire format。[Error](#error) |
+| | | `Error` | `crate::{arena, credential, file_store, server::{account, http, meet, session, sync}, vault}` | 各モジュールのエラーを束ねる最上位の型。 |
+| | | `Input::{decode, from_bytes}, Output::{encode, to_bytes}, scalar!, json_integer!, wire_enum!, parse, stringify` | - | [Wire format](#wire-format) |
+| | | `Decimal` | - | 小数の10進表記の`Input`と`Output`。出力は小数点以下3桁まで。 |
+| | | `enumerate!` | `crate::bit` | `LIST`を持ち、`Bits`と`Zero`を実装するenumを定義する。 |
+| | | `Version, VERSION, Language, En, ColorScheme` | - | アプリの版、言語、配色。 |
+| | | `ALLOCATOR, panic` | `crate::{arena, host}` | wasm32だけ。`panic`は`Error::Panic`と`Command::Reload`を書き出す。 |
+| bit.rs | `bit` | `Unit::{Bit, Byte}, Bits, Field, Composite, Zero, field!, composite!` | - | Building types with fixed memory layouts. |
+| | | `bits, bytes, align, fill, read, write, read_bytes, write_bytes` | - | bit位置の計算と、バイト列上の読み書き。 |
+| time.rs | `time` | `Stamp, Centisecond, Second, Minute, Hour, Day, Month, Year, IsUtc, Zone, pack, unpack, from_unix_timestamp_in_ms` | `crate::bit` | タイムゾーンとセンチ秒に対応したu64の時刻。 |
+| | | `Length, Unit, YEARS, add, sub, shift, diff, days_in_month` | - | カレンダー加減算。 |
+| | | `Youbi, youbi, Format, display` | - | 曜日と、言語別の表示。 |
+| | | `Range, Recurrence` | `crate::bit` | 期間と、その繰り返し。 |
+| file_store.rs | `file_store` | `FileStore, Mount::{open, names, versions}, Identifier, File, Index, FileStoreError` | - | [FileStore.md](./reference/FileStore.md). `Mount`の関数は`Future`を返す。 |
+| | | `OpfsStore, OpfsHandles` | - | feature `file_store`. OPFSの実装。 |
+| | | `FsStore, FsHandles` | - | unixだけ。ファイルシステムの実装。 |
+| | | `MemoryStore, MemoryHandles, MemoryFile` | - | 永続化されない実装。 |
+| arena.rs | `arena` | `Ring, Arena::{write_ring, read_ring, notify, wait}, ARENA` | `crate::host` | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`notify`と`wait`は、`target_arch = "wasm32"`かつ`target_feature = "atomics"`の時だけコンパイルされる([Build WebAssembly](#build-webassembly)の`file_store`がonのビルド)。`wait`を呼べるのはdedicated worker agentだけ。 |
+| | | `arena_offset, initialize` | - | JavaScriptに公開する関数。 |
+| | | `ArenaError, PanicError` | - | - |
+| host.rs | `host` | `Command, FETCH_SIZE_MAX, RESPONSE_SIZE_MAX` | `crate::{event, host::dom}` | `RESPONSE_SIZE_MAX`と`FETCH_SIZE_MAX`は、本文が`BODY_SIZE_MAX`の`Response`と`Fetch`のフレームの大きさで、`Ring::EVENT`と`Ring::COMMAND`の`frame_max`になる。`ReadFile`は`offset`(ファイル先頭からのバイト数)から1フレームに収まる分を読み、`File`の`Part`(ファイル全体の`size`と読んだ`bytes`)を返す。読めなければ`Unreadable`を返す。 |
+| | | `Event::decode, ElementEvent, Flags` | `crate::{bit, event, host::dom}` | ホストからのフレームの復号。識別子はhost.jsの`Event.IDENTIFIER`と一致する。 |
+| | | `Attribute, ClassName, FnName, Keyword, StyleProperty, StyleValue, Unit, EventType, KeyName, PointerButton, FullscreenEvent, VisibilityState, Method, parse_url_search_params` | - | DOMとfetchの語彙。番号はhost.jsの表と一致する。 |
+| | | `ConnectionCommand, Description, Candidate, SdpType, ConnectionState` | - | 接続の語彙。[Meet.md](./reference/Meet.md) |
+| | | `now_in_ms, QUEUE, RUNNING, process_event, flush, emit, report_error` | `crate::{arena, queue}` | wasm側のhost。`process_event`は1フレームを`Queue::process`に渡し、commandsを`flush`する。 |
+| | | `serve, Timer, REOPEN_INTERVAL_IN_MS, REOPEN_ATTEMPTS` | `crate::{arena, event, file_store, queue}` | `target_arch = "wasm32"`かつ`target_feature = "atomics"`の時コンパイルされる。`serve`(async)はイベントループで、処理待ちの開き直しがあれば`Store::open`をawaitして、結果を`Queue::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`QUEUE`をそのworkerで破棄する(`Queue`はそのインスタンスのJS handleを持つため)。`Timer`は、`Command::SetTimeout`をcommandsから抜いて取り込み、イベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
+| | `host::dom` | `Id, Segment, Tag` | - | DOM idの構造。 |
+| | `host::js` | `SOURCE, array, member, object, function, identifiers, namespace, references, methods, literals, address, command, event` | - | テストとdoctestだけが使う。host.jsとarena.jsのソースから語彙と識別子を読み、Rust側の定義と照合する。doctestは`cfg(test)`の無いライブラリをリンクするため、wasm32以外では常にコンパイルされる。 |
+| event.rs | `event` | `Event, Response, FileEvent, ConnectionEvent, WindowEvent, VisualViewportEvent, Opened, BODY_SIZE_MAX, STATUS_*` | `crate::{event::gesture, file_store, host}` | appが受け取るeventの型。`BODY_SIZE_MAX`は`Fetch`と`Response`の本文の上限で、bytesの長さがu16であることから決まる。 |
+| | | `Handler` | `crate::{credential, event::gesture, file_store, host, object, vault}` | アプリのtrait。`type Store: FileStore`を持つ。`Handler::find`は、開くstoreの版を選ぶ既定の実装。`Handler::set`は、レコードを`FileStore`に`set`する既定の実装で、`identifier`が同じレコードをidと`Created`を保って上書きし、無ければ新規に作る。本文が同じなら書かず、渡したレコードの`Head`を保存済みのものに揃える。 |
+| | | `Keyring, Session, Unlocked, *_REQUEST` | `crate::{credential, host, vault}` | feature `vault`. 端末側のログイン状態と、認証のリクエスト番号。 |
+| | `event::file` | `Read, Progress` | `crate::{event, host::{self, dom}}` | `Read`は`ReadFile`を出し、`FileEvent::Part`を`size`に達するまで連結する。`start`のたびに`request`を進め、進行中の`request`でない`File`は読み飛ばす。結果は`Progress`。 |
+| | `event::store` | `Persistence, open, opened, lost, failed, retryable, startup` | `crate::{event, file_store, host}` | ストアの開閉と失効。 |
+| | | `tenancy, occupancy, vacancy` | `crate::{file_store, host}` | ページ間のstoreの占有。 |
+| | | `ids, list` | `crate::{file_store, object}` | `FileStore`上のレコードの走査。 |
+| | `event::gesture` | `Pointer, Gesture, Thresholds, Device, detect_device` | `crate::host` | [Gesture.md](./reference/Gesture.md) |
+| object.rs | `object` | `Identifier, Created, Modified, Head::{stamp, touch}, Body::{Kind, KIND}, Record<B>::{head, body, decode}, ObjectError, new_identifier, identify` | `crate::{bit, time}` | [Object.md](./reference/Object.md). `Record`の`Output`は、`[kind: u8][Head][B]`を[Wire format](#wire-format)で並べる。`identify`は、レコードのバイト列から`identifier`を読む。 |
+| | | `merge, select, Merge::{Item, CONFLICT, merge}, Merged, Side, Conflict::{differences, adopt}` | - | レコードのマージ。[Server.md](./reference/Server.md) |
+| | | `List, Toast, ToastPart` | `crate::{bit, host::{self, dom}}` | 連番の要素の表示と、トースト。 |
+| | | `Preservation, Appearance, Language` | `crate::{event::store, host::{self, dom}}` | ヘッダーの保存状態、配色、言語。 |
+| | | `Dialog, Content, Authentication, Submit, Cancel, Form` | `crate::host::{self, dom}` | ダイアログと認証フォーム。 |
+| credential.rs | `credential` | `normalize, salt, stretch, extract, authentication_key, wrap_key` | - | feature `credential`. 認証プロトコル。serverと共有する。emailの正規化、`salt` / `extract`(PRF出力) / `authentication_key` / `wrap_key`のHKDF導出、`stretch`(Argon2id、feature `vault`)。 |
+| | | `verifier, verify, digest, to_hexadecimal, from_hexadecimal, CredentialError` | - | `verifier` / `verify`はHMACと定数時間比較。 |
+| vault.rs | `vault` | `Root, generate_root, wrap_root, unwrap_root, store_key, VaultError` | `crate::credential` | feature `vault`. `Root`(`generation`と`root_key`)の生成と`wrap_key`による包み込み、store名ごとの`store_key`。 |
+| | | `encrypt_record, decrypt_record, read_generation, PLAINTEXT_SIZE_MAX` | `crate::{credential, server::sync}` | レコードのAEAD(XChaCha20-Poly1305、先頭に`generation`を置き、`generation`と`identifier`をAADに束ねる)。 |
+| sync.rs | `sync` | `Replica::{request, respond, reset, user, blocked}, Request, Dispatch, Answer, Standing, is_state` | `crate::{bit, file_store, object, server::sync}` | [Server.md](./reference/Server.md). feature `sync`. `FileStore`上の端末側の同期。`is_state`は、同期の状態のレコードを見分ける。 |
+| | | `Codec, Cipher` | `crate::{credential, object, vault}` | `Replica`に暗号とマージを渡すtraitと、feature `vault`のその実装。 |
+| sync/link.rs | `sync::link` | `Link::{start, resume, reset, stop, process_attached, process_visibility, process_timeout, process_response}, Context, Notice` | `crate::{event, file_store, host, object, sync}` | `Replica`とhostの間で、送る時機と応答の対応付けを持つ。 |
+| meet.rs | `meet` | `Meet::{start, offer, discard, send, is_open, process_timeout, process_response, process_connection}, Notice, SendError` | `crate::{event, host, server::meet}` | [Meet.md](./reference/Meet.md). feature `meet`. 端末側の接続管理。 |
+| | | `Signal, Payload, decode` | `crate::{host, server::meet}` | signalの符号化と復号。 |
+| | | `split, Assembly, AssemblyError` | - | メッセージの分割と連結。 |
+| queue.rs | `queue` | `Queue::{start, process, run, opened, take_commands}, Store` | `crate::{calendar::handler, coc7th::handler, event::{self, gesture, store}, file_store, host}` | eventsとcommandsの2つのキューを持ち、`Handler::process_*`へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`host::serve`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。`start`は最初の描画のcommandsを積んだ`Queue`を`host::QUEUE`に置き、書き出しはhostに任せる。時刻はhostが読み、`Queue::{process, run, opened}`に渡す。 |
+| coc7th.rs | `coc7th` | `Kind, Entry, Dice, Coc7thError` | - | feature `coc7th`. CoC7thアプリ。 |
+| | | `merge` | `crate::{coc7th::investigator, object}` | [Server.md](./reference/Server.md) |
+| | `coc7th::dice` | `display, roll, percent_roll` | `crate::coc7th` | ダイスの表示とロール。 |
+| coc7th/investigator.rs | `coc7th::investigator` | `Investigator::{draw, draw_label, draw_option}, SkillValue, Specialty, Specialization, Memo` | `crate::{bit, coc7th, host::{self, dom}, object}` | `Investigator`は`object::Body`と`object::Merge`を実装し、能力値の3つの数値、`SkillValue`(技能ポイントの保存用のbit配置)、`Specialty` / `Specialization`(専門分野と自由記入の技能)、`Memo`を本体に持つ。pageとは互いを参照せず、handlerがpageの位置番号を渡す。DOM idの確定に必要な位置番号は、`object.rs`のオブジェクトと同じくconstジェネリクスで受け取る。 |
+| | | `Section, Profile, Occupation, Characteristic, SecondaryAttribute, Skill, Backstory, ArtAndCraft, Fighting, Firearms, Pilot, Survival, Science, Possession, WealthField, Label` | `crate::{coc7th::dice, host::{self, dom}, object, time}` | 言語別の`display`とDOM idの`number` / `dom`を定義するenum。シート内の見出しは`Label`。シートに値を出すenumは、要求に必要な保存データを数値と参照の組で返す`project`(`SkillValue`は返さない)と、それを呼んで`Command`を返す`draw`を定義し、`Investigator::{draw, draw_label, draw_option}`がそれらを束ねる。 |
+| | | `HitPoints, MagicPoints, Luck, Sanity, Build, DamageBonus, MoveRate, OccupationSkillPoints, InterestSkillPoints` | `crate::coc7th::{self, dice}` | 能力値から導く値と、`Luck`のロール。 |
+| | | `Weapon, Armor, Wealth, StandardOfLiving` | `crate::coc7th` | 装備と財産の語彙。 |
+| coc7th/import.rs | `coc7th::import` | `import, Imported, ImportError` | `crate::{bit, coc7th::investigator, object}` | JSONから`Record<Investigator>`を組む。読めない項目は`Imported::skipped`に入れる。 |
+| coc7th/page.rs | `coc7th::page` | `Page::{to_dom, from_dom, draw_label}, Header, Dialog, MainSection, Label, INVESTIGATOR_OPTIONS` | `crate::{coc7th, host::{self, dom}, object}` | `Header`, `Dialog`, `MainSection`の位置番号、シート外の見出しの`Label`、`dom::Id`と対応する`Page`。 |
+| coc7th/roll.rs | `coc7th::roll` | `Roll, SuccessLevel, Difficulty, roll_skill, roll_combined` | `crate::coc7th::dice` | ロール種別と成功度。 |
+| | | `BoutOfMadness, MadnessRealTime, MadnessSummary, PhobiaAndMania, Phobia, Mania, FailedCasting, FailedCastingMinor, FailedCastingMajor, FailureOrSuccess, SaneOrInsane, DevelopedOrUndeveloped` | - | ロールの結果の語彙と表。 |
+| coc7th/handler.rs | `coc7th::handler` | `Handler, CHARACTER_STORE_IDENTIFIER` | `crate::{bit, coc7th::{self, import, investigator, page}, event::{self, file, store}, file_store, host, object}` | DOMを操作する、ドメイン固有のステートを持つ`Handler`定義。`Record<Investigator>`のフィールドとhostの`dom::Id`を相互にバルクマッピングして、DOMと内部データを相互変換する。importしたシートは`Handler::set`で`FileStore`に`set`する。storeが無い間はシートを`Handler`が持ち、storeが付いた時に`set`する。storeが無い間は、保存のチェックボックスとimport入力を不活性にする。 |
+| calendar.rs | `calendar` | `Kind, Entry, CalendarError` | `crate::{calendar::appointment, object}` | feature `calendar`. カレンダーアプリ。FileStoreの要素のidは`issue_id`で採番する。このidは他のレコードに書かず、参照は場所・状態・種別を`identifier`で持つ(JSONでは場所を`dcterms:spatial`の`spatial`、状態を`status`、種別を`type`の配列)。削除は参照元を書き換えず、参照先が無いことを「削除済み」として読む側が扱う。 |
+| | | `tags, check, merge` | `crate::{calendar::appointment, event::store, file_store, object}` | `tags`は`position`の昇順。0はNoneとして末尾。同値は保存順。`merge`は[Server.md](./reference/Server.md)。 |
+| | | `parse_time, parse_date, YEAR_DAY, MONTH_DAY, HOUR_MINUTE` | `crate::{bit, time}` | 時刻と日付の読み取りと、表示範囲。 |
+| calendar/grid.rs | `calendar::grid` | `Grid, Axis, Day, Month, Cell, Clock, CLOCK, AXES` | `crate::time` | 座標。 |
+| | | `span, lanes, lane_box, draw_box` | `crate::{host::{self, dom}, time}` | レーンと、箱の描画。 |
+| calendar/appointment.rs | `calendar::appointment` | `Tag, Parent, Spatial, Cell, Appointment` | `crate::{bit, calendar::{self, grid}, host::{self, dom}, object, time}` | `Tag`と`Appointment`は`object::Body`と`object::Merge`を実装する。`Parent`は`Tag`の種別、`Cell`は`Appointment`が持つ`day`と`Spatial`の組。`Tag::project`が`identifier`と`title`を、`Appointment::project`が`Parent`ごとの参照を返し、`Appointment::derive`が参照を`Tag`の並びの位置に直す。`draw_card` / `draw_form`などはそれを呼んで`Command`を返し、`shift` / `move_to` / `resize`は変更後の値を返し、`edit`は自身を書き換える。pageとは互いを参照せず、handlerがpageの位置番号を渡す。DOM idの確定に必要な位置番号は、`object.rs`のオブジェクトと同じくconstジェネリクスで受け取る。 |
+| | | `Field, CardPart` | `crate::host::{self, dom}` | フォームとカードの構成要素。 |
+| calendar/import.rs | `calendar::import` | `import, export, Imported, ImportError` | `crate::{calendar::{self, appointment}, event::store, file_store, object, time}` | `import`はJSONから`Record<Tag>`と`Record<Appointment>`を組み、`export`は`FileStore`からJSONを組む。 |
+| calendar/page.rs | `calendar::page` | `Page::{to_dom, from_dom}, Header, Dialog, StepButton, SurfaceList` | `crate::{calendar::grid, host::dom, object}` | 位置番号と、`dom::Id`と対応する`Page`。 |
+| calendar/handler.rs | `calendar::handler` | `Handler, Band, BandKind, STORE_IDENTIFIER` | `crate::{bit, calendar::{self, appointment, grid, import, page}, event::{self, file, gesture, store}, file_store, host, object, time}` | `Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断は`Handler`が行う。`Handler::set_imported`は、importしたレコードを`Handler::set`で`FileStore`に`set`する。配列(`locations`、`statuses`、`types`、`appointments`)と`identifier`が同じレコードを上書きし、無ければ新規に作る。JSONに無いレコードは残す。同じ`identifier`が別の配列の種別で保存されていれば、何も`set`せずに全体を拒否する。storeが無い間は、保存のチェックボックス、import入力、再読み込みボタンを不活性にする。 |
+| server.rs | `server` | `Principal, Action, Resource, authorize` | - | [Server.md](./reference/Server.md). feature `server`. 認可。 |
+| | | `Open` | `crate::file_store` | feature `server`. `root`の下の`FileStore`を開くtrait。 |
+| server/meet.rs | `server::meet` | `Kind, Signal, encode, POLL_SIZE_MAX, MeetError` | `crate::event` | [Meet.md](./reference/Meet.md). feature `meet`. P2Pシグナリングのワイヤ(`Kind` / `Signal`とpollのencode)。 |
+| | | `Board::{post, poll, is_online, sweep}` | - | feature `server`. `target`ごとの待ち行列、寿命、在席。 |
+| server/sync.rs | `server::sync` | `Record, Entry, Flags, Status, Outcome, encode_pull, encode_push, decode_pull, decode_push, *_SIZE_MAX, SyncError` | `crate::{bit, event, file_store, object}` | feature `sync`. 同期レコードのワイヤ。 |
+| | | `Collection<S>::{pull, push}` | `crate::{file_store, object}` | feature `server`. `identifier`と`version`の索引、`epoch`、`pull`の分割、`push`の版照合。 |
+| server/http.rs | `server::http` | `frame, Message, Method, Response, HttpError` | - | feature `server`. HTTP/1.1の厳格な部分集合。`frame`がバッファから1リクエストの長さとkeep-aliveを区切る(不完全なら`None`、上限超過と区切れないものは`HttpError`)。`Message`の`Input`(メソッド、パス、ヘッダ、本文)と`Response`の`Output`。 |
+| server/event.rs | `server::event` | `Event, Credential, Request, BODY_SIZE_MAX` | `crate::{bit, credential, event, server::{http, meet, session}}` | feature `server`. `Event`(`Request { cookie, request } / Session { session, request } / Maintain`)、`Request`(`Health / Activate / Issue / Revoke / Session`)。`Event::decode`は`Message`のメソッドとパスでvariantを決め、本文をwire formatで読む。`cookie`はCookieヘッダの値で、無ければ0...0。失敗は`None`。 |
+| server/session.rs | `server::session` | `Session<S>, Record, SessionError` | `crate::{credential, file_store, server}` | feature `server`. `Record`(`digest, user, device, peer, created, seen`)と、発行、認証、失効、purge。 |
+| | | `Cookie, CookieName, CookiePath, set_cookie, clear_cookie, cookie_from_header` | `crate::{credential, server::http}` | `Cookie`はセッションのキー(32 bytes)。Cookieヘッダの組み立てと解析。 |
+| | | `Request::access` | `crate::{credential, server::{self, event, meet, sync}}` | セッションの要るリクエストと、その`Action`と`Resource`。 |
+| server/account.rs | `server::account` | `Account<S>, User, Wrapper, AccountError` | `crate::{credential, file_store, object, server::{self, event}}` | feature `server`. `User`(`object::Body`を実装する。`email, wrappers, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root`)と、有効化、ログイン、パスワード変更、wrapperの追加。 |
+| | | `parse_allowlist` | `crate::credential` | 有効化を許可するemailの一覧の読み取り。 |
+| server/handler.rs | `server::handler` | `Handler<S: Open>::{admit, process_*}, Config` | `crate::{bit, credential, event, file_store, server::{self, account, event, host, meet, session, sync}}` | feature `server`. pepper、allowlist、各ストア、`Board`を持つ。`admit`と、`event::Request` / `session::Request`の各variantに対応する`process_*`。`Command::Response`(`status`は`event::STATUS_*`)を返す。 |
+| server/queue.rs | `server::queue` | `Queue<S: Open>::{process, run, take_commands}` | `crate::server::{self, event, handler, host, session}` | feature `server`. eventsとcommandsの2つのキューを持つ。`process`が1フレームを`Event::Request`にdecodeし(失敗は`Command::reject`)、`run`がeventsを消費するまで`dispatch`を繰り返す。`Request::Session`は`Handler::admit`(認証と認可)が`Event::Session`(`session`を持つ)として積み直し、`dispatch`が`Handler::process_*`へ移譲する。`process_*`はclientと同じ`(Vec<Event>, Vec<Command>)`を返す。 |
+| server/host.rs | `server::host` | `Command::{reject, response}` | `crate::{bit, event, server::{account, http, meet, session, sync}}` | feature `server`. `Error / Response { status, cookie, body }`。`cookie`は`None`で変更なし、0...0で消去、それ以外で発行。`reject`は`Error`から`status`を決め、`response`は`http::Response`と`Set-Cookie`へ変換する。 |
+| | | `now, serve, process_event, flush, emit, Config, HostError` | `crate::{event, file_store, server::{self, event, http, queue, session}}` | `use std`. `serve`は接続スレッドと、`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとの`Event::Maintain`と接続スレッドの終了の検出。接続ごとに`http::frame`で1リクエストを区切り、`process_event`が`Mutex<Queue>`にフレームを渡してcommandsを受け取る。`flush`が`Connection`ヘッダを付けて`emit`で書き出し、keep-aliveでなければ切断する。区切れないものはここで拒否する。 |
+| bin/server.rs | - | `main` | `app::{file_store, server::{account, handler, host, queue, session}}` | 環境変数を読んで`Handler<FsStore>`を開き、`Queue`に渡して`serve`する。 |
+
+以下のPathは、リポジトリのルートを起点とする。JavaScriptのDependencyは、そのファイルからの相対パスで示す。
+
+| Path | Module | Item | Dependency | Content |
+|-|-|-|-|-|
+| distribution/js/arena.js | - | `Ring, Arena::{write_ring, read_ring}` | - | arena.rsと同じレイアウトとリングバッファのJavaScript側の実装。DOMに依存しない。`read_ring`は、arena.rsでは`f`を呼んでからreadカウンタを進めるが、こちらでは`destination`へコピーしてreadカウンタを進めたあとに、呼び出し側(`Host::drain`)がコマンドを実行する。この順序は次の3つを理由とする。(1)window agentでは、コマンドの実行(`focus`, `showModal`, `close`)が同期でDOMイベントを発火し、`emit`から`process_event`、`drain`へ再入する。readカウンタを進める前に実行すると、再入した`drain`が同じフレームをもう一度読む。(2)再入した`process_event`が`memory.grow`を起こすと、shared memoryでない場合は`buffer`がdetachされ、リング上を指すviewが無効になる。(3)`TextDecoder.decode`は、shared memory上のviewを受け取らない。再入した`drain`は外側の`command_frame`を上書きするため、`execute`はDOMを操作する前にフレームの`decode`を終える。 |
+| | | `Frame, u8, u16, u32, i32, f32, f64, bytes, str` | - | フレームの読み書きと、スカラーの`decode / encode`。 |
+| distribution/js/style.js | - | `solve, apply, bind` | - | 色相から強調色を求める。 |
+| distribution/host.js | - | `main, Host::{serve, drain, emit, queue}` | `{./js/arena.js, ./js/style.js, ./worker.js, ./sw.js}` | appの起動と、イベントとコマンドの受け渡し。 |
+| | | `Command::{IDENTIFIER, execute}, Event::{IDENTIFIER, encode}` | `./js/arena.js` | host.rsと対応する語彙の表を持つ。DOMの`Event`は`globalThis.Event`と書く。 |
+| | | `Connection::{create, negotiate, description, candidate, data, discard}` | - | [Meet.md](./reference/Meet.md) |
+| | | `Credential::{create, get}` | `./js/arena.js` | WebAuthn. |
+| distribution/worker.js | - | - | - | dedicated worker agentで、`payload.app_url`のappを動かす。2本目以降のworker(`__stack_alloc`が0でない)なら`__wbindgen_thread_destroy`でスタックとTLSを解放してから`done`を送る。 |
+| distribution/sw.js | - | `PRECACHE` | - | service worker. 配信物のキャッシュと、`Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy`の付与。 |
+| tests/host.rs | - | `Site, Browser` | `app::{event, host::{self, dom}}` | host.jsをブラウザの実ページで動かすテスト。`Site`がdistributionのJavaScriptと`tests/host/index.html`を配信する。テスト側のクロージャが`Event`を受けて`Command`を返し、`Browser`がWebDriver(`GECKODRIVER_REMOTE`)でページを操作する。 |
+| tests/host/app.js | - | `Queue, process_event` | `../js/arena.js` | appの代わり。eventフレームを同期XHRでテスト側へ渡す。 |
 
 # Host API dependencies
 
@@ -243,7 +313,7 @@ Directoryの空欄は、上の行と同じ。
 ## ホストAPI依存機能の設計
 
 `async Queue::start`の呼ぶ`Handler::ready` は Futureを返し、
-`OpfsStore::open(id, create).await` のあと `OpfsStore::new` を呼ぶ。
+`OpfsStore::open(identifier, create).await` のあと `OpfsStore::new` を呼ぶ。
 
 この形が使えるのは OPFS が同期ハンドルを返すからであり、一般解ではない。
 接続後も継続的にコールバックが来る WebSocket / WebRTC / WebGPU は外部化し、

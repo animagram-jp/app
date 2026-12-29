@@ -164,7 +164,8 @@ mod tests {
         Output,
         calendar::{
             appointment::{AppointmentItem, Spatial, TagItem},
-            import::{import, overwrite},
+            handler::Handler,
+            import::import,
         },
         event::store::list,
         file_store::{MemoryHandles, MemoryStore},
@@ -205,7 +206,7 @@ mod tests {
         ));
         appointment.head.set(Identifier(5u128.to_le_bytes()));
         let bytes = [tag.to_bytes(), appointment.to_bytes()].concat();
-        let [_, minor, major] = handler::STORE.version.0;
+        let [_, minor, major] = handler::STORE_IDENTIFIER.version.0;
         assert_eq!(
             ([major, minor], bytes.len(), crate::digest(&bytes)),
             ([0, 1], 172, 15_730_566_782_265_727_145)
@@ -229,7 +230,7 @@ mod tests {
 
     pub(super) fn stored(body: &[u8]) -> MemoryStore {
         let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
-        assert!(overwrite(&mut store, import(body, 0).unwrap()).unwrap());
+        assert!(Handler::set_imported(&mut store, import(body, 0).unwrap()).unwrap());
         store
     }
 
@@ -338,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reissued_store_id_does_not_revive_a_reference() {
+    fn a_reissued_element_id_does_not_revive_a_reference() {
         let disk = MemoryHandles::new();
         let mut store = MemoryStore::new(disk.clone()).unwrap();
         let (booked, gone) = (store.issue_id(), store.issue_id());

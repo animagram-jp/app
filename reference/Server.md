@@ -390,7 +390,7 @@ handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
 | `renewing` | 401を受けてから、200を受けるまで |
 | `visible` | ページが表示中か |
 
-- `Fetch`のパスは`/api/v1/sync/{store}/pull`と`push`で、`{store}`は`StoreId`の`name`(`calendar`、`coc7th`)。版は含めない。
+- `Fetch`のパスは`/api/v1/sync/{store}/pull`と`push`で、`{store}`は`file_store::Identifier`の`name`(`calendar`、`coc7th`)。版は含めない。
 - `Codec`の実装は`sync::Cipher`で、`Session`の`Root`、storeの名前、アプリの`merge`(`calendar::merge`、`coc7th::merge`)、現在時刻から作る。鍵は`vault::store_key`で求める。
 
 handlerは、storeを開いていてログイン中なら`Context`(store、利用者、`Codec`、編集中か、現在時刻)を、そうでなければ`None`を渡す。
@@ -507,7 +507,7 @@ handlerは、storeを開いていてログイン中なら`Context`(store、利�
 | `{SERVER_DATA_PATH}/session.{版}.{snap,log}` | セッション(ハッシュ、期限) |
 | `{SERVER_DATA_PATH}/user/{Userのidentifier}/{store}.{版}.{snap,log}` | 同期レコード |
 
-- 版の選び方は端末側と同じで、majorとminorが`VERSION`と一致するもののうち最大の版を開き、無ければ`VERSION`で作る(`StoreId::find`)。
+- 版の選び方は端末側と同じで、majorとminorが`VERSION`と一致するもののうち最大の版を開き、無ければ`VERSION`で作る(`file_store::Identifier::find`)。
 - 変更を伴うリクエストの応答前に `save` する。`compact` は起動時と`SERVER_COMPACT_INTERVAL_SECONDS`ごと。
 - 単一 writer なので、バックアップは `compact` 直後の snapshot を別ホストへ複製する。
 - OPFS の `SyncAccessHandle` が持つ排他ロックに相当するものは置いていない。単一プロセスで、`Handler` が同じ store を 1 度しか mount しないことで単一 writer を守る。

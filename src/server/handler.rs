@@ -18,7 +18,7 @@ use crate::{
     bit::Zero,
     credential::Key,
     event::{STATUS_CREATED, STATUS_NO_CONTENT, STATUS_OK},
-    file_store::StoreId,
+    file_store,
     object::Identifier,
     server::{
         Open,
@@ -32,8 +32,8 @@ use crate::{
     },
 };
 
-pub const ACCOUNT_STORE: &str = "account";
-pub const SESSION_STORE: &str = "session";
+pub const ACCOUNT_STORE_NAME: &str = "account";
+pub const SESSION_STORE_NAME: &str = "session";
 
 pub struct Config {
     pub compact_interval_seconds:   NonZeroU64,
@@ -74,9 +74,9 @@ pub struct Handler<S: Open> {
 }
 
 fn mount<S: Open>(root: &S::Root, name: &'static str) -> Result<S, Error> {
-    let id = StoreId { name, version: VERSION };
+    let identifier = file_store::Identifier { name, version: VERSION };
     S::versions(root, name)
-        .and_then(|versions| S::open(root, id.find(&versions), true))
+        .and_then(|versions| S::open(root, identifier.find(&versions), true))
         .and_then(S::new)
         .map_err(Error::FileStore)
 }
@@ -97,10 +97,10 @@ impl<S: Open> Handler<S> {
         allowlist: BTreeSet<String>,
         config: Config,
     ) -> Result<Self, Error> {
-        let mut accounts = mount::<S>(&root, ACCOUNT_STORE)
+        let mut accounts = mount::<S>(&root, ACCOUNT_STORE_NAME)
             .and_then(|store| Account::new(store, &pepper).map_err(Error::Account))?;
         accounts.compact().map_err(Error::Account)?;
-        let mut sessions = mount::<S>(&root, SESSION_STORE)
+        let mut sessions = mount::<S>(&root, SESSION_STORE_NAME)
             .and_then(|store| Session::new(store).map_err(Error::Session))?;
         sessions.compact().map_err(Error::Session)?;
         Ok(Self {
@@ -484,14 +484,16 @@ mod tests {
     #[test]
     fn a_store_of_another_patch_version_is_opened() {
         let [patch, minor, major] = VERSION.0;
-        let id = |version| StoreId { name: ACCOUNT_STORE, version };
+        let identifier = |version| file_store::Identifier { name: ACCOUNT_STORE_NAME, version };
         for (version, count) in [
             (Version([patch, minor.wrapping_add(1), major]), 0),
             (Version([patch.wrapping_add(7), minor, major]), 1),
         ] {
-            let mut account =
-                Account::new(block_on(store::open::<MemoryStore>(id(version))).unwrap(), PEPPER)
-                    .unwrap();
+            let mut account = Account::new(
+                block_on(store::open::<MemoryStore>(identifier(version))).unwrap(),
+                PEPPER,
+            )
+            .unwrap();
             let allowlist = parse_allowlist("alice@example.jp");
             let password = credential(PROTOCOL, b"");
             account.activate(&allowlist, PEPPER, 1, "alice@example.jp", &password, &ROOT).unwrap();

@@ -379,7 +379,7 @@ mod tests {
         bit::Zero,
         block_on,
         event::store,
-        file_store::{MemoryStore, StoreId},
+        file_store::{self, MemoryStore},
         object::{Created, Modified},
         time::{Zone, from_unix_timestamp_in_ms},
     };
@@ -422,7 +422,8 @@ mod tests {
 
     fn open(name: &'static str) -> Account<MemoryStore> {
         Account::new(
-            block_on(store::open::<MemoryStore>(StoreId { name, version: VERSION })).unwrap(),
+            block_on(store::open::<MemoryStore>(file_store::Identifier { name, version: VERSION }))
+                .unwrap(),
             PEPPER,
         )
         .unwrap()
@@ -680,10 +681,12 @@ mod tests {
 
     #[test]
     fn accounts_survive_reopen() {
-        let id = StoreId { name: "account_accounts_survive_reopen", version: VERSION };
+        let identifier =
+            file_store::Identifier { name: "account_accounts_survive_reopen", version: VERSION };
         let key = [1u8; 32];
         let mut accounts =
-            Account::new(block_on(store::open::<MemoryStore>(id)).unwrap(), PEPPER).unwrap();
+            Account::new(block_on(store::open::<MemoryStore>(identifier)).unwrap(), PEPPER)
+                .unwrap();
         let user = accounts
             .activate(&allowlist(), PEPPER, 1, "alice@example.jp", &password(key), &ROOT)
             .unwrap();
@@ -692,7 +695,8 @@ mod tests {
         accounts.save().unwrap();
 
         let mut reopened =
-            Account::new(block_on(store::open::<MemoryStore>(id)).unwrap(), PEPPER).unwrap();
+            Account::new(block_on(store::open::<MemoryStore>(identifier)).unwrap(), PEPPER)
+                .unwrap();
         assert_eq!(reopened.find("alice@example.jp"), reopened.get(&user));
         let (principal, _) = reopened.authenticate(PEPPER, &passkey(1, key)).unwrap();
         assert_eq!(principal, Principal { user, device: 2 });
@@ -700,9 +704,11 @@ mod tests {
 
     #[test]
     fn open_rejects_two_records_of_one_user() {
-        let id =
-            StoreId { name: "account_open_rejects_two_records_of_one_user", version: VERSION };
-        let mut store = block_on(store::open::<MemoryStore>(id)).unwrap();
+        let identifier = file_store::Identifier {
+            name:    "account_open_rejects_two_records_of_one_user",
+            version: VERSION,
+        };
+        let mut store = block_on(store::open::<MemoryStore>(identifier)).unwrap();
         let user = User { email: String::new(), wrappers: Vec::new(), last_device: 0 };
         store.encode(1, &Record::new(user.clone()));
         store.encode(2, &Record::new(user));
@@ -711,11 +717,14 @@ mod tests {
 
     #[test]
     fn open_rejects_a_corrupt_record() {
-        let id = StoreId { name: "account_open_rejects_a_corrupt_record", version: VERSION };
-        let mut store = block_on(store::open::<MemoryStore>(id)).unwrap();
+        let identifier = file_store::Identifier {
+            name:    "account_open_rejects_a_corrupt_record",
+            version: VERSION,
+        };
+        let mut store = block_on(store::open::<MemoryStore>(identifier)).unwrap();
         store.set(3, alloc::vec![1]);
         store.save().unwrap();
-        let store = block_on(store::open::<MemoryStore>(id)).unwrap();
+        let store = block_on(store::open::<MemoryStore>(identifier)).unwrap();
         assert_eq!(Account::new(store, PEPPER).err(), Some(AccountError::Record(3)));
     }
 }
