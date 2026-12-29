@@ -9,13 +9,12 @@ use core::{
 
 use crate::{
     ColorScheme, Language,
-    coc7th::Entry,
     handler::Layout,
     host::{
-        Attribute, Command,
+        Command,
         dom::{Id, Tag},
     },
-    object::{self, Authentication, Content, Submit, Toast, ToastPart},
+    object::{self, Authentication, Submit, Toast, ToastPart},
 };
 
 pub const INVESTIGATOR_OPTIONS: u16 = 4;
@@ -127,40 +126,6 @@ impl Layout for Page {
 
     fn to_dom(self) -> Id {
         Self::to_dom(self)
-    }
-}
-
-impl Content for Entry {
-    fn title(&self, _: Language) -> &'static str {
-        ""
-    }
-
-    fn display(&self, _: Language) -> &'static str {
-        ""
-    }
-
-    fn reveal(&self, _: Language) -> Vec<Command> {
-        Vec::new()
-    }
-
-    fn conceal() -> Vec<Command> {
-        Vec::from([
-            Command::SetAttribute {
-                id:        Page::Options.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            },
-            Command::SetAttribute {
-                id:        Page::Number.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            },
-            Command::SetAttribute {
-                id:        Page::NumberInput.to_dom(),
-                attribute: Attribute::Disabled,
-                value:     String::new(),
-            },
-        ])
     }
 }
 

@@ -1,7 +1,11 @@
 use alloc::{format, string::String, vec, vec::Vec};
 use core::{
-    option::Option::Some,
-    primitive::{f64, i32, u8, u16, u32, u64, usize},
+    clone::Clone,
+    convert::Infallible,
+    iter::Iterator,
+    mem::replace,
+    option::Option::{self, None, Some},
+    primitive::{bool, f64, i32, u8, u16, u32, u64, usize},
     result::Result::{Err, Ok},
     slice::from_mut,
 };
@@ -10,16 +14,19 @@ use crate::{
     ColorScheme, VERSION,
     bit::Zero,
     coc7th::{
-        Entry, Kind,
+        Kind,
         import::{self, ImportError},
-        investigator::Investigator,
+        investigator::{Investigator, Specialty},
         page::{Header, INVESTIGATOR_OPTIONS, MainSection, Page},
     },
     event::{Event, store},
     file_store::{self, FileStore, Mount},
     handler::{self, Notice},
-    host::{Attribute, Command, ElementEvent, EventType},
-    object::{self, Identifier, List, Record},
+    host::{
+        Attribute, Command, ElementEvent, EventType,
+        dom::{Id, Tag},
+    },
+    object::{self, Identifier, List, Record, new_identifier},
 };
 
 pub(super) const STORE_IDENTIFIER: file_store::Identifier =
@@ -27,12 +34,14 @@ pub(super) const STORE_IDENTIFIER: file_store::Identifier =
 const INVESTIGATOR_LIST: List =
     List::new(|n| Page::InvestigatorOption(n).to_dom(), INVESTIGATOR_OPTIONS);
 
-type State<S> = handler::State<S, Kind, Page, Entry>;
+type State<S> = handler::State<S, Kind, Page, Infallible>;
 
 pub struct Handler<S: FileStore> {
     pub(crate) state: State<S>,
     color_scheme:     ColorScheme,
     investigator:     Record<Investigator>,
+    specialties:      Vec<Specialty>,
+    editing:          bool,
 }
 
 impl<S: FileStore> Handler<S> {
@@ -41,6 +50,8 @@ impl<S: FileStore> Handler<S> {
             state: State::new(STORE_IDENTIFIER, now_in_ms),
             color_scheme,
             investigator: Record::new(Investigator::ZERO),
+            specialties: Vec::new(),
+            editing: false,
         }
     }
 
@@ -74,13 +85,19 @@ impl<S: FileStore> Handler<S> {
         let Some((_, record)) = self.investigators().into_iter().nth(usize::from(n) - 1) else {
             return vec![];
         };
+        self.show(record)
+    }
+
+    fn show(&mut self, record: Record<Investigator>) -> Vec<Command> {
         self.investigator = record;
+        self.specialties.clear();
         self.sheet_commands()
     }
 
     fn sheet_commands(&self) -> Vec<Command> {
         Investigator::draw::<{ Header::Investigator.number()[0] }, { MainSection::Sheet.number()[0] }>(
             &self.investigator,
+            &self.specialties,
             self.state.language,
         )
     }
@@ -93,14 +110,68 @@ impl<S: FileStore> Handler<S> {
     }
 }
 
+impl<S: Mount> Handler<S> {
+    fn write(&mut self, id: &Id, text: &str) -> Option<Vec<Command>> {
+        let before = self.sheet_commands();
+        let (mut record, mut specialties) = (self.investigator.clone(), self.specialties.clone());
+        record.body.write::<{ MainSection::Sheet.number()[0] }>(&mut specialties, id, text)?;
+        let mut commands = vec![];
+        if record.body != self.investigator.body {
+            let Some(store) = self.state.store.as_mut() else {
+                let mut commands = self.state.notify(Notice::Unsaved);
+                commands.extend(find_changed(&before, self.sheet_commands(), id, text));
+                return Some(commands);
+            };
+            if record.head.get::<Identifier>() == Identifier::ZERO {
+                record.head.stamp(self.state.now_in_ms);
+                record.head.set(new_identifier(self.state.now_in_ms));
+            } else {
+                record.head.touch(self.state.now_in_ms);
+            }
+            <Self as handler::Handler>::set(store, from_mut(&mut record));
+            commands.extend(self.state.mark_unsaved());
+        }
+        (self.investigator, self.specialties) = (record, specialties);
+        commands.extend(find_changed(&before, self.sheet_commands(), id, text));
+        Some(commands)
+    }
+
+    fn change(&mut self, id: &Id, text: &str) -> Vec<Command> {
+        self.write(id, text).unwrap_or_else(|| {
+            let shown = self.sheet_commands();
+            let mut commands = self.state.notify(Notice::Invalid);
+            commands.extend(find_changed(&shown, self.sheet_commands(), id, text));
+            commands
+        })
+    }
+}
+
+fn find_changed(before: &[Command], after: Vec<Command>, id: &Id, text: &str) -> Vec<Command> {
+    before
+        .iter()
+        .zip(after)
+        .filter(|(before, after)| match after {
+            Command::SetValue { id: target, value } if target == id => value != text,
+            Command::SetAttribute { id: target, .. }
+            | Command::RemoveAttribute { id: target, .. } => target == id || *before != after,
+            _ => *before != after,
+        })
+        .map(|(_, after)| after)
+        .collect()
+}
+
 impl<S: Mount> handler::Handler for Handler<S> {
-    type Entry = Entry;
+    type Entry = Infallible;
     type Kind = Kind;
     type Page = Page;
     type Store = S;
 
     fn state(&mut self) -> &mut State<S> {
         &mut self.state
+    }
+
+    fn editing(&self) -> bool {
+        self.editing
     }
 
     fn redraw(&mut self) -> Vec<Command> {
@@ -113,11 +184,14 @@ impl<S: Mount> handler::Handler for Handler<S> {
             .investigators()
             .into_iter()
             .map(|(_, record)| record)
-            .find(|record| record.head.get::<Identifier>() == identifier)
-            .unwrap_or(Record::new(Investigator::ZERO));
-        if stored != self.investigator {
-            self.investigator = stored;
-            commands.extend(self.sheet_commands());
+            .find(|record| record.head.get::<Identifier>() == identifier);
+        match stored {
+            Some(stored) if stored == self.investigator => {}
+            Some(stored) => {
+                self.investigator = stored;
+                commands.extend(self.sheet_commands());
+            }
+            None => commands.extend(self.show(Record::new(Investigator::ZERO))),
         }
         commands
     }
@@ -132,10 +206,18 @@ impl<S: Mount> handler::Handler for Handler<S> {
                 return self.state.notify(Notice::Unreadable);
             }
         };
-        self.investigator = imported.investigator;
-        let changed = Self::set(store, from_mut(&mut self.investigator));
+        let mut investigator = imported.investigator;
+        let identifier: Identifier = investigator.head.get();
+        if let Some(present) = store::list::<Investigator>(store)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|record| record.head.get::<Identifier>() == identifier)
+        {
+            investigator.body.keep_possessions(present.body);
+        }
+        let changed = Self::set(store, from_mut(&mut investigator));
         self.state.mark_stale();
-        let mut commands = self.sheet_commands();
+        let mut commands = self.show(investigator);
         if changed {
             commands.extend(self.state.mark_unsaved());
         }
@@ -166,6 +248,7 @@ impl<S: Mount> handler::Handler for Handler<S> {
 
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
         let mut commands = self.label_commands();
+        commands.extend(self.sheet_commands());
         commands.extend(object::Appearance::<
             { Header::Appearance.number()[0] },
             { Header::Appearance.number()[1] },
@@ -207,6 +290,25 @@ impl<S: Mount> handler::Handler for Handler<S> {
                 commands
             }
             (EventType::Click, Some(Page::InvestigatorOption(n))) => self.choose(n),
+            (EventType::Click, Some(Page::Sheet))
+                if event.id.0.last().is_some_and(|segment| segment.tag == Tag::Button) =>
+            {
+                self.write(&event.id, "").unwrap_or_default()
+            }
+            (EventType::Input, Some(Page::Sheet))
+                if !replace(&mut self.editing, true) && self.state.store.is_some() =>
+            {
+                let id = Page::Preservation.to_dom();
+                vec![Command::RemoveAttribute { id, attribute: Attribute::Disabled }]
+            }
+            (EventType::FocusOut, Some(Page::Sheet)) if !self.editing => vec![],
+            (EventType::Change | EventType::FocusOut, Some(Page::Sheet)) => {
+                let mut commands = self.change(&event.id, &event.value);
+                if replace(&mut self.editing, false) {
+                    commands.extend(self.state.draw_attachment());
+                }
+                commands
+            }
             (EventType::Change, Some(Page::AppearanceOption(c))) => {
                 self.color_scheme = c;
                 object::Appearance::<
@@ -282,13 +384,16 @@ mod tests {
 
 #[cfg(test)]
 mod handler_tests {
-    use alloc::{format, string::String, vec::Vec};
+    use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
     use std::{fs, thread};
 
     use super::*;
     use crate::{
         En, Error, Input, Language, Output, Rng, Version, block_on,
-        coc7th::investigator::{Profile, Section},
+        coc7th::investigator::{
+            Backstory, Characteristic, Fighting, Occupation, Profile, SecondaryAttribute, Section,
+            Skill, SkillValue, WealthField, every_dom, points,
+        },
         credential,
         event::{
             CREATE_CREDENTIAL_REQUEST, FileEvent, LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST,
@@ -376,6 +481,7 @@ mod handler_tests {
         );
         let mut drawn = Page::draw_label(Language::Ja);
         drawn.extend(Investigator::draw_label::<{ MainSection::Sheet.number()[0] }>(Language::Ja));
+        drawn.extend(handler.sheet_commands());
         let (labels, rest) = commands.split_at(drawn.len());
         assert_eq!(labels, drawn);
         assert!(labels.iter().any(|command| matches!(
@@ -717,6 +823,454 @@ mod handler_tests {
             .1
             .is_empty()
         );
+    }
+
+    fn sheet_id(path: &[(Tag, u16)]) -> Id {
+        let mut root = vec![(Tag::Main, 0), (Tag::Section, MainSection::Sheet.number()[0])];
+        root.extend(path);
+        Id::new(&root)
+    }
+
+    fn skill_id(row: u16, cell: &[(Tag, u16)]) -> Id {
+        let path = [(Tag::Section, 40), (Tag::Table, 0), (Tag::Tbody, 0), (Tag::Tr, row)];
+        sheet_id(&[&path, cell].concat())
+    }
+
+    fn name_id(row: u16) -> Id {
+        skill_id(row, &[(Tag::Td, 1), (Tag::Label, 0), (Tag::Input, 0)])
+    }
+
+    fn points_id(row: u16, column: u16) -> Id {
+        skill_id(row, &[(Tag::Td, column), (Tag::Input, 0)])
+    }
+
+    fn option_id(row: u16, n: u16) -> Id {
+        skill_id(row, &[(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)])
+    }
+
+    fn characteristic_id(characteristic: Characteristic, column: u16) -> Id {
+        sheet_id(&[
+            (Tag::Section, 20),
+            (Tag::Table, 0),
+            (Tag::Tbody, 0),
+            (Tag::Tr, characteristic.number()),
+            (Tag::Td, column),
+            (Tag::Input, 0),
+        ])
+    }
+
+    fn change(handler: &mut Handler<MemoryStore>, id: Id, value: &str) -> Vec<Command> {
+        process_element(handler, EventType::Change, id, value).1
+    }
+
+    fn fields() -> Vec<(Id, String)> {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        let mut tags = BTreeMap::new();
+        for id in every_dom::<{ MainSection::Sheet.number()[0] }>() {
+            for segment in id.0 {
+                tags.insert(format!("{:?}", segment.tag).to_lowercase(), segment.tag);
+            }
+        }
+        tags.insert(String::from("label"), Tag::Label);
+        let start = html.find("id=\"main_section-1\"").unwrap();
+        let end = html.find("id=\"main_section-2\"").unwrap_or(html.len());
+        html[start..end]
+            .split('<')
+            .filter(|tag| tag.starts_with("input ") || tag.starts_with("textarea "))
+            .filter(|tag| !tag[..tag.find('>').unwrap()].ends_with(" disabled"))
+            .filter_map(|tag| {
+                let name = tag.split("id=\"").nth(1).expect(tag).split('"').next().unwrap();
+                let path = name.strip_prefix("main_section-1_")?;
+                let path: Vec<(Tag, u16)> = path
+                    .split('_')
+                    .map(|part| {
+                        let (name, n) = part.split_once('-').unwrap_or((part, "0"));
+                        (tags[name], n.parse().unwrap())
+                    })
+                    .collect();
+                Some((sheet_id(&path), String::from(tag)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_field_of_the_sheet_is_stored_and_shown_again() {
+        let fields = fields();
+        assert_eq!(fields.len(), 393);
+        let mut handler = ready();
+        let mut values = Vec::new();
+        for (index, (id, tag)) in fields.iter().enumerate() {
+            if tag.contains("type=\"checkbox\"") {
+                continue;
+            }
+            let value = if tag.contains("inputmode=\"numeric\"") {
+                format!("{}", index % 90 + 1)
+            } else {
+                format!("v{index}")
+            };
+            let listed = skill_row(id).is_some_and(|row| {
+                Skill::from_row(row).is_some_and(|(skill, free)| {
+                    !free && skill != Skill::LanguageOther && skill.free_row().is_some()
+                })
+            });
+            if listed && !tag.contains("inputmode") {
+                continue;
+            }
+            let commands = change(&mut handler, id.clone(), &value);
+            assert!(!noticed(&commands), "{tag}");
+            assert!(!commands.iter().any(|c| c == &shown(id, &value)), "{tag}");
+            assert_ne!(saved(&handler)[0].body, Investigator::ZERO, "{tag}");
+            values.push((id, value, tag));
+        }
+        let [stored] = saved(&handler).try_into().unwrap();
+        let commands = handler.show(Record::new(Investigator::ZERO));
+        for (id, value, tag) in &values {
+            assert!(!commands.contains(&shown(id, value)), "{tag}");
+        }
+        let commands = handler.show(stored);
+        for (id, value, tag) in &values {
+            assert!(commands.contains(&shown(id, value)), "{tag} {value}");
+        }
+    }
+
+    fn skill_row(id: &Id) -> Option<u16> {
+        let [_, _, section, _, _, row, ..] = id.0.as_slice() else {
+            return None;
+        };
+        (section.n == 40).then_some(row.n)
+    }
+
+    fn shown(id: &Id, value: &str) -> Command {
+        Command::SetValue { id: id.clone(), value: String::from(value) }
+    }
+
+    fn noticed(commands: &[Command]) -> bool {
+        commands.iter().any(|c| matches!(c, Command::JsFn { name: FnName::ShowToast, .. }))
+    }
+
+    #[test]
+    fn a_blank_sheet_becomes_a_new_investigator_with_its_first_change() {
+        let mut handler = ready();
+        handler.state.now_in_ms = 946684800000;
+        let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
+        assert!(!noticed(&change(&mut handler, name.clone(), "")));
+        assert!(saved(&handler).is_empty());
+        let commands = change(&mut handler, name.clone(), "鏖");
+        assert_eq!(options(&commands)[0], (1, String::from("鏖")));
+        let [first] = saved(&handler).try_into().unwrap();
+        assert_ne!(first.head.get::<Identifier>(), Identifier::ZERO);
+        handler.state.save(false);
+        handler.state.now_in_ms = 946771200000;
+        change(&mut handler, name.clone(), "鏖");
+        assert_eq!(saved(&handler).first(), Some(&first));
+        assert!(handler.state.saved());
+        change(&mut handler, name, "b");
+        assert!(!handler.state.saved());
+        let [second] = saved(&handler).try_into().unwrap();
+        assert_eq!(second.head.get::<Identifier>(), first.head.get::<Identifier>());
+        assert_eq!(second.head.get::<Created>(), first.head.get::<Created>());
+        assert_ne!(second.head.get::<Modified>(), first.head.get::<Modified>());
+    }
+
+    #[test]
+    fn a_field_left_without_a_change_event_is_stored_once() {
+        let mut handler = ready();
+        let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
+        process_element(&mut handler, EventType::FocusOut, name.clone(), "a");
+        assert!(saved(&handler).is_empty());
+        let saving = |commands: &[Command]| {
+            states(commands, &Page::Preservation.to_dom(), Attribute::Disabled)
+        };
+        let typed = process_element(&mut handler, EventType::Input, name.clone(), "").1;
+        assert_eq!(saving(&typed), [false]);
+        let left = process_element(&mut handler, EventType::FocusOut, name.clone(), "").1;
+        assert_eq!(saving(&left), [true]);
+        process_element(&mut handler, EventType::Input, name.clone(), "a");
+        let left = process_element(&mut handler, EventType::FocusOut, name.clone(), "a").1;
+        assert_eq!(saving(&left).last(), Some(&false));
+        let stored = saved(&handler);
+        assert_eq!(stored[0].name, "a");
+        handler.state.now_in_ms += 60_000;
+        process_element(&mut handler, EventType::Change, name, "a");
+        assert_eq!(saved(&handler), stored);
+    }
+
+    #[test]
+    fn the_blank_sheet_is_drawn_from_the_start() {
+        let (_, commands) = ready().initial_draw();
+        let dodge = skill_id(Skill::Dodge.number(), &[(Tag::Td, 2)]);
+        let accounting = skill_id(Skill::Accounting.number(), &[(Tag::Td, 7)]);
+        for (id, value) in [(dodge, "0"), (accounting, "5")] {
+            assert!(commands.contains(&Command::SetText { id, value: String::from(value) }));
+        }
+    }
+
+    #[test]
+    fn a_value_the_sheet_cannot_hold_is_reported_and_replaced_by_the_stored_one() {
+        let mut handler = ready();
+        let strength = characteristic_id(Characteristic::Strength, 1);
+        change(&mut handler, strength.clone(), "50");
+        let stored = saved(&handler);
+        for value in ["a", "1.5", "99999", "-1"] {
+            let commands = change(&mut handler, strength.clone(), value);
+            assert!(noticed(&commands), "{value}");
+            assert!(commands.contains(&shown(&strength, "50")), "{value}");
+            assert_eq!(saved(&handler), stored);
+        }
+        let commands = change(&mut handler, strength.clone(), " 060 ");
+        assert!(commands.contains(&shown(&strength, "60")));
+        let commands = change(&mut handler, strength.clone(), "");
+        assert!(commands.contains(&shown(&strength, "0")));
+    }
+
+    #[test]
+    fn a_change_without_a_store_is_reported_and_taken_back() {
+        let mut handler = ready();
+        let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
+        change(&mut handler, name.clone(), "a");
+        let held = handler.investigator.clone();
+        handler.state.store = None;
+        let commands = change(&mut handler, name.clone(), "b");
+        assert!(noticed(&commands));
+        assert!(commands.contains(&shown(&name, "a")));
+        assert_eq!(handler.investigator, held);
+    }
+
+    #[test]
+    fn a_change_redraws_only_what_follows_from_it() {
+        let mut handler = ready();
+        let sheet = |handler: &mut Handler<MemoryStore>, id: Id, value: &str| {
+            let commands = change(handler, id, value);
+            commands
+                .into_iter()
+                .filter_map(|command| match command {
+                    Command::SetText { id, value } | Command::SetValue { id, value }
+                        if id.0[0].tag == Tag::Main =>
+                    {
+                        Some((id, value))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for characteristic in Characteristic::list() {
+            sheet(&mut handler, characteristic_id(*characteristic, 1), "50");
+        }
+        sheet(&mut handler, points_id(Skill::Dodge.number(), 3), "10");
+        let body = &handler.investigator.body;
+        let derived = |body: &Investigator| {
+            [body.hit_points, body.magic_points, body.sanity, body.build as u8, body.move_rate]
+        };
+        assert_eq!(derived(body), [10, 10, 50, 0, 8]);
+        let power = sheet(&mut handler, characteristic_id(Characteristic::Power, 1), "80");
+        assert_eq!(derived(&handler.investigator.body), [10, 16, 80, 0, 8]);
+        assert_eq!(power.len(), 3, "{power:?}");
+        let sanity = SecondaryAttribute::Sanity.number();
+        let sanity =
+            sheet_id(&[(Tag::Section, 30), (Tag::Dl, 0), (Tag::Dd, sanity), (Tag::Input, 0)]);
+        assert_eq!(sheet(&mut handler, sanity, "70"), []);
+        sheet(&mut handler, characteristic_id(Characteristic::Power, 1), "60");
+        assert_eq!(derived(&handler.investigator.body), [10, 12, 70, 0, 8]);
+        sheet(&mut handler, characteristic_id(Characteristic::Size, 1), "90");
+        assert_eq!(derived(&handler.investigator.body), [14, 12, 70, 1, 7]);
+        sheet(&mut handler, characteristic_id(Characteristic::Constitution, 1), "999");
+        assert_eq!(handler.investigator.hit_points, 108);
+        sheet(&mut handler, characteristic_id(Characteristic::Constitution, 1), "9999");
+        assert_eq!(handler.investigator.hit_points, u8::MAX);
+        let age = Profile::Age.number();
+        let age = sheet_id(&[
+            (Tag::Section, 10),
+            (Tag::Dl, 0),
+            (Tag::Dd, age),
+            (Tag::Label, 0),
+            (Tag::Input, 0),
+        ]);
+        sheet(&mut handler, age, "45");
+        assert_eq!(handler.investigator.move_rate, 6);
+    }
+
+    #[test]
+    fn the_age_buttons_step_the_age_and_stop_at_zero() {
+        let mut handler = ready();
+        let button = |n: u16| {
+            let age = Profile::Age.number();
+            sheet_id(&[
+                (Tag::Section, 10),
+                (Tag::Dl, 0),
+                (Tag::Dd, age),
+                (Tag::Label, 0),
+                (Tag::Button, n),
+            ])
+        };
+        for (n, age) in [(1, 0), (2, 1), (2, 2), (1, 1)] {
+            process_element(&mut handler, EventType::Click, button(n), "");
+            assert_eq!(handler.investigator.age, age);
+        }
+        assert_eq!(saved(&handler)[0].body.age, 1);
+    }
+
+    #[test]
+    fn a_known_occupation_is_held_by_kind_and_any_other_by_name() {
+        let mut handler = ready();
+        let occupation = Profile::Occupation.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
+        for (text, held) in [
+            ("Soldier", (Occupation::Soldier, "")),
+            ("占星術師", (Occupation::Custom, "占星術師")),
+            (Occupation::Soldier.display(Language::Ja), (Occupation::Soldier, "")),
+            ("", (Occupation::Custom, "")),
+        ] {
+            assert!(!noticed(&change(&mut handler, occupation.clone(), text)));
+            let body = &handler.investigator.body;
+            assert_eq!((body.occupation, body.occupation_name.as_str()), held);
+        }
+    }
+
+    #[test]
+    fn a_chosen_specialization_is_held_once_it_has_points() {
+        let mut handler = ready();
+        let row = Skill::Fighting.number();
+        let sword = Specialty::Fighting(Fighting::Sword);
+        let brawl = Specialty::Fighting(Fighting::Brawl);
+        let [forty, thirty] = [40, 30].map(|number| points(number, 0, 0, 0));
+        let choose = |handler: &mut Handler<MemoryStore>, fighting: Fighting| {
+            process_element(handler, EventType::Click, option_id(row, fighting.number()), "").1
+        };
+        let held = |handler: &Handler<MemoryStore>| {
+            let list = &handler.investigator.specializations;
+            list.iter().map(|s| (s.specialty, s.points)).collect::<Vec<_>>()
+        };
+        let commands = choose(&mut handler, Fighting::Sword);
+        assert!(commands.contains(&shown(&name_id(row), sword.display(Language::Ja))));
+        assert!(saved(&handler).is_empty());
+        change(&mut handler, points_id(row, 3), "40");
+        assert_eq!(held(&handler), [(sword, forty)]);
+        let commands = choose(&mut handler, Fighting::Brawl);
+        assert!(commands.contains(&shown(&points_id(row, 3), "0")));
+        assert_eq!(held(&handler), [(sword, forty)]);
+        change(&mut handler, points_id(row, 3), "30");
+        assert_eq!(held(&handler), [(sword, forty), (brawl, thirty)]);
+        let commands = change(&mut handler, name_id(row), sword.display(Language::Ja));
+        assert!(commands.contains(&shown(&points_id(row, 3), "40")));
+        change(&mut handler, points_id(row, 3), "45");
+        assert_eq!(held(&handler), [(sword, points(45, 0, 0, 0)), (brawl, thirty)]);
+        assert_eq!(saved(&handler), [handler.investigator.clone()]);
+    }
+
+    #[test]
+    fn a_choice_without_points_ends_with_the_sheet_it_was_made_on() {
+        let mut handler = ready();
+        let row = Skill::Fighting.number();
+        process_element(&mut handler, EventType::Click, option_id(row, 1), "");
+        let sheet = r#"{ "identifier": "01a225ea48597af5aa3b601e309f1071" }"#;
+        let (_, commands) = read(&mut handler, sheet);
+        assert!(commands.contains(&shown(&name_id(row), "")));
+        assert!(handler.specialties.is_empty());
+    }
+
+    #[test]
+    fn the_own_language_follows_the_education_wherever_its_points_are_held() {
+        let mut handler = ready();
+        change(&mut handler, characteristic_id(Characteristic::Education, 1), "50");
+        let row = Skill::LanguageOwn.number();
+        let name = every_dom::<{ MainSection::Sheet.number()[0] }>()
+            .into_iter()
+            .find(|id| skill_row(id) == Some(row) && id.0.iter().any(|s| s.tag == Tag::Input))
+            .unwrap();
+        change(&mut handler, name, "日本語");
+        let base = |handler: &Handler<MemoryStore>| {
+            let list = Skill::LanguageOwn.project(&handler.investigator, &[]);
+            (list[0].0.as_deref().map(|found| found.name.clone()), list[0].1[0])
+        };
+        assert_eq!(base(&handler), (Some(String::from("日本語")), 50));
+        change(&mut handler, characteristic_id(Characteristic::Education, 1), "70");
+        assert_eq!(base(&handler), (Some(String::from("日本語")), 70));
+    }
+
+    #[test]
+    fn a_memo_emptied_again_leaves_no_blank_behind() {
+        let mut handler = ready();
+        let memo = |n: u16| {
+            sheet_id(&[(Tag::Section, 170), (Tag::Dl, 0), (Tag::Dd, 170 + n), (Tag::Textarea, 0)])
+        };
+        change(&mut handler, memo(0), "a");
+        change(&mut handler, memo(3), "b");
+        assert_eq!(handler.investigator.memos.len(), 4);
+        change(&mut handler, memo(3), "");
+        assert_eq!(handler.investigator.memos.len(), 1);
+    }
+
+    #[test]
+    fn points_entered_before_the_specialization_move_to_the_one_chosen() {
+        let mut handler = ready();
+        let row = Skill::Science.number();
+        change(&mut handler, points_id(row, 4), "25");
+        assert_eq!(handler.investigator.skills[Skill::Science.index()], points(0, 25, 0, 0));
+        process_element(&mut handler, EventType::Click, option_id(row, 1), "");
+        assert_eq!(handler.investigator.skills[Skill::Science.index()], SkillValue::ZERO);
+        let [found] = handler.investigator.specializations.as_slice() else { panic!() };
+        assert_eq!((found.specialty.known(), found.points), (true, points(0, 25, 0, 0)));
+    }
+
+    #[test]
+    fn an_unlisted_specialization_goes_to_the_free_row_and_is_refused_while_it_is_taken() {
+        let mut handler = ready();
+        let (row, free) = (Skill::ArtAndCraft.number(), Skill::ArtAndCraft.free_row().unwrap());
+        let commands = change(&mut handler, name_id(row), "Origami");
+        assert!(!noticed(&commands));
+        assert!(commands.contains(&shown(&name_id(row), "")));
+        assert_eq!(handler.investigator.specializations[0].name, "Origami");
+        assert!(noticed(&change(&mut handler, name_id(row), "Ikebana")));
+        assert_eq!(handler.investigator.specializations.len(), 1);
+        change(&mut handler, points_id(free, 4), "10");
+        assert_eq!(handler.investigator.specializations[0].points, points(0, 10, 0, 0));
+        change(&mut handler, points_id(free, 4), "0");
+        let free_name = every_dom::<{ MainSection::Sheet.number()[0] }>()
+            .into_iter()
+            .find(|id| skill_row(id) == Some(free) && id.0.iter().any(|s| s.tag == Tag::Input))
+            .unwrap();
+        change(&mut handler, free_name, "");
+        assert!(handler.investigator.specializations.is_empty());
+    }
+
+    #[test]
+    fn one_backstory_entry_at_most_is_the_key_connection() {
+        let mut handler = ready();
+        let checkbox = |entry: &Backstory| {
+            sheet_id(&[
+                (Tag::Section, 160),
+                (Tag::Dl, 0),
+                (Tag::Dt, entry.number()),
+                (Tag::Input, 0),
+            ])
+        };
+        for (entry, held) in [
+            (Backstory::Trait, true),
+            (Backstory::PersonalDescription, true),
+            (Backstory::PersonalDescription, false),
+        ] {
+            change(&mut handler, checkbox(&entry), "on");
+            assert_eq!(handler.investigator.key_connection, held.then_some(entry));
+        }
+    }
+
+    #[test]
+    fn an_import_keeps_the_possessions_it_cannot_read() {
+        let mut handler = ready();
+        const SHEET: &str =
+            r#"{ "identifier": "01a225ea48597af5aa3b601e309f1071", "Profile": { "Name": "a" } }"#;
+        read(&mut handler, SHEET);
+        let cash = WealthField::Cash.number();
+        change(
+            &mut handler,
+            sheet_id(&[(Tag::Section, 150), (Tag::Dl, 2), (Tag::Dd, cash), (Tag::Input, 0)]),
+            "£5",
+        );
+        read(&mut handler, SHEET);
+        assert_eq!(saved(&handler)[0].body.wealth, ["", "£5", ""]);
     }
 
     #[test]

@@ -27,13 +27,6 @@ use crate::{
 /// (count, sides, modifier)
 pub type Dice = (i8, u8, i8);
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Entry {
-    Drawer,
-    Select { step: u8, index: u32 },
-    Input { step: u8, value: u32 },
-}
-
 pub mod dice {
     use alloc::{
         format,
@@ -135,7 +128,7 @@ mod tests {
         Output, Rng,
         bit::Zero,
         coc7th::investigator::{
-            Backstory, Characteristic, Memo, Skill, Specialization, Specialty, points,
+            Backstory, Characteristic, Memo, Row, Skill, Specialization, Specialty, points,
         },
         file_store::{MemoryHandles, MemoryStore},
         object::{Conflict, Identifier, Merged, ObjectError, Record, conflict},
@@ -190,6 +183,21 @@ mod tests {
             }
             InvestigatorItem::Memos => {
                 investigator.memos.push(Memo { title: text, body: String::new() });
+            }
+            InvestigatorItem::Weapon => {
+                investigator.weapons.push(Row([const { String::new() }; 8]));
+                investigator.weapons[0].0[1] = text;
+            }
+            InvestigatorItem::Armor => {
+                investigator.armors.push(Row([const { String::new() }; 4]));
+                investigator.armors[0].0[0] = text;
+            }
+            InvestigatorItem::Equipment => {
+                investigator.equipment.push(Row([const { String::new() }; 4]));
+                investigator.equipment[0].0[3] = text;
+            }
+            InvestigatorItem::SpendingLevel | InvestigatorItem::Cash | InvestigatorItem::Assets => {
+                investigator.wealth[index(InvestigatorItem::SpendingLevel)] = text;
             }
             _ if item as usize >= InvestigatorItem::PersonalDescription as usize => {
                 investigator.backstory[index(InvestigatorItem::PersonalDescription)] = text;

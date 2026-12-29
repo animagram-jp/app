@@ -20,6 +20,10 @@ use crate::{
 struct Coc7th;
 
 impl Coc7th {
+    fn input(field: Profile) -> Id {
+        field.dom::<{ MainSection::Sheet.number()[0] }>().remove(1)
+    }
+
     fn read(device: &mut Device<Self>, bytes: Vec<u8>) {
         device.send(EventType::Change, Page::Import.to_dom(), "");
         let read = device.sent.iter().rposition(|c| matches!(c, Command::ReadFile { .. }));
@@ -91,13 +95,13 @@ impl Stage for Coc7th {
     }
 
     fn write(device: &mut Device<Self>, id: u32, field: usize, value: &str) -> bool {
-        let record = device.store().decode::<Record<Investigator>>(id).unwrap();
-        let mut body = record.body;
-        Self::set(&mut body, field, value);
-        let profile =
-            format!(r#"{{ "Name": "{}", "Residence": "{}" }}"#, body.name, body.residence);
-        let Identifier([number, ..]) = record.head.get();
-        Self::import(device, number, &profile);
+        let n = store::ids::<Investigator>(device.store()).position(|found| found == id).unwrap();
+        device.click(Page::InvestigatorOption(n as u16 + 1).to_dom());
+        let input = Self::input([Profile::Name, Profile::Residence][field]);
+        device.send(EventType::Input, input.clone(), value);
+        device.dom.values.insert(html_id(&input), String::from(value));
+        device.send(EventType::Change, input.clone(), value);
+        device.send(EventType::FocusOut, input, value);
         true
     }
 
@@ -106,7 +110,7 @@ impl Stage for Coc7th {
     }
 
     fn shown(device: &Device<Self>) -> BTreeSet<String> {
-        let residence = Profile::Residence.dom::<{ MainSection::Sheet.number()[0] }>().remove(1);
+        let residence = Self::input(Profile::Residence);
         let mut shown: BTreeSet<String> = (1..=INVESTIGATOR_OPTIONS)
             .map(|n| Page::InvestigatorOption(n).to_dom())
             .filter(|id| !device.dom.hidden(id))
@@ -207,4 +211,27 @@ fn a_sheet_that_was_never_saved_leaves_the_display_when_it_is_discarded() {
     assert_eq!(device.dom.text(&Page::Investigator.to_dom()), "");
     assert_eq!(Coc7th::shown(&device), Coc7th::expected(&device));
     assert_eq!(device.bodies().len(), usize::from(Coc7th::COUNT));
+}
+
+#[test]
+fn a_change_from_the_other_device_waits_until_the_field_being_typed_is_left() {
+    for (typed, shown) in [("name1", "far"), ("near", "near")] {
+        let (mut peer, [mut first, mut second]) = pair::<Coc7th>();
+        first.click(Page::InvestigatorOption(1).to_dom());
+        let name = Coc7th::input(Profile::Name);
+        first.send(EventType::Input, name.clone(), "nea");
+        simulation::advance(&mut second, 1_000);
+        edit(&mut second, 1, 0, "far");
+        simulation::advance(&mut first, 2_000);
+        second.save();
+        peer.settle(&mut second);
+        synchronize(&mut peer, &mut first);
+        assert_eq!(content(&first, 1)[0], "name1");
+        assert_eq!(first.dom.text(&Page::Investigator.to_dom()), "name1");
+        first.send(EventType::FocusOut, name, typed);
+        first.save();
+        peer.settle(&mut first);
+        assert_eq!(first.dom.text(&Page::Investigator.to_dom()), shown);
+        assert_eq!(first.conflicts().len(), usize::from(typed == shown));
+    }
 }

@@ -1,4 +1,4 @@
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, format, string::String, vec, vec::Vec};
 use core::{
     array::from_fn,
     clone::Clone,
@@ -6,8 +6,10 @@ use core::{
     fmt::Debug,
     iter::{Iterator, once},
     marker::Copy,
+    mem::replace,
     option::Option::{self, None, Some},
-    primitive::{f64, i8, i16, i32, str, u8, u16, usize},
+    primitive::{bool, f64, i8, i16, i32, i64, str, u8, u16, usize},
+    slice::from_ref,
 };
 
 use arbitrary_int::{i10, u9};
@@ -447,7 +449,7 @@ impl HitPoints {
     pub fn derive(investigator: &Investigator) -> u8 {
         let constitution = Characteristic::Constitution.sum(investigator);
         let size = Characteristic::Size.sum(investigator);
-        ((constitution + size) / 10).max(0) as u8
+        ((constitution + size) / 10).clamp(0, u8::MAX.into()) as u8
     }
 }
 
@@ -455,7 +457,7 @@ pub struct MagicPoints;
 
 impl MagicPoints {
     pub fn derive(investigator: &Investigator) -> u8 {
-        (Characteristic::Power.sum(investigator) / 5).max(0) as u8
+        (Characteristic::Power.sum(investigator) / 5).clamp(0, u8::MAX.into()) as u8
     }
 }
 
@@ -472,7 +474,7 @@ pub struct Sanity;
 impl Sanity {
     pub fn derive(investigator: &Investigator) -> u8 {
         let [initial, ..] = Characteristic::Power.project(investigator);
-        initial as u8
+        initial.clamp(0, u8::MAX.into()) as u8
     }
 }
 
@@ -1006,6 +1008,15 @@ impl Specialty {
         }
     }
 
+    fn find(skill: &Skill, name: &str) -> Option<Self> {
+        (1..=u8::MAX)
+            .filter_map(|number| Self::from_numbers(skill.index() as u8, number))
+            .filter(Self::known)
+            .find(|specialty| {
+                Language::list().iter().any(|&language| specialty.display(language) == name)
+            })
+    }
+
     fn number(&self) -> u8 {
         match self {
             Self::ArtAndCraft(a) => a.number() as u8,
@@ -1073,6 +1084,15 @@ pub struct Specialization {
 }
 
 impl Specialization {
+    fn new(specialty: Specialty, base: i32) -> Self {
+        Self {
+            specialty,
+            name: String::new(),
+            base: base.clamp(0, u8::MAX.into()) as u8,
+            points: SkillValue::ZERO,
+        }
+    }
+
     pub fn display(&self, language: Language) -> &str {
         if self.specialty.known() { self.specialty.display(language) } else { &self.name }
     }
@@ -1121,6 +1141,31 @@ impl Output for Memo {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row<const COLUMNS: usize>(pub [String; COLUMNS]);
+
+impl<const COLUMNS: usize> Zero for Row<COLUMNS> {
+    const ZERO: Self = Self([const { String::new() }; COLUMNS]);
+}
+
+impl<const COLUMNS: usize> Input<'_> for Row<COLUMNS> {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        let mut row = Self::ZERO;
+        for cell in &mut row.0 {
+            *cell = String::decode(input)?;
+        }
+        Some(row)
+    }
+}
+
+impl<const COLUMNS: usize> Output for Row<COLUMNS> {
+    fn encode(&self, output: &mut Vec<u8>) {
+        for cell in &self.0 {
+            cell.encode(output);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Investigator {
     pub name:                    String,
@@ -1142,6 +1187,10 @@ pub struct Investigator {
     pub occupation_skill_points: Option<(Characteristic, Characteristic)>,
     pub skills:                  [SkillValue; SKILL_COUNT],
     pub specializations:         Vec<Specialization>,
+    pub weapons:                 Vec<Row<{ WEAPON_COLUMNS as usize }>>,
+    pub armors:                  Vec<Row<{ ARMOR_COLUMNS as usize }>>,
+    pub equipment:               Vec<Row<{ EQUIPMENT_DETAILS as usize + 1 }>>,
+    pub wealth:                  [String; 3],
     pub key_connection:          Option<Backstory>,
     pub backstory:               [String; BACKSTORY_COUNT],
     pub memos:                   Vec<Memo>,
@@ -1168,6 +1217,10 @@ impl Zero for Investigator {
         occupation_skill_points: None,
         skills:                  [SkillValue::ZERO; SKILL_COUNT],
         specializations:         Vec::new(),
+        weapons:                 Vec::new(),
+        armors:                  Vec::new(),
+        equipment:               Vec::new(),
+        wealth:                  [const { String::new() }; 3],
         key_connection:          None,
         backstory:               [const { String::new() }; BACKSTORY_COUNT],
         memos:                   Vec::new(),
@@ -1214,6 +1267,12 @@ impl Input<'_> for Investigator {
             *points = SkillValue::decode(input)?;
         }
         investigator.specializations = Vec::decode(input)?;
+        investigator.weapons = Vec::decode(input)?;
+        investigator.armors = Vec::decode(input)?;
+        investigator.equipment = Vec::decode(input)?;
+        for text in &mut investigator.wealth {
+            *text = String::decode(input)?;
+        }
         investigator.key_connection = match u8::decode(input)? {
             0 => None,
             n => Some(Backstory::list().get(usize::from(n) - 1)?.clone()),
@@ -1255,6 +1314,12 @@ impl Output for Investigator {
             points.encode(output);
         }
         self.specializations.encode(output);
+        self.weapons.encode(output);
+        self.armors.encode(output);
+        self.equipment.encode(output);
+        for text in &self.wealth {
+            text.encode(output);
+        }
         (self.key_connection.as_ref().and_then(Backstory::index).map_or(0, |i| i + 1) as u8)
             .encode(output);
         for text in &self.backstory {
@@ -1336,6 +1401,12 @@ crate::enumerate! {
         Throw,
         Track,
         Custom,
+        Weapon,
+        Armor,
+        Equipment,
+        SpendingLevel,
+        Cash,
+        Assets,
         KeyConnection,
         PersonalDescription,
         IdeologyAndBeliefs,
@@ -1380,6 +1451,10 @@ impl InvestigatorItem {
         self.find(Self::Accounting, Skill::list())
     }
 
+    fn wealth(self) -> Option<WealthField> {
+        self.find(Self::SpendingLevel, WealthField::list())
+    }
+
     fn backstory(self) -> Option<Backstory> {
         self.find(Self::PersonalDescription, &Backstory::list())
     }
@@ -1396,6 +1471,9 @@ impl InvestigatorItem {
         if let Some(attribute) = self.secondary_attribute() {
             return attribute.display(language);
         }
+        if let Some(field) = self.wealth() {
+            return field.display(language);
+        }
         if let Some(entry) = self.backstory() {
             return entry.display(language);
         }
@@ -1410,6 +1488,9 @@ impl InvestigatorItem {
             (_, Self::Pronoun) => Profile::Pronoun.display(language),
             (_, Self::Residence) => Profile::Residence.display(language),
             (_, Self::Age) => Profile::Age.display(language),
+            (_, Self::Weapon) => Possession::Weapon.display(language),
+            (_, Self::Armor) => Possession::Armor.display(language),
+            (_, Self::Equipment) => Possession::Equipment.display(language),
             (_, Self::KeyConnection) => {
                 Backstory::KeyConnection(Box::new(Backstory::Trait)).display(language)
             }
@@ -1498,6 +1579,12 @@ impl Merge for Investigator {
                 .into_iter()
                 .find(|investigator| ordered(investigator) == specializations)
                 .map_or(specializations, |investigator| investigator.specializations.clone()),
+            weapons: pick!(InvestigatorItem::Weapon, i => &i.weapons).clone(),
+            armors: pick!(InvestigatorItem::Armor, i => &i.armors).clone(),
+            equipment: pick!(InvestigatorItem::Equipment, i => &i.equipment).clone(),
+            wealth: from_fn(|index| {
+                pick!(InvestigatorItem::SpendingLevel.offset(index), i => &i.wealth[index]).clone()
+            }),
             key_connection: pick!(
                 InvestigatorItem::KeyConnection,
                 i => i.key_connection.as_ref()
@@ -2472,6 +2559,41 @@ fn entry<const SECTION_NUMBER: u16>(part: u16, tag: Tag, id: u16, tail: &[(Tag, 
     join(path, tail)
 }
 
+fn read_number<T: for<'a> Input<'a, serde_json::Value>>(text: &str) -> Option<T> {
+    let number: i64 = match text.trim() {
+        "" => 0,
+        text => text.parse().ok()?,
+    };
+    T::decode(&mut from_ref(&serde_json::Value::from(number)))
+}
+
+fn write_slot<T: Zero + Clone + PartialEq>(
+    list: &mut Vec<T>,
+    index: usize,
+    write: impl FnOnce(&mut T) -> Option<()>,
+) -> Option<()> {
+    if list.len() <= index {
+        list.resize(index + 1, T::ZERO);
+    }
+    write(&mut list[index])?;
+    while list.last() == Some(&T::ZERO) {
+        list.pop();
+    }
+    Some(())
+}
+
+fn write_cell<const COLUMNS: usize>(
+    rows: &mut Vec<Row<COLUMNS>>,
+    row: usize,
+    column: usize,
+    text: &str,
+) -> Option<()> {
+    write_slot(rows, row, |row| {
+        *row.0.get_mut(column)? = String::from(text);
+        Some(())
+    })
+}
+
 fn head<const SECTION_NUMBER: u16>(section: Section, table: u16, column: u16) -> Id {
     join(
         sheet::<SECTION_NUMBER>(section.number()),
@@ -2618,6 +2740,25 @@ impl Investigator {
                 format!("{sum} ({})", parts.join(", "))
             }
         }
+        fn table<const COLUMNS: usize>(rows: &[Row<COLUMNS>], labels: [&str; COLUMNS]) -> String {
+            let lines = rows.iter().map(|row| {
+                let [name, details @ ..] = row.0.as_slice() else {
+                    return String::new();
+                };
+                let details: Vec<String> = details
+                    .iter()
+                    .zip(&labels[1..])
+                    .filter(|(detail, _)| !detail.is_empty())
+                    .map(|(detail, label)| String::from(format!("{label} {detail}").trim_start()))
+                    .collect();
+                if details.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name} ({})", details.join(", "))
+                }
+            });
+            lines.collect::<Vec<_>>().join("\n")
+        }
         const CHARACTERISTIC: [Label; 3] = [Label::Initial, Label::Change, Label::Modifier];
         const SKILL: [Label; 5] = [
             Label::BasePercent,
@@ -2632,6 +2773,9 @@ impl Investigator {
         if let Some(attribute) = item.secondary_attribute() {
             return format!("{}", attribute.project(self));
         }
+        if let Some(field) = item.wealth() {
+            return self.wealth[field.index()].clone();
+        }
         if let Some(entry) = item.backstory() {
             return String::from(entry.project(self).0);
         }
@@ -2643,7 +2787,7 @@ impl Investigator {
                 .specializations
                 .iter()
                 .filter(|found| found.specialty.skill() == skill)
-                .filter(|found| !found.specialty.known() || found.points != SkillValue::ZERO)
+                .filter(|found| !found.name.is_empty() || found.points != SkillValue::ZERO)
                 .map(|found| {
                     let numbers = list(&found.points.numbers(found.base.into()), &SKILL, language);
                     format!("{} {numbers}", found.display(language))
@@ -2668,6 +2812,29 @@ impl Investigator {
             InvestigatorItem::Pronoun => self.pronoun.clone(),
             InvestigatorItem::Residence => self.residence.clone(),
             InvestigatorItem::Age => format!("{}", self.age),
+            InvestigatorItem::Weapon => table(
+                &self.weapons,
+                [
+                    "",
+                    Possession::Weapon.display(language),
+                    Section::Skill.display(language),
+                    Label::Damage.display(language),
+                    Label::UsesPerRound.display(language),
+                    Label::Range.display(language),
+                    Label::Ammunition.display(language),
+                    Label::Malfunction.display(language),
+                ],
+            ),
+            InvestigatorItem::Armor => table(
+                &self.armors,
+                [
+                    "",
+                    Possession::Armor.display(language),
+                    Label::ArmorPoints.display(language),
+                    Label::Notes.display(language),
+                ],
+            ),
+            InvestigatorItem::Equipment => table(&self.equipment, [""; 4]),
             InvestigatorItem::KeyConnection => {
                 let entry = self.key_connection.as_ref();
                 String::from(entry.map_or("", |entry| entry.display(language)))
@@ -2698,6 +2865,7 @@ impl Investigator {
 
     pub fn draw<const BUTTON_NUMBER: u16, const SECTION_NUMBER: u16>(
         record: &Record<Self>,
+        specialties: &[Specialty],
         language: Language,
     ) -> Vec<Command> {
         let button = Id::new(&[(Tag::Header, 0), (Tag::Button, BUTTON_NUMBER)]);
@@ -2714,8 +2882,12 @@ impl Investigator {
         commands.extend(
             Skill::list()
                 .iter()
-                .filter(|skill| **skill != Skill::Custom)
-                .flat_map(|skill| skill.draw::<SECTION_NUMBER>(record, language)),
+                .flat_map(|skill| skill.draw::<SECTION_NUMBER>(record, specialties, language)),
+        );
+        commands.extend(
+            Possession::list()
+                .iter()
+                .flat_map(|possession| possession.draw::<SECTION_NUMBER>(record)),
         );
         commands.extend(
             Backstory::list().iter().flat_map(|entry| entry.draw::<SECTION_NUMBER>(record)),
@@ -2790,6 +2962,99 @@ impl Investigator {
     }
 }
 
+impl Investigator {
+    pub fn write<const SECTION_NUMBER: u16>(
+        &mut self,
+        specialties: &mut Vec<Specialty>,
+        id: &Id,
+        text: &str,
+    ) -> Option<()> {
+        let path: Vec<_> = id.0.iter().map(|segment| (segment.tag, segment.n)).collect();
+        let path = path.strip_prefix(&[(Tag::Main, 0), (Tag::Section, SECTION_NUMBER)][..])?;
+        let [(Tag::Section, part), path @ ..] = path else {
+            return None;
+        };
+        match (Section::from_number(*part)?, path) {
+            (Section::Profile, [(Tag::Dl, 0), (Tag::Dd, n), cell @ ..]) => {
+                let before = self.clone();
+                Profile::write(self, *n, cell, text)?;
+                self.follow(&before);
+            }
+            (
+                Section::Characteristic,
+                [
+                    (Tag::Table, 0),
+                    (Tag::Tbody, 0),
+                    (Tag::Tr, n),
+                    (Tag::Td, column),
+                    (Tag::Input, 0),
+                ],
+            ) => {
+                let before = self.clone();
+                Characteristic::from_number(*n)?.write(self, *column, text)?;
+                self.follow(&before);
+            }
+            (Section::SecondaryAttribute, [(Tag::Dl, 0), (Tag::Dd, n), (Tag::Input, 0)]) => {
+                SecondaryAttribute::from_number(*n)?.write(self, text)?;
+            }
+            (Section::Skill, [(Tag::Table, 0), (Tag::Tbody, 0), (Tag::Tr, row), cell @ ..]) => {
+                Skill::write(self, specialties, *row, cell, text)?;
+            }
+            (Section::Possession, cell) => Possession::write(self, cell, text)?,
+            (Section::Backstory, [(Tag::Dl, 0), (_, n), cell]) => {
+                Backstory::from_number(*n)?.write(self, cell, text)?;
+            }
+            (Section::Memo, [(Tag::Dl, 0), (_, n), cell]) => {
+                Memo::write(self, usize::from(n.checked_sub(*part)?), cell, text)?;
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    pub fn keep_possessions(&mut self, present: Self) {
+        self.weapons = present.weapons;
+        self.armors = present.armors;
+        self.equipment = present.equipment;
+        self.wealth = present.wealth;
+    }
+
+    fn follow(&mut self, before: &Self) {
+        let changed = |list: &[Characteristic]| {
+            list.iter().any(|characteristic| characteristic.sum(self) != characteristic.sum(before))
+        };
+        let hit_points = changed(&[Characteristic::Constitution, Characteristic::Size]);
+        let magic_points = changed(&[Characteristic::Power]);
+        let build = changed(&[Characteristic::Strength, Characteristic::Size]);
+        let move_rate = build || changed(&[Characteristic::Dexterity]) || self.age != before.age;
+        if hit_points {
+            self.hit_points = HitPoints::derive(self);
+        }
+        if magic_points {
+            self.magic_points = MagicPoints::derive(self);
+        }
+        if build {
+            self.build = Build::derive(self);
+        }
+        if move_rate {
+            self.move_rate = MoveRate::derive(self);
+        }
+        if self.sanity == Sanity::derive(before) {
+            self.sanity = Sanity::derive(self);
+        }
+        let base = |investigator: &Self| {
+            let base = Skill::LanguageOwn.derive(investigator);
+            Specialization::new(Specialty::LanguageOwn, base).base
+        };
+        let (from, to) = (base(before), base(self));
+        for found in &mut self.specializations {
+            if found.specialty == Specialty::LanguageOwn && found.base == from {
+                found.base = to;
+            }
+        }
+    }
+}
+
 impl Section {
     pub fn from_number(number: u16) -> Option<Self> {
         Self::list().iter().find(|part| part.number() == number).copied()
@@ -2845,6 +3110,49 @@ impl Profile {
             _ => dom.push(input(ids[0])),
         }
         dom
+    }
+
+    fn write(
+        investigator: &mut Investigator,
+        number: u16,
+        cell: &[(Tag, u16)],
+        text: &str,
+    ) -> Option<()> {
+        let field = Self::from_number(number)?;
+        let first = field.number() == number;
+        let target = match (field, cell) {
+            (Self::Age, [(Tag::Label, 0), (Tag::Input, 0)]) => {
+                investigator.age = read_number(text)?;
+                return Some(());
+            }
+            (Self::Age, [(Tag::Label, 0), (Tag::Button, 1)]) => {
+                investigator.age = investigator.age.saturating_sub(1);
+                return Some(());
+            }
+            (Self::Age, [(Tag::Label, 0), (Tag::Button, 2)]) => {
+                investigator.age = investigator.age.saturating_add(1);
+                return Some(());
+            }
+            (Self::Occupation, [(Tag::Input, 0)]) if first => {
+                let known = Occupation::list().iter().filter(|known| **known != Occupation::Custom);
+                let known = known.copied().find(|known| {
+                    Language::list().iter().any(|&language| known.display(language) == text.trim())
+                });
+                investigator.occupation = known.unwrap_or(Occupation::Custom);
+                investigator.occupation_name =
+                    if known.is_some() { String::new() } else { String::from(text) };
+                return Some(());
+            }
+            (Self::Occupation, [(Tag::Input, 0)]) => &mut investigator.title,
+            (Self::Name, [(Tag::Input, 0)]) if first => &mut investigator.name,
+            (Self::Name, [(Tag::Input, 0)]) => &mut investigator.pronunciation,
+            (Self::Birthplace, [(Tag::Input, 0)]) => &mut investigator.birthplace,
+            (Self::Pronoun, [(Tag::Input, 0)]) => &mut investigator.pronoun,
+            (Self::Residence, [(Tag::Input, 0)]) => &mut investigator.residence,
+            _ => return None,
+        };
+        *target = String::from(text);
+        Some(())
     }
 
     pub fn project(record: &Record<Investigator>) -> ([Stamp; 2], Occupation, [&str; 7], u16) {
@@ -2926,6 +3234,17 @@ impl Characteristic {
         ]
     }
 
+    fn write(&self, investigator: &mut Investigator, column: u16, text: &str) -> Option<()> {
+        let (initial, change, modifier) = &mut investigator.characteristics[self.index()];
+        match column {
+            1 => *initial = read_number(text)?,
+            2 => *change = read_number(text)?,
+            3 => *modifier = read_number(text)?,
+            _ => return None,
+        }
+        Some(())
+    }
+
     pub fn draw<const SECTION_NUMBER: u16>(&self, investigator: &Investigator) -> [Command; 4] {
         let [_, initial, change, modifier, sum] = self.dom::<SECTION_NUMBER>();
         let numbers = self.project(investigator).map(|number| format!("{number}"));
@@ -2969,6 +3288,15 @@ impl SecondaryAttribute {
             entry::<SECTION_NUMBER>(PART, Tag::Dt, self.number(), &[]),
             entry::<SECTION_NUMBER>(PART, Tag::Dd, self.number(), tail),
         ]
+    }
+
+    fn write(&self, investigator: &mut Investigator, text: &str) -> Option<()> {
+        match self {
+            Self::Luck => investigator.luck = read_number(text)?,
+            Self::Sanity => investigator.sanity = read_number(text)?,
+            _ => return None,
+        }
+        Some(())
     }
 
     pub fn project(&self, investigator: &Investigator) -> i32 {
@@ -3092,53 +3420,212 @@ impl Skill {
         }
     }
 
+    fn is_listed(&self) -> bool {
+        self.free_row().is_some() && *self != Self::LanguageOther
+    }
+
+    fn find_chosen(&self, specialties: &[Specialty]) -> Option<Specialty> {
+        specialties.iter().find(|specialty| specialty.skill() == *self).copied()
+    }
+
+    fn position(
+        &self,
+        investigator: &Investigator,
+        specialties: &[Specialty],
+        free: bool,
+    ) -> Option<usize> {
+        let mut found = investigator
+            .specializations
+            .iter()
+            .enumerate()
+            .filter(|(_, found)| found.specialty.skill() == *self);
+        let position = if self.is_listed() && !free {
+            match self.find_chosen(specialties) {
+                Some(specialty) => found.find(|(_, found)| found.specialty == specialty),
+                None => found
+                    .find(|(_, found)| found.specialty.known() && found.points != SkillValue::ZERO),
+            }
+        } else {
+            found
+                .filter(|(_, found)| !found.specialty.known())
+                .nth(usize::from(free && *self == Self::LanguageOther))
+        };
+        position.map(|(position, _)| position)
+    }
+
     pub fn project<'a>(
         &self,
         investigator: &'a Investigator,
-    ) -> Vec<(Option<&'a Specialization>, [i32; 5])> {
-        let (known, custom): (Vec<_>, Vec<_>) = investigator
-            .specializations
-            .iter()
-            .filter(|found| found.specialty.skill() == *self)
-            .partition(|found| found.specialty.known());
-        let mut known = known.into_iter().filter(|found| found.points != SkillValue::ZERO);
-        let mut custom = custom.into_iter();
-        let first = if self.free_row().is_some() && *self != Self::LanguageOther {
-            known.next()
-        } else {
-            custom.next()
-        };
-        self.rows()
+        specialties: &[Specialty],
+    ) -> Vec<(Option<Cow<'a, Specialization>>, [i32; 5])> {
+        let base = self.derive(investigator);
+        [false, true]
             .into_iter()
-            .zip([first, custom.next()])
-            .map(|(_, specialization)| {
-                let (base, points) = specialization.map_or_else(
-                    || (self.derive(investigator), investigator.skills[self.index()]),
-                    |found| (i32::from(found.base), found.points),
-                );
-                (specialization, points.numbers(base))
+            .zip(self.rows())
+            .map(|(free, _)| {
+                let position = self.position(investigator, specialties, free);
+                let found = position.map(|position| &investigator.specializations[position]);
+                let chosen = self.find_chosen(specialties).filter(|_| self.is_listed() && !free);
+                match (found, chosen) {
+                    (Some(found), _) => {
+                        (Some(Cow::Borrowed(found)), found.points.numbers(found.base.into()))
+                    }
+                    (None, Some(specialty)) => {
+                        let base = specialty.base_percent().into();
+                        let blank = Specialization::new(specialty, base);
+                        (Some(Cow::Owned(blank)), SkillValue::ZERO.numbers(base))
+                    }
+                    (None, None) if free => (None, SkillValue::ZERO.numbers(base)),
+                    (None, None) => (None, investigator.skills[self.index()].numbers(base)),
+                }
             })
             .collect()
     }
 
-    pub fn sum(&self, investigator: &Investigator) -> Vec<i32> {
-        self.project(investigator).into_iter().map(|(_, numbers)| numbers.iter().sum()).collect()
+    pub fn sum(&self, investigator: &Investigator, specialties: &[Specialty]) -> Vec<i32> {
+        self.project(investigator, specialties)
+            .into_iter()
+            .map(|(_, numbers)| numbers.iter().sum())
+            .collect()
+    }
+
+    fn write_free<'a>(
+        &self,
+        investigator: &'a mut Investigator,
+        free: bool,
+    ) -> Option<&'a mut Specialization> {
+        let specialty = Specialty::custom(self)?;
+        loop {
+            if let Some(position) = self.position(investigator, &[], free) {
+                return investigator.specializations.get_mut(position);
+            }
+            let mut blank = Specialization::new(specialty, self.derive(investigator));
+            if !self.is_listed() {
+                blank.points = replace(&mut investigator.skills[self.index()], SkillValue::ZERO);
+            }
+            investigator.specializations.push(blank);
+        }
+    }
+
+    fn write_points<'a>(
+        &self,
+        investigator: &'a mut Investigator,
+        specialties: &[Specialty],
+        free: bool,
+    ) -> Option<&'a mut SkillValue> {
+        if let Some(position) = self.position(investigator, specialties, free) {
+            return Some(&mut investigator.specializations[position].points);
+        }
+        if free {
+            return self.write_free(investigator, free).map(|found| &mut found.points);
+        }
+        if let Some(specialty) = self.find_chosen(specialties).filter(|_| self.is_listed()) {
+            let blank = Specialization::new(specialty, specialty.base_percent().into());
+            investigator.specializations.push(blank);
+            return investigator.specializations.last_mut().map(|found| &mut found.points);
+        }
+        Some(&mut investigator.skills[self.index()])
+    }
+
+    fn choose(
+        &self,
+        investigator: &mut Investigator,
+        specialties: &mut Vec<Specialty>,
+        specialty: Option<Specialty>,
+    ) -> Option<()> {
+        specialties.retain(|chosen| chosen.skill() != *self);
+        specialties.extend(specialty);
+        if specialty.is_some() && investigator.skills[self.index()] != SkillValue::ZERO {
+            let points = investigator.skills[self.index()];
+            let found = self.write_points(investigator, specialties, false)?;
+            if *found == SkillValue::ZERO {
+                *found = points;
+                investigator.skills[self.index()] = SkillValue::ZERO;
+            }
+        }
+        Some(())
+    }
+
+    fn write_name(
+        &self,
+        investigator: &mut Investigator,
+        specialties: &mut Vec<Specialty>,
+        free: bool,
+        text: &str,
+    ) -> Option<()> {
+        let listed = self.is_listed() && !free;
+        if listed {
+            let specialty = Specialty::find(self, text.trim());
+            if specialty.is_some() || text.trim().is_empty() {
+                return self.choose(investigator, specialties, specialty);
+            }
+        }
+        let found = self.write_free(investigator, free || listed)?;
+        if listed && !found.name.is_empty() {
+            return None;
+        }
+        found.name = String::from(text);
+        Some(())
+    }
+
+    fn write(
+        investigator: &mut Investigator,
+        specialties: &mut Vec<Specialty>,
+        row: u16,
+        cell: &[(Tag, u16)],
+        text: &str,
+    ) -> Option<()> {
+        let (skill, free) = Self::from_row(row)?;
+        match cell {
+            [(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)] => {
+                let number = u8::try_from(*n).ok()?;
+                let specialty = Specialty::from_numbers(skill.index() as u8, number)
+                    .filter(Specialty::known)?;
+                skill.choose(investigator, specialties, Some(specialty))?;
+            }
+            [(Tag::Td, 1), (Tag::Label, 0), (Tag::Input, 0)] | [(Tag::Td, 1), (Tag::Input, 0)] => {
+                skill.write_name(investigator, specialties, free, text)?;
+            }
+            [(Tag::Td, column @ 3..=6), (Tag::Input, 0)] => {
+                let points = skill.write_points(investigator, specialties, free)?;
+                match column {
+                    3 => points.set(OccupationPoints(read_number(text)?)),
+                    4 => points.set(InterestPoints(read_number(text)?)),
+                    5 => points.set(Change(read_number(text)?)),
+                    _ => points.set(Modifier(read_number(text)?)),
+                }
+            }
+            _ => return None,
+        }
+        let base = skill.derive(investigator);
+        while let Some(last) =
+            investigator.specializations.iter().rposition(|found| found.specialty.skill() == skill)
+        {
+            let found = &investigator.specializations[last];
+            if found.specialty.known() || *found != Specialization::new(found.specialty, base) {
+                break;
+            }
+            investigator.specializations.remove(last);
+        }
+        Some(())
     }
 
     pub fn draw<const SECTION_NUMBER: u16>(
         &self,
         investigator: &Investigator,
+        specialties: &[Specialty],
         language: Language,
     ) -> Vec<Command> {
         let mut commands = Vec::new();
-        for ((row, (specialization, numbers)), sum) in
-            self.rows().into_iter().zip(self.project(investigator)).zip(self.sum(investigator))
+        for (row, (specialization, numbers)) in
+            self.rows().into_iter().zip(self.project(investigator, specialties))
         {
+            let sum: i32 = numbers.iter().sum();
             let [base, occupation, interest, change, modifier] =
                 numbers.map(|number| format!("{number}"));
             let cells = Self::cells::<SECTION_NUMBER>(row);
             if let SpecializationCell::Input(id) = cells.specialization {
-                let value = specialization.map_or("", |found| found.display(language));
+                let value = specialization.as_deref().map_or("", |found| found.display(language));
                 commands.push(Command::SetValue { id, value: String::from(value) });
             }
             commands.extend([
@@ -3294,7 +3781,79 @@ impl Possession {
     }
 }
 
+impl Possession {
+    fn write(investigator: &mut Investigator, cell: &[(Tag, u16)], text: &str) -> Option<()> {
+        let index = |n: u16| Some(usize::from(n.checked_sub(1)?));
+        match cell {
+            [
+                (Tag::Table, table),
+                (Tag::Tbody, 0),
+                (Tag::Tr, row),
+                (Tag::Td, column),
+                (Tag::Input, 0),
+            ] => {
+                let (row, column) = (index(*row)?, index(*column)?);
+                match table {
+                    1 if row < WEAPON_ROWS.into() => {
+                        write_cell(&mut investigator.weapons, row, column, text)
+                    }
+                    2 if row < ARMOR_ROWS.into() => {
+                        write_cell(&mut investigator.armors, row, column, text)
+                    }
+                    _ => None,
+                }
+            }
+            [(Tag::Dl, EQUIPMENT_LIST), (Tag::Dt, row @ ..=EQUIPMENT_ROWS), (Tag::Input, 0)] => {
+                write_cell(&mut investigator.equipment, index(*row)?, 0, text)
+            }
+            [(Tag::Dl, EQUIPMENT_LIST), (Tag::Dd, detail), (Tag::Input, 0)] => {
+                const DETAILS: usize = EQUIPMENT_DETAILS as usize;
+                let detail = index(*detail)?;
+                let (row, column) = (detail / DETAILS, detail % DETAILS + 1);
+                (row < EQUIPMENT_ROWS.into())
+                    .then(|| write_cell(&mut investigator.equipment, row, column, text))?
+            }
+            [(Tag::Dl, WEALTH_LIST), (Tag::Dd, n), (Tag::Input, 0)] => {
+                let field = WealthField::from_number(*n)?;
+                investigator.wealth[field.index()] = String::from(text);
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn project<'a>(&self, investigator: &'a Investigator) -> Vec<&'a str> {
+        fn list<const COLUMNS: usize>(rows: &[Row<COLUMNS>], count: u16) -> Vec<&str> {
+            (0..usize::from(count))
+                .flat_map(|row| {
+                    (0..COLUMNS)
+                        .map(move |column| rows.get(row).map_or("", |row| row.0[column].as_str()))
+                })
+                .collect()
+        }
+        match self {
+            Self::Weapon => list(&investigator.weapons, WEAPON_ROWS),
+            Self::Armor => list(&investigator.armors, ARMOR_ROWS),
+            Self::Equipment => list(&investigator.equipment, EQUIPMENT_ROWS),
+            Self::Wealth => investigator.wealth.iter().map(String::as_str).collect(),
+        }
+    }
+
+    pub fn draw<const SECTION_NUMBER: u16>(&self, investigator: &Investigator) -> Vec<Command> {
+        self.cells::<SECTION_NUMBER>()
+            .into_iter()
+            .filter(|id| id.0.last().is_some_and(|segment| segment.tag == Tag::Input))
+            .zip(self.project(investigator))
+            .map(|(id, value)| Command::SetValue { id, value: String::from(value) })
+            .collect()
+    }
+}
+
 impl WealthField {
+    pub const fn index(&self) -> usize {
+        self.number() as usize - 1
+    }
+
     pub const fn number(&self) -> u16 {
         match self {
             Self::SpendingLevel => 1,
@@ -3357,6 +3916,18 @@ impl Backstory {
         }
     }
 
+    fn write(&self, investigator: &mut Investigator, cell: &(Tag, u16), text: &str) -> Option<()> {
+        match cell {
+            (Tag::Input, 0) => {
+                let key = investigator.key_connection.take();
+                investigator.key_connection = (key.as_ref() != Some(self)).then(|| self.clone());
+            }
+            (Tag::Textarea, 0) => investigator.backstory[self.index()?] = String::from(text),
+            _ => return None,
+        }
+        Some(())
+    }
+
     pub fn project<'a>(&self, investigator: &'a Investigator) -> (&'a str, bool) {
         (
             self.index().map_or("", |index| investigator.backstory[index].as_str()),
@@ -3394,6 +3965,26 @@ impl Memo {
             entry::<SECTION_NUMBER>(PART, Tag::Dt, number, &[(Tag::Input, 0)]),
             entry::<SECTION_NUMBER>(PART, Tag::Dd, number, &[(Tag::Textarea, 0)]),
         ]
+    }
+
+    fn write(
+        investigator: &mut Investigator,
+        slot: usize,
+        cell: &(Tag, u16),
+        text: &str,
+    ) -> Option<()> {
+        if slot >= MEMO_SLOTS {
+            return None;
+        }
+        write_slot(&mut investigator.memos, slot, |memo| {
+            let target = match cell {
+                (Tag::Input, 0) => &mut memo.title,
+                (Tag::Textarea, 0) => &mut memo.body,
+                _ => return None,
+            };
+            *target = String::from(text);
+            Some(())
+        })
     }
 
     pub fn project(slot: usize, investigator: &Investigator) -> Option<&Self> {
@@ -3593,7 +4184,7 @@ mod dom_tests {
             (Skill::LanguageOwn, Some(""), "80", "0", "80"),
             (Skill::Accounting, None, "5", "0", "5"),
         ] {
-            let commands = skill.draw::<SHEET>(&investigator, Language::Ja);
+            let commands = skill.draw::<SHEET>(&investigator, &[], Language::Ja);
             let shown = |id: &Id| {
                 commands.iter().find_map(|command| match command {
                     Command::SetText { id: target, value }
@@ -3625,9 +4216,9 @@ mod dom_tests {
         assert_eq!(Characteristic::Strength.sum(&investigator), -10);
         assert_eq!(OccupationSkillPoints::derive(&investigator), (0, -40));
         assert_eq!(InterestSkillPoints::derive(&investigator), (0, -20));
-        assert_eq!(Skill::Accounting.sum(&investigator), [-5]);
-        assert_eq!(Skill::Dodge.sum(&investigator), [-5]);
-        assert_eq!(Skill::LanguageOwn.sum(&investigator), [-10]);
+        assert_eq!(Skill::Accounting.sum(&investigator, &[]), [-5]);
+        assert_eq!(Skill::Dodge.sum(&investigator, &[]), [-5]);
+        assert_eq!(Skill::LanguageOwn.sum(&investigator, &[]), [-10]);
         let investigator = Investigator::ZERO;
         let [.., Command::SetText { value, .. }] =
             Characteristic::Strength.draw::<SHEET>(&investigator)
@@ -3657,12 +4248,12 @@ mod dom_tests {
     #[test]
     fn the_profile_shows_the_head_dates_and_nothing_before_a_stamp() {
         let shown = |investigator: &Record<Investigator>, field: Profile| {
-            Investigator::draw::<BUTTON, SHEET>(investigator, Language::Ja).into_iter().find_map(
-                |command| match command {
+            Investigator::draw::<BUTTON, SHEET>(investigator, &[], Language::Ja)
+                .into_iter()
+                .find_map(|command| match command {
                     Command::SetText { id, value } if id == field.dom::<SHEET>()[1] => Some(value),
                     _ => None,
-                },
-            )
+                })
         };
         let mut investigator = Record::new(Investigator::ZERO);
         assert_eq!(shown(&investigator, Profile::Created), Some(String::new()));
@@ -3683,6 +4274,7 @@ mod dom_tests {
         let mut commands = Investigator::draw_label::<SHEET>(Language::Ja);
         commands.extend(Investigator::draw::<BUTTON, SHEET>(
             &Record::new(Investigator::ZERO),
+            &[],
             Language::Ja,
         ));
         for command in commands {
@@ -3701,7 +4293,11 @@ mod dom_tests {
     #[test]
     fn every_drawn_element_is_placed_by_the_given_numbers() {
         let mut commands = Investigator::draw_label::<7>(Language::Ja);
-        commands.extend(Investigator::draw::<5, 7>(&Record::new(Investigator::ZERO), Language::Ja));
+        commands.extend(Investigator::draw::<5, 7>(
+            &Record::new(Investigator::ZERO),
+            &[],
+            Language::Ja,
+        ));
         commands.push(Investigator::draw_option::<6>(2, None, false, Language::Ja));
         for command in commands {
             let (Command::SetText { id, .. }
@@ -3757,6 +4353,10 @@ mod record_tests {
             build: -1,
             occupation_skill_points: Some((Characteristic::Education, Characteristic::Strength)),
             key_connection: Some(Backstory::Trait),
+            weapons: vec![Row(["サーベル", "", "1d8", "", "", "", "", "100"].map(String::from))],
+            armors: vec![Row(["", "革鎧", "1", ""].map(String::from))],
+            equipment: vec![Row::ZERO, Row(["ロープ", "10m", "", "x"].map(String::from))],
+            wealth: ["10", "", "£5"].map(String::from),
             memos: vec![Memo { title: "Scenarios".to_string(), body: "A\nB".to_string() }],
             ..Investigator::ZERO
         };
@@ -3785,7 +4385,7 @@ mod record_tests {
         let [_, minor, major] = STORE_IDENTIFIER.version.0;
         assert_eq!(
             ([major, minor], record.to_bytes().len(), digest(&record.to_bytes())),
-            ([0, 1], 435, 15_916_452_930_583_874_551)
+            ([0, 1], 530, 2_880_162_626_307_867_845)
         );
     }
 
@@ -3845,7 +4445,7 @@ mod record_tests {
             assert_eq!(parse::<SkillValue>(&bytes), Some(points), "seed {seed}");
             let mut investigator = Investigator::ZERO;
             investigator.skills[Skill::Dodge.index()] = points;
-            let (_, [_, read @ ..]) = Skill::Dodge.project(&investigator)[0];
+            let (_, [_, read @ ..]) = Skill::Dodge.project(&investigator, &[])[0];
             assert_eq!(read, numbers, "seed {seed}");
         }
     }

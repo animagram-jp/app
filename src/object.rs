@@ -2,7 +2,7 @@ use alloc::{string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
     cmp::PartialEq,
-    convert::Into,
+    convert::{Infallible, Into},
     fmt::{self, Debug, Display, Formatter},
     iter::Iterator,
     marker::Copy,
@@ -747,6 +747,24 @@ pub trait Content {
     fn display(&self, language: Lang) -> &'static str;
     fn reveal(&self, language: Lang) -> Vec<Command>;
     fn conceal() -> Vec<Command>;
+}
+
+impl Content for Infallible {
+    fn title(&self, _: Lang) -> &'static str {
+        match *self {}
+    }
+
+    fn display(&self, _: Lang) -> &'static str {
+        match *self {}
+    }
+
+    fn reveal(&self, _: Lang) -> Vec<Command> {
+        match *self {}
+    }
+
+    fn conceal() -> Vec<Command> {
+        vec![]
+    }
 }
 
 /// ```
