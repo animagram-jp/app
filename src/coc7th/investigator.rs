@@ -20,7 +20,7 @@ use crate::{
         Attribute, Command,
         dom::{Id, Tag},
     },
-    object::{Body, Created, Merge, Modified, Record, Side, select},
+    object::{Body, Created, Merge, Modified, Record, Side, dispute, select},
     take,
     time::{self, Format, Stamp, Unit},
 };
@@ -218,6 +218,13 @@ impl Occupation {
 
     pub fn id(&self) -> u8 {
         *self as u8
+    }
+
+    fn name(self, custom: &str, language: Language) -> &str {
+        match self {
+            Self::Custom => custom,
+            occupation => occupation.display(language),
+        }
     }
 
     pub fn display(&self, language: Language) -> &'static str {
@@ -897,6 +904,18 @@ impl Input<'_> for SkillValue {
     }
 }
 
+impl SkillValue {
+    fn numbers(&self, base: i32) -> [i32; 5] {
+        [
+            base,
+            self.get::<OccupationPoints>().0.value().into(),
+            self.get::<InterestPoints>().0.value().into(),
+            self.get::<Change>().0.value().into(),
+            self.get::<Modifier>().0.value().into(),
+        ]
+    }
+}
+
 impl Input<'_, serde_json::Value> for SkillValue {
     fn decode(input: &mut &[serde_json::Value]) -> Option<Self> {
         let mut value = Self::ZERO;
@@ -1324,7 +1343,7 @@ crate::enumerate! {
         MeaningfulLocation,
         TreasuredPossession,
         Trait,
-        InjuresAndScars,
+        InjuriesAndScars,
         PhobiasAndManias,
         ArcaneTomesAndSpells,
         EncountersWithStrangeEntities,
@@ -1335,6 +1354,68 @@ crate::enumerate! {
 impl InvestigatorItem {
     fn offset(self, index: usize) -> Self {
         Self::LIST[self as usize + index]
+    }
+
+    fn find<T: Clone>(self, first: Self, list: &[T]) -> Option<T> {
+        list.get((self as usize).checked_sub(first as usize)?).cloned()
+    }
+
+    fn characteristic(self) -> Option<Characteristic> {
+        self.find(Self::Strength, Characteristic::list())
+    }
+
+    fn secondary_attribute(self) -> Option<SecondaryAttribute> {
+        Some(match self {
+            Self::HitPoints => SecondaryAttribute::HitPoints,
+            Self::MagicPoints => SecondaryAttribute::MagicPoints,
+            Self::Luck => SecondaryAttribute::Luck,
+            Self::Sanity => SecondaryAttribute::Sanity,
+            Self::Build => SecondaryAttribute::Build,
+            Self::MoveRate => SecondaryAttribute::MoveRate,
+            _ => return None,
+        })
+    }
+
+    fn skill(self) -> Option<Skill> {
+        self.find(Self::Accounting, Skill::list())
+    }
+
+    fn backstory(self) -> Option<Backstory> {
+        self.find(Self::PersonalDescription, &Backstory::list())
+    }
+
+    /// ```
+    /// # use app::{Language, coc7th::investigator::InvestigatorItem};
+    /// assert_eq!(InvestigatorItem::Sanity.display(Language::Ja), "正気度");
+    /// assert_eq!(InvestigatorItem::Custom.display(Language::Ja), "技能");
+    /// ```
+    pub fn display(self, language: Language) -> &'static str {
+        if let Some(characteristic) = self.characteristic() {
+            return characteristic.display(language);
+        }
+        if let Some(attribute) = self.secondary_attribute() {
+            return attribute.display(language);
+        }
+        if let Some(entry) = self.backstory() {
+            return entry.display(language);
+        }
+        match (self.skill(), self) {
+            (Some(Skill::Custom), _) => Section::Skill.display(language),
+            (Some(skill), _) => skill.display(language),
+            (_, Self::Name) => Profile::Name.display(language),
+            (_, Self::Pronunciation) => Label::Pronunciation.display(language),
+            (_, Self::Occupation) => Profile::Occupation.display(language),
+            (_, Self::Title) => Label::Title.display(language),
+            (_, Self::Birthplace) => Profile::Birthplace.display(language),
+            (_, Self::Pronoun) => Profile::Pronoun.display(language),
+            (_, Self::Residence) => Profile::Residence.display(language),
+            (_, Self::Age) => Profile::Age.display(language),
+            (_, Self::KeyConnection) => {
+                Backstory::KeyConnection(Box::new(Backstory::Trait)).display(language)
+            }
+            (_, Self::Memos) => Section::Memo.display(language),
+            _ => "",
+        }
     }
 }
 
@@ -2312,7 +2393,7 @@ pub enum Backstory {
     MeaningfulLocation,
     TreasuredPossession,
     Trait,
-    InjuresAndScars,
+    InjuriesAndScars,
     PhobiasAndManias,
     ArcaneTomesAndSpells,
     EncountersWithStrangeEntities,
@@ -2329,7 +2410,7 @@ impl Backstory {
                 Self::MeaningfulLocation => 4,
                 Self::TreasuredPossession => 5,
                 Self::Trait => 6,
-                Self::InjuresAndScars => 7,
+                Self::InjuriesAndScars => 7,
                 // todo
                 Self::PhobiasAndManias => 8,
                 Self::ArcaneTomesAndSpells => 9,
@@ -2353,8 +2434,8 @@ impl Backstory {
             (Self::TreasuredPossession, Language::Ja) => "秘蔵の品",
             (Self::Trait, Language::En(_)) => "Trait",
             (Self::Trait, Language::Ja) => "特徴",
-            (Self::InjuresAndScars, Language::En(_)) => "Injuries & Scars",
-            (Self::InjuresAndScars, Language::Ja) => "負傷、傷跡",
+            (Self::InjuriesAndScars, Language::En(_)) => "Injuries & Scars",
+            (Self::InjuriesAndScars, Language::Ja) => "負傷、傷跡",
             (Self::PhobiasAndManias, Language::En(_)) => "Phobias & Manias",
             (Self::PhobiasAndManias, Language::Ja) => "恐怖症とマニア",
             (Self::ArcaneTomesAndSpells, Language::En(_)) => "Arcane Tomes & Spells",
@@ -2522,10 +2603,96 @@ impl Label {
 }
 
 impl Investigator {
-    pub fn draw_option<const DIV_NUMBER: u16>(n: u16, record: Option<&Record<Self>>) -> Command {
+    pub fn describe(&self, item: InvestigatorItem, language: Language) -> String {
+        fn list(numbers: &[i32], labels: &[Label], language: Language) -> String {
+            let parts: Vec<String> = numbers
+                .iter()
+                .zip(labels)
+                .filter(|(number, _)| **number != 0)
+                .map(|(number, label)| format!("{} {number}", label.display(language)))
+                .collect();
+            let sum = numbers.iter().sum::<i32>();
+            if parts.is_empty() {
+                format!("{sum}")
+            } else {
+                format!("{sum} ({})", parts.join(", "))
+            }
+        }
+        const CHARACTERISTIC: [Label; 3] = [Label::Initial, Label::Change, Label::Modifier];
+        const SKILL: [Label; 5] = [
+            Label::BasePercent,
+            Label::OccupationPoints,
+            Label::InterestPoints,
+            Label::Change,
+            Label::Modifier,
+        ];
+        if let Some(characteristic) = item.characteristic() {
+            return list(&characteristic.project(self), &CHARACTERISTIC, language);
+        }
+        if let Some(attribute) = item.secondary_attribute() {
+            return format!("{}", attribute.project(self));
+        }
+        if let Some(entry) = item.backstory() {
+            return String::from(entry.project(self).0);
+        }
+        if let Some(skill) = item.skill() {
+            let points = self.skills[skill.index()];
+            let own = (Specialty::custom(&skill).is_none() || points != SkillValue::ZERO)
+                .then(|| list(&points.numbers(skill.derive(self)), &SKILL, language));
+            let specializations = self
+                .specializations
+                .iter()
+                .filter(|found| found.specialty.skill() == skill)
+                .filter(|found| !found.specialty.known() || found.points != SkillValue::ZERO)
+                .map(|found| {
+                    let numbers = list(&found.points.numbers(found.base.into()), &SKILL, language);
+                    format!("{} {numbers}", found.display(language))
+                });
+            return own.into_iter().chain(specializations).collect::<Vec<_>>().join("\n");
+        }
+        match item {
+            InvestigatorItem::Name => self.name.clone(),
+            InvestigatorItem::Pronunciation => self.pronunciation.clone(),
+            InvestigatorItem::Occupation => {
+                let name = self.occupation.name(&self.occupation_name, language);
+                let points = OccupationSkillPoints::display(self.occupation_skill_points, language);
+                if points.is_empty() {
+                    String::from(name)
+                } else {
+                    let label = SecondaryAttribute::OccupationSkillPoints.display(language);
+                    format!("{name}\n{label} {points}")
+                }
+            }
+            InvestigatorItem::Title => self.title.clone(),
+            InvestigatorItem::Birthplace => self.birthplace.clone(),
+            InvestigatorItem::Pronoun => self.pronoun.clone(),
+            InvestigatorItem::Residence => self.residence.clone(),
+            InvestigatorItem::Age => format!("{}", self.age),
+            InvestigatorItem::KeyConnection => {
+                let entry = self.key_connection.as_ref();
+                String::from(entry.map_or("", |entry| entry.display(language)))
+            }
+            InvestigatorItem::Memos => self
+                .memos
+                .iter()
+                .map(|memo| format!("{}\n{}", memo.title, memo.body))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            _ => String::new(),
+        }
+    }
+
+    pub fn draw_option<const DIV_NUMBER: u16>(
+        n: u16,
+        record: Option<&Record<Self>>,
+        disputed: bool,
+        language: Language,
+    ) -> Command {
         Command::SetText {
             id:    Id::new(&[(Tag::Header, 0), (Tag::Div, DIV_NUMBER), (Tag::Button, n)]),
-            value: record.map(|record| record.name.clone()).unwrap_or_default(),
+            value: record
+                .map(|record| dispute::mark(&record.name, disputed, language))
+                .unwrap_or_default(),
         }
     }
 
@@ -2719,11 +2886,7 @@ impl Profile {
             Self::Birthplace => vec![String::from(birthplace)],
             Self::Pronoun => vec![String::from(pronoun)],
             Self::Occupation => {
-                let occupation = match occupation {
-                    Occupation::Custom => occupation_name,
-                    occupation => occupation.display(language),
-                };
-                vec![String::from(occupation), String::from(title)]
+                vec![String::from(occupation.name(occupation_name, language)), String::from(title)]
             }
             Self::Residence => vec![String::from(residence)],
             Self::Age => vec![format!("{age}")],
@@ -2953,14 +3116,7 @@ impl Skill {
                     || (self.derive(investigator), investigator.skills[self.index()]),
                     |found| (i32::from(found.base), found.points),
                 );
-                let numbers = [
-                    base,
-                    points.get::<OccupationPoints>().0.value().into(),
-                    points.get::<InterestPoints>().0.value().into(),
-                    points.get::<Change>().0.value().into(),
-                    points.get::<Modifier>().0.value().into(),
-                ];
-                (specialization, numbers)
+                (specialization, points.numbers(base))
             })
             .collect()
     }
@@ -3178,7 +3334,7 @@ impl Backstory {
             Self::MeaningfulLocation,
             Self::TreasuredPossession,
             Self::Trait,
-            Self::InjuresAndScars,
+            Self::InjuriesAndScars,
             Self::PhobiasAndManias,
             Self::ArcaneTomesAndSpells,
             Self::EncountersWithStrangeEntities,
@@ -3546,7 +3702,7 @@ mod dom_tests {
     fn every_drawn_element_is_placed_by_the_given_numbers() {
         let mut commands = Investigator::draw_label::<7>(Language::Ja);
         commands.extend(Investigator::draw::<5, 7>(&Record::new(Investigator::ZERO), Language::Ja));
-        commands.push(Investigator::draw_option::<6>(2, None));
+        commands.push(Investigator::draw_option::<6>(2, None, false, Language::Ja));
         for command in commands {
             let (Command::SetText { id, .. }
             | Command::SetValue { id, .. }
@@ -3585,7 +3741,7 @@ mod record_tests {
     use super::*;
     use crate::{
         Rng,
-        coc7th::handler::CHARACTER_STORE_IDENTIFIER,
+        coc7th::handler::STORE_IDENTIFIER,
         digest,
         object::{Identifier, Record},
         parse,
@@ -3626,7 +3782,7 @@ mod record_tests {
     fn the_stored_layout_is_frozen_for_the_store_version() {
         let mut record = Record::new(sample());
         record.head.set(Identifier::from(7u128.to_le_bytes()));
-        let [_, minor, major] = CHARACTER_STORE_IDENTIFIER.version.0;
+        let [_, minor, major] = STORE_IDENTIFIER.version.0;
         assert_eq!(
             ([major, minor], record.to_bytes().len(), digest(&record.to_bytes())),
             ([0, 1], 435, 15_916_452_930_583_874_551)

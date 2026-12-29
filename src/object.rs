@@ -1,4 +1,4 @@
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
     cmp::PartialEq,
@@ -24,6 +24,7 @@ use crate::{
         dom::{Id, Segment, Tag},
         parse_url_search_params,
     },
+    object::dispute::{Choice, Disputed},
     parse,
     time::{Stamp, Zone, from_unix_timestamp_in_ms},
 };
@@ -34,6 +35,7 @@ pub mod dispute;
 pub enum ObjectError {
     Decode(u32),
     Identifier,
+    Kind(u8),
     Merge,
 }
 
@@ -348,6 +350,60 @@ pub fn merge<B: Merge>(
     })
 }
 
+type Merger = fn(
+    ancestor: Option<&[u8]>,
+    local: Option<&[u8]>,
+    remote: Option<&[u8]>,
+    now_in_ms: u64,
+) -> Result<Merged, ObjectError>;
+
+#[derive(Clone, Copy)]
+pub struct Rule {
+    decodable: fn(&[u8]) -> bool,
+    merge:     Merger,
+}
+
+impl Rule {
+    pub const fn record<B: Merge>() -> Self {
+        Self { decodable: |bytes| parse::<Record<B>>(bytes).is_some(), merge: merge::<B> }
+    }
+
+    pub const fn conflict<B: Merge>() -> Self {
+        Self {
+            decodable: |bytes| parse::<Record<Conflict<B>>>(bytes).is_some(),
+            merge:     |_, local, remote, _| {
+                Ok(Merged { record: local.and(remote).map(<[u8]>::to_vec), conflict: None })
+            },
+        }
+    }
+}
+
+pub trait Kinds: From<u8> {
+    type Disputed: Disputed;
+
+    fn rule(self) -> Option<Rule>;
+
+    fn check(id: u32, bytes: &[u8]) -> Result<(), ObjectError> {
+        let &kind = bytes.first().ok_or(ObjectError::Decode(id))?;
+        let rule = Self::from(kind).rule().ok_or(ObjectError::Kind(kind))?;
+        if (rule.decodable)(bytes) { Ok(()) } else { Err(ObjectError::Decode(id)) }
+    }
+
+    fn merge(
+        ancestor: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+        now_in_ms: u64,
+    ) -> Result<Merged, ObjectError> {
+        let Some(bytes) = local.or(remote) else {
+            return Ok(Merged { record: None, conflict: None });
+        };
+        let &kind = bytes.first().ok_or(ObjectError::Merge)?;
+        let rule = Self::from(kind).rule().ok_or(ObjectError::Kind(kind))?;
+        (rule.merge)(ancestor, local, remote, now_in_ms)
+    }
+}
+
 pub fn new_identifier(now_in_ms: u64) -> Identifier {
     let unix_timestamp_in_ms = u128::from(now_in_ms);
     let mut bytes = [0u8; 10];
@@ -631,25 +687,39 @@ impl<const BUTTON_NUMBER: u16, const DIV_NUMBER: u16> Language<BUTTON_NUMBER, DI
 }
 
 pub trait Content {
+    fn title(&self, language: Lang) -> &'static str;
     fn display(&self, language: Lang) -> &'static str;
     fn reveal(&self, language: Lang) -> Vec<Command>;
     fn conceal() -> Vec<Command>;
 }
 
 /// ```
-/// # use app::{Language, host::{Command, dom::{Id, Tag}}};
-/// # use app::object::{Content, Dialog};
+/// # use app::{Language, file_store::FileStore, host::{Command, dom::{Id, Tag}}};
+/// # use app::object::{self, Content, dispute::{Choice, Disputed}};
+/// # #[derive(PartialEq)] struct Nothing;
+/// # impl Disputed for Nothing {
+/// #     fn list(_: &impl FileStore) -> Vec<Self> { vec![] }
+/// #     fn settled(_: &impl FileStore) -> Vec<u32> { vec![] }
+/// #     fn name(&self) -> &str { "" }
+/// #     fn subject(&self) -> u32 { 0 }
+/// #     fn choices(&self, _: &impl FileStore, _: Language) -> Vec<Choice> { vec![] }
+/// #     fn resolve(&self, _: &mut impl FileStore, _: &[usize], _: u64) {}
+/// # }
 /// struct Entry;
 /// impl Content for Entry {
+///     fn title(&self, _: Language) -> &'static str { "" }
 ///     fn display(&self, _: Language) -> &'static str { "Save" }
 ///     fn reveal(&self, _: Language) -> Vec<Command> { vec![] }
 ///     fn conceal() -> Vec<Command> { vec![] }
 /// }
-/// let dialog = Dialog::<Entry, 1, 1, 2>::Authentication;
-/// assert_eq!(Dialog::<Entry, 1, 1, 2>::to_dom(), Id::new(&[(Tag::Dialog, 0)]));
+/// type Dialog = object::Dialog<Entry, Nothing, 1, 0, 1, 2>;
+/// let dialog = Dialog::Authentication;
+/// assert_eq!(Dialog::to_dom(), Id::new(&[(Tag::Dialog, 0)]));
+/// assert_eq!(Dialog::to_heading(), Id::new(&[(Tag::Dialog, 0), (Tag::Header, 0), (Tag::H3, 0)]));
+/// assert_eq!(Dialog::to_message(), Id::new(&[(Tag::Dialog, 0), (Tag::Output, 0)]));
 /// assert_eq!(dialog.display(Language::Ja), "ログイン");
 /// let shown = dialog.show(Language::Ja);
-/// assert_eq!(shown.last(), Some(&Command::ShowModal { id: Dialog::<Entry, 1, 1, 2>::to_dom() }));
+/// assert_eq!(shown.last(), Some(&Command::ShowModal { id: Dialog::to_dom() }));
 /// assert!(shown.contains(&Command::SetText {
 ///     id:    Id::new(&[(Tag::Dialog, 0), (Tag::Button, 1)]),
 ///     value: "ログイン".into(),
@@ -658,33 +728,56 @@ pub trait Content {
 ///     id:    Id::new(&[(Tag::Dialog, 0), (Tag::Button, 2)]),
 ///     value: "キャンセル".into(),
 /// }));
-/// let hidden = Dialog::<Entry, 1, 1, 2>::Entry(Entry).hide();
-/// assert_eq!(hidden, [Command::Close { id: Dialog::<Entry, 1, 1, 2>::to_dom() }]);
+/// assert_eq!(Dialog::Entry(Entry).hide(), [Command::Close { id: Dialog::to_dom() }]);
 /// assert_eq!(dialog.hide()[1..], dialog.reset());
 /// ```
 #[derive(Clone, Debug, PartialEq)]
-pub enum Dialog<E, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16> {
+pub enum Dialog<
+    E,
+    D,
+    const LABEL_NUMBER: u16,
+    const DL_NUMBER: u16,
+    const SUBMIT_NUMBER: u16,
+    const CANCEL_NUMBER: u16,
+> {
     Authentication,
     Entry(E),
+    Disputed(Box<D>, Vec<Choice>),
     Stranger,
 }
 
-impl<E, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16>
-    Dialog<E, LABEL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>
+impl<
+    E: Content,
+    D: Disputed,
+    const LABEL_NUMBER: u16,
+    const DL_NUMBER: u16,
+    const SUBMIT_NUMBER: u16,
+    const CANCEL_NUMBER: u16,
+> Dialog<E, D, LABEL_NUMBER, DL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>
 {
     pub fn to_dom() -> Id {
         Id::new(&[(Tag::Dialog, 0)])
     }
-}
 
-impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16>
-    Dialog<E, LABEL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>
-{
+    pub fn to_form() -> Id {
+        Id::new(&[(Tag::Form, 0)])
+    }
+
+    pub fn to_heading() -> Id {
+        Id::new(&[(Tag::Dialog, 0), (Tag::Header, 0), (Tag::H3, 0)])
+    }
+
+    pub fn to_message() -> Id {
+        Id::new(&[(Tag::Dialog, 0), (Tag::Output, 0)])
+    }
+
     pub fn display(&self, language: Lang) -> &'static str {
         match (self, language) {
             (Self::Authentication, Lang::En(_)) => "Login",
             (Self::Authentication, Lang::Ja) => "ログイン",
             (Self::Entry(entry), _) => entry.display(language),
+            (Self::Disputed(..), Lang::En(_)) => "Apply",
+            (Self::Disputed(..), Lang::Ja) => "決定",
             (Self::Stranger, Lang::En(_)) => "Move",
             (Self::Stranger, Lang::Ja) => "移す",
         }
@@ -698,24 +791,34 @@ impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL
         }
     }
 
+    fn explain(&self, language: Lang) -> [&str; 2] {
+        match self {
+            Self::Authentication => ["", ""],
+            Self::Entry(entry) => [entry.title(language), ""],
+            Self::Disputed(disputed, _) => [disputed.name(), dispute::explain(language)],
+            Self::Stranger => explain_stranger(language),
+        }
+    }
+
     pub fn draw(&self, language: Lang) -> Vec<Command> {
-        let mut commands = match self {
-            Self::Authentication => {
-                let mut commands = E::conceal();
-                commands.extend(Authentication::reveal::<LABEL_NUMBER>());
-                commands
-            }
-            Self::Entry(entry) => {
-                let mut commands = Authentication::conceal::<LABEL_NUMBER>();
-                commands.extend(entry.reveal(language));
-                commands
-            }
-            Self::Stranger => {
-                let mut commands = Authentication::conceal::<LABEL_NUMBER>();
-                commands.extend(E::conceal());
-                commands
-            }
-        };
+        let mut commands: Vec<Command> = [Self::to_heading(), Self::to_message()]
+            .into_iter()
+            .zip(self.explain(language))
+            .map(|(id, text)| Command::SetText { id, value: String::from(text) })
+            .collect();
+        commands.extend(if let Self::Authentication = self {
+            Authentication::reveal::<LABEL_NUMBER>()
+        } else {
+            Authentication::conceal::<LABEL_NUMBER>()
+        });
+        commands.extend(Choice::conceal::<DL_NUMBER>());
+        commands.extend(match self {
+            Self::Entry(entry) => entry.reveal(language),
+            Self::Authentication | Self::Disputed(..) | Self::Stranger => E::conceal(),
+        });
+        if let Self::Disputed(_, choices) = self {
+            commands.extend(Choice::reveal::<DL_NUMBER>(choices, language));
+        }
         commands.push(Command::SetText {
             id:    Submit::<SUBMIT_NUMBER>::to_dom(),
             value: String::from(self.display(language)),
@@ -742,7 +845,7 @@ impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL
     pub fn reset(&self) -> Vec<Command> {
         match self {
             Self::Authentication => Authentication::reset::<LABEL_NUMBER>(),
-            Self::Entry(_) | Self::Stranger => vec![],
+            Self::Entry(_) | Self::Disputed(..) | Self::Stranger => vec![],
         }
     }
 }
@@ -1108,39 +1211,90 @@ mod dialog_tests {
     use std::fs;
 
     use super::*;
-    use crate::{En, host::states};
+    use crate::{En, file_store::FileStore, host::states};
 
     struct Entry;
 
     impl Content for Entry {
+        fn title(&self, _: Lang) -> &'static str {
+            "title"
+        }
+
         fn display(&self, _: Lang) -> &'static str {
             "Save"
         }
 
         fn reveal(&self, _: Lang) -> Vec<Command> {
-            vec![Command::SetText {
-                id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
-                value: String::from("revealed"),
-            }]
+            vec![Command::RemoveAttribute { id: part(), attribute: Attribute::Hidden }]
         }
 
         fn conceal() -> Vec<Command> {
-            vec![Command::SetText {
-                id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
-                value: String::new(),
+            vec![Command::SetAttribute {
+                id:        part(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
             }]
         }
     }
 
-    type Subject = Dialog<Entry, 1, 2, 3>;
+    fn part() -> Id {
+        Id::new(&[(Tag::Dialog, 0), (Tag::Div, 0)])
+    }
+
+    #[derive(PartialEq)]
+    struct Opened;
+
+    impl Disputed for Opened {
+        fn list(_: &impl FileStore) -> Vec<Self> {
+            vec![]
+        }
+
+        fn settled(_: &impl FileStore) -> Vec<u32> {
+            vec![]
+        }
+
+        fn subject(&self) -> u32 {
+            0
+        }
+
+        fn name(&self) -> &str {
+            "disputed"
+        }
+
+        fn choices(&self, _: &impl FileStore, _: Lang) -> Vec<Choice> {
+            vec![]
+        }
+
+        fn resolve(&self, _: &mut impl FileStore, _: &[usize], _: u64) {}
+    }
+
+    type Subject = Dialog<Entry, Opened, 1, 0, 2, 3>;
 
     #[test]
-    fn showing_one_content_conceals_the_other() {
+    fn showing_one_content_conceals_the_others() {
         for language in [Lang::Ja, Lang::En(En::Gb)] {
-            for (dialog, authenticating) in
-                [(Subject::Authentication, true), (Subject::Entry(Entry), false)]
-            {
+            let choice = Choice { name: String::from("a"), values: ["b", "c"].map(String::from) };
+            let cases = [
+                (Subject::Authentication, ["", ""], "Cancel"),
+                (Subject::Entry(Entry), ["title", ""], "Cancel"),
+                (
+                    Subject::Disputed(Box::new(Opened), vec![choice]),
+                    ["disputed", dispute::explain(language)],
+                    "Cancel",
+                ),
+                (Subject::Stranger, explain_stranger(language), "Log out"),
+            ];
+            for (dialog, texts, cancel) in cases {
+                let authenticating = matches!(dialog, Subject::Authentication);
                 let commands = dialog.show(language);
+                assert_eq!(
+                    states(&commands, &part(), Attribute::Hidden).last().copied(),
+                    Some(!matches!(dialog, Subject::Entry(_)))
+                );
+                assert_eq!(
+                    states(&commands, &Choice::to_dom::<0>(1), Attribute::Hidden).last().copied(),
+                    Some(!matches!(dialog, Subject::Disputed(..)))
+                );
                 for &authentication in Authentication::list() {
                     let label = authentication.to_dom::<1>();
                     let input = authentication.to_input::<1>();
@@ -1153,18 +1307,23 @@ mod dialog_tests {
                         Some(!authenticating)
                     );
                 }
-                let heading = if authenticating { "" } else { "revealed" };
-                assert!(commands.contains(&Command::SetText {
-                    id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
-                    value: String::from(heading),
-                }));
+                for (id, text) in [Subject::to_heading(), Subject::to_message()].iter().zip(texts) {
+                    assert!(commands.contains(&Command::SetText {
+                        id:    id.clone(),
+                        value: String::from(text),
+                    }));
+                }
                 assert!(commands.contains(&Command::SetText {
                     id:    Submit::<2>::to_dom(),
                     value: String::from(dialog.display(language)),
                 }));
                 assert!(commands.contains(&Command::SetText {
                     id:    Cancel::<3>::to_dom(),
-                    value: String::from(Cancel::<3>::display(language)),
+                    value: String::from(match language {
+                        Lang::En(_) => cancel,
+                        Lang::Ja if cancel == "Cancel" => "キャンセル",
+                        Lang::Ja => "ログアウト",
+                    }),
                 }));
                 assert_eq!(commands.last(), Some(&Command::ShowModal { id: Subject::to_dom() }));
             }

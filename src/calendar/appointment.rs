@@ -260,12 +260,11 @@ impl TagItem {
     pub fn display(self, language: Language) -> &'static str {
         match (self, language) {
             (Self::Other, _) => "",
-            (Self::Parent, Language::En(_)) => "Kind",
+            (Self::Parent, Language::En(_)) => "Category",
             (Self::Parent, Language::Ja) => "分類",
-            (Self::Position, Language::En(_)) => "Order",
+            (Self::Position, Language::En(_)) => "Position",
             (Self::Position, Language::Ja) => "並び順",
-            (Self::Title, Language::En(_)) => "Name",
-            (Self::Title, Language::Ja) => "名前",
+            (Self::Title, _) => Field::Title.display(language),
         }
     }
 }
@@ -441,7 +440,7 @@ impl Output for Cell {
 crate::enumerate! {
     pub AppointmentItem(u8) {
         Other,
-        Place,
+        Coverage,
         Title,
         Types,
         Status,
@@ -453,8 +452,8 @@ impl AppointmentItem {
     pub fn display(self, language: Language) -> &'static str {
         match (self, language) {
             (Self::Other, _) => "",
-            (Self::Place, Language::En(_)) => "Date and location",
-            (Self::Place, Language::Ja) => "日時と場所",
+            (Self::Coverage, Language::En(_)) => "Time and location",
+            (Self::Coverage, Language::Ja) => "日時と場所",
             (Self::Title, _) => Field::Title.display(language),
             (Self::Types, _) => Field::Type.display(language),
             (Self::Status, _) => Field::Status.display(language),
@@ -534,7 +533,7 @@ impl Appointment {
         };
         match item {
             AppointmentItem::Other => String::new(),
-            AppointmentItem::Place => {
+            AppointmentItem::Coverage => {
                 let mut lines: Vec<String> = self
                     .cells
                     .iter()
@@ -575,10 +574,9 @@ impl Appointment {
         commands.extend(CardPart::list().iter().map(|part| Command::SetText {
             id:    part.to_dom::<OL_NUMBER>(n),
             value: match part {
-                CardPart::Status if disputed => {
-                    format!("{} {}", dispute::display(language), title(Parent::Status, statuses))
+                CardPart::Status => {
+                    dispute::mark(&title(Parent::Status, statuses), disputed, language)
                 }
-                CardPart::Status => title(Parent::Status, statuses),
                 CardPart::Time => self.format_times(language).join("–"),
                 CardPart::Title => self.title.clone(),
                 CardPart::Type => title(Parent::Type, types),
@@ -846,11 +844,13 @@ impl Merge for Appointment {
         remote: &Self,
         mut choose: impl FnMut(Self::Item) -> Side,
     ) -> Self {
-        fn place(appointment: &Appointment) -> (&[Cell], Length, Length) {
+        fn coverage(appointment: &Appointment) -> (&[Cell], Length, Length) {
             (&appointment.cells, appointment.start, appointment.end)
         }
         let (cells, start, end) =
-            select(ancestor.map(place), place(local), place(remote), || choose(Self::Item::Place));
+            select(ancestor.map(coverage), coverage(local), coverage(remote), || {
+                choose(Self::Item::Coverage)
+            });
         Self {
             cells: cells.to_vec(),
             start,

@@ -147,7 +147,7 @@ impl Queue {
     }
 
     pub(crate) fn run(&mut self, now_in_ms: u64, event: Event) {
-        self.handler.now_in_ms = now_in_ms;
+        self.handler.desk.now_in_ms = now_in_ms;
         self.events.push_back(event);
 
         while let Some(event) = self.events.pop_front() {
@@ -188,7 +188,7 @@ impl Queue {
             }
             Err(_) => {}
         }
-        self.handler.now_in_ms = now_in_ms;
+        self.handler.desk.now_in_ms = now_in_ms;
         let (events, commands) = self.handler.process_opened(opened);
         self.commands.extend(commands);
         for event in events {
@@ -404,7 +404,7 @@ mod tests {
     fn the_time_given_with_an_event_reaches_the_handler() {
         let mut queue = new_queue();
         queue.run(1_050, Event::Timeout(0));
-        assert_eq!(queue.handler.now_in_ms, 1_050);
+        assert_eq!(queue.handler.desk.now_in_ms, 1_050);
     }
 
     #[cfg(all(feature = "coc7th", not(feature = "calendar")))]

@@ -4,16 +4,15 @@ pub mod handler;
 pub mod import;
 pub mod page;
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
     fmt::Debug,
     iter::Iterator,
     marker::Copy,
-    option::Option::{None, Some},
-    primitive::{i64, str, u8, u32, u64},
-    result::Result::{self, Err, Ok},
+    option::Option::{self, None, Some},
+    primitive::{i64, str, u8, u32, u64, usize},
 };
 
 use arbitrary_int::{traits::Integer, u4, u5, u13};
@@ -21,26 +20,19 @@ use arbitrary_int::{traits::Integer, u4, u5, u13};
 use crate::{
     Language,
     bit::Zero,
-    calendar::appointment::{Appointment, Cell, Parent, Tag},
+    calendar::appointment::{Appointment, AppointmentItem, Cell, Parent, Tag, TagItem},
     event::store,
     file_store::FileStore,
     object::{
-        self, Conflict, Merged, ObjectError, Record,
-        dispute::{Choice, Dispute},
+        Kinds, Record, Rule,
+        dispute::{self, Choice, Describe, Dispute},
     },
-    parse, sync,
     time::{Day, Length, Month, Stamp, Unit, YEARS, Year, days_in_month},
 };
 
 pub const YEAR_DAY: (Unit, Unit) = (Unit::Year, Unit::Day);
 pub const MONTH_DAY: (Unit, Unit) = (Unit::Month, Unit::Day);
 pub const HOUR_MINUTE: (Unit, Unit) = (Unit::Hour, Unit::Minute);
-
-#[derive(Debug)]
-pub enum CalendarError {
-    Kind(u8),
-    Object(ObjectError),
-}
 
 crate::enumerate! {
     pub Kind(u8) {
@@ -52,55 +44,101 @@ crate::enumerate! {
     }
 }
 
+impl Kinds for Kind {
+    type Disputed = Disputed;
+
+    fn rule(self) -> Option<Rule> {
+        Some(match self {
+            Self::Tag => Rule::record::<Tag>(),
+            Self::Appointment => Rule::record::<Appointment>(),
+            Self::TagConflict => Rule::conflict::<Tag>(),
+            Self::AppointmentConflict => Rule::conflict::<Appointment>(),
+            Self::Other => return None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     Existing(u32),
     New(Vec<Cell>),
-    Disputed(Box<Disputed>),
+}
+
+impl Describe for Tag {
+    fn name(&self) -> &str {
+        &self.title
+    }
+
+    fn display(item: TagItem, language: Language) -> &'static str {
+        item.display(language)
+    }
+
+    fn describe(&self, item: TagItem, _: &impl FileStore, language: Language) -> String {
+        Tag::describe(self, item, language)
+    }
+}
+
+impl Describe for Appointment {
+    fn name(&self) -> &str {
+        &self.title
+    }
+
+    fn display(item: AppointmentItem, language: Language) -> &'static str {
+        item.display(language)
+    }
+
+    fn describe(
+        &self,
+        item: AppointmentItem,
+        store: &impl FileStore,
+        language: Language,
+    ) -> String {
+        let tags = store::list(store).unwrap_or_default();
+        Appointment::describe(self, item, &tags, language)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Disputed {
-    Tag(Dispute<Tag>),
+    Tag(Box<Dispute<Tag>>),
     Appointment(Box<Dispute<Appointment>>),
 }
 
-impl Disputed {
-    pub fn list(store: &impl FileStore) -> Vec<Self> {
-        let tags = Dispute::list(store).into_iter().map(Self::Tag);
-        let appointments = Dispute::list(store).into_iter().map(Box::new);
-        tags.chain(appointments.map(Self::Appointment)).collect()
+impl dispute::Disputed for Disputed {
+    fn list(store: &impl FileStore) -> Vec<Self> {
+        let tags = Dispute::list(store).into_iter().map(Box::new).map(Self::Tag);
+        let appointments = Dispute::list(store).into_iter().map(Box::new).map(Self::Appointment);
+        tags.chain(appointments).collect()
     }
 
-    pub fn settled(store: &impl FileStore) -> Vec<u32> {
+    fn settled(store: &impl FileStore) -> Vec<u32> {
         let mut settled = Dispute::<Tag>::settled(store);
         settled.extend(Dispute::<Appointment>::settled(store));
         settled
     }
 
-    pub fn title(&self) -> &str {
+    fn subject(&self) -> u32 {
         match self {
-            Self::Tag(dispute) => &dispute.current.title,
-            Self::Appointment(dispute) => &dispute.current.title,
+            Self::Tag(dispute) => dispute.subject(),
+            Self::Appointment(dispute) => dispute.subject(),
         }
     }
 
-    pub fn choices(&self, tags: &[Record<Tag>], language: Language) -> Vec<Choice> {
+    fn name(&self) -> &str {
         match self {
-            Self::Tag(dispute) => dispute.choices(
-                language,
-                |item| item.display(language),
-                |tag, item| tag.describe(item, language),
-            ),
-            Self::Appointment(dispute) => dispute.choices(
-                language,
-                |item| item.display(language),
-                |appointment, item| appointment.describe(item, tags, language),
-            ),
+            Self::Tag(dispute) => dispute.name(),
+            Self::Appointment(dispute) => dispute.name(),
         }
     }
 
-    pub fn resolve(&self, store: &mut impl FileStore, chosen: &[usize], now_in_ms: u64) {
+    fn choices(&self, store: &impl FileStore, language: Language) -> Vec<Choice> {
+        match self {
+            Self::Tag(dispute) => dispute.choices(store, language),
+            Self::Appointment(dispute) => dispute.choices(store, language),
+        }
+    }
+
+    fn resolve(&self, store: &mut impl FileStore, chosen: &[usize], now_in_ms: u64) {
         match self {
             Self::Tag(dispute) => dispute.resolve(store, chosen, now_in_ms),
             Self::Appointment(dispute) => dispute.resolve(store, chosen, now_in_ms),
@@ -113,48 +151,6 @@ pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
     tags.retain(|tag| tag.parent == parent);
     tags.sort_by_key(|tag| tag.position.wrapping_sub(1));
     tags
-}
-
-pub fn check(store: &impl FileStore) -> Result<(), CalendarError> {
-    for (id, bytes) in store.range(0, u32::MAX).filter(|(_, bytes)| !sync::is_state(bytes)) {
-        let decoded = match bytes.first().map(|&kind| Kind::from(kind)) {
-            Some(Kind::Tag) => parse::<Record<Tag>>(bytes).is_some(),
-            Some(Kind::Appointment) => parse::<Record<Appointment>>(bytes).is_some(),
-            Some(Kind::TagConflict) => parse::<Record<Conflict<Tag>>>(bytes).is_some(),
-            Some(Kind::AppointmentConflict) => {
-                parse::<Record<Conflict<Appointment>>>(bytes).is_some()
-            }
-            Some(Kind::Other) => return Err(CalendarError::Kind(bytes[0])),
-            None => false,
-        };
-        if !decoded {
-            return Err(CalendarError::Object(ObjectError::Decode(id)));
-        }
-    }
-    Ok(())
-}
-
-pub fn merge(
-    ancestor: Option<&[u8]>,
-    local: Option<&[u8]>,
-    remote: Option<&[u8]>,
-    now_in_ms: u64,
-) -> Result<Merged, CalendarError> {
-    let Some(bytes) = local.or(remote) else {
-        return Ok(Merged { record: None, conflict: None });
-    };
-    let Some(&kind) = bytes.first() else {
-        return Err(CalendarError::Object(ObjectError::Merge));
-    };
-    match Kind::from(kind) {
-        Kind::Tag => object::merge::<Tag>(ancestor, local, remote, now_in_ms),
-        Kind::Appointment => object::merge::<Appointment>(ancestor, local, remote, now_in_ms),
-        Kind::TagConflict | Kind::AppointmentConflict => {
-            Ok(Merged { record: local.and(remote).map(<[u8]>::to_vec), conflict: None })
-        }
-        Kind::Other => return Err(CalendarError::Kind(kind)),
-    }
-    .map_err(CalendarError::Object)
 }
 
 /// ```
@@ -216,14 +212,12 @@ mod tests {
     use super::*;
     use crate::{
         Output,
-        calendar::{
-            appointment::{AppointmentItem, Spatial, TagItem},
-            handler::Handler,
-            import::import,
-        },
+        calendar::{appointment::Spatial, handler::Handler, import::import},
+        desk::check,
         event::store::list,
         file_store::{MemoryHandles, MemoryStore},
-        object::Identifier,
+        object::{Conflict, Identifier, Merged, ObjectError, dispute},
+        parse,
         time::pack,
     };
 
@@ -239,6 +233,47 @@ mod tests {
 
     pub(super) fn sample() -> Vec<u8> {
         fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap()
+    }
+
+    #[test]
+    fn every_item_has_its_own_name_and_shows_its_edits() {
+        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let parents = [Parent::Location, Parent::Status, Parent::Type];
+        for (value, parent) in (1..).zip(parents) {
+            let mut tag = Record::new(Tag::new(parent, 0, parent.display(crate::Language::Ja)));
+            tag.head.set(Identifier([value; 16]));
+            store.encode(value.into(), &tag);
+        }
+        dispute::tests::every_item_has_its_own_name_and_shows_its_edits(
+            &store,
+            &Tag::new(Parent::Location, 0, "a"),
+            &TagItem::LIST[1..],
+            |tag, item| match item {
+                TagItem::Other => {}
+                TagItem::Parent => tag.parent = Parent::Type,
+                TagItem::Position => tag.position = 1,
+                TagItem::Title => tag.title = String::from("b"),
+            },
+        );
+        let cell = |spatial| Cell {
+            day:     pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+            spatial: Spatial(Identifier([spatial; 16])),
+        };
+        let appointment =
+            Appointment::new(&[cell(9)], at(9, 0), at(10, 0), "a", &[], Identifier::ZERO, "a");
+        dispute::tests::every_item_has_its_own_name_and_shows_its_edits(
+            &store,
+            &appointment,
+            &AppointmentItem::LIST[1..],
+            |appointment, item| match item {
+                AppointmentItem::Other => {}
+                AppointmentItem::Coverage => appointment.cells = vec![cell(1)],
+                AppointmentItem::Title => appointment.title = String::from("b"),
+                AppointmentItem::Types => appointment.types = vec![Identifier([3; 16])],
+                AppointmentItem::Status => appointment.status = Identifier([2; 16]),
+                AppointmentItem::Note => appointment.note = String::from("b"),
+            },
+        );
     }
 
     #[test]
@@ -331,29 +366,29 @@ mod tests {
     #[test]
     fn check_rejects_unknown_kinds_and_corrupt_records() {
         let mut store = imported();
-        assert!(check(&store).is_ok());
+        assert!(check::<Kind>(&store).is_ok());
         let unknown = store.issue_id();
         store.set(unknown, vec![9]);
-        assert!(matches!(check(&store), Err(CalendarError::Kind(9))));
+        assert!(matches!(check::<Kind>(&store), Err(ObjectError::Kind(9))));
         assert!(store.decode::<Record<Tag>>(unknown).is_none());
         for (bytes, kind) in [(Vec::from(*b"{"), Some(b'{')), (Vec::new(), None)] {
             let mut store = imported();
             store.set(1, bytes);
-            match (check(&store), kind) {
-                (Err(CalendarError::Kind(got)), Some(want)) => assert_eq!(got, want),
-                (Err(CalendarError::Object(ObjectError::Decode(1))), None) => {}
+            match (check::<Kind>(&store), kind) {
+                (Err(ObjectError::Kind(got)), Some(want)) => assert_eq!(got, want),
+                (Err(ObjectError::Decode(1)), None) => {}
                 (other, _) => panic!("{other:?}"),
             }
         }
         let mut store = imported();
         let truncated = store.get(1).unwrap()[..20].to_vec();
         store.set(1, truncated);
-        assert!(matches!(check(&store), Err(CalendarError::Object(ObjectError::Decode(1)))));
+        assert!(matches!(check::<Kind>(&store), Err(ObjectError::Decode(1))));
         assert!(matches!(list::<Tag>(&store), Err(ObjectError::Decode(1))));
         assert!(
             MemoryStore::new(MemoryHandles::new()).unwrap().range(0, u32::MAX).next().is_none()
         );
-        assert!(check(&MemoryStore::new(MemoryHandles::new()).unwrap()).is_ok());
+        assert!(check::<Kind>(&MemoryStore::new(MemoryHandles::new()).unwrap()).is_ok());
     }
 
     #[test]
@@ -387,9 +422,7 @@ mod tests {
             Appointment::new(&[valid, broken], at(9, 0), at(10, 0), "", &[], Identifier::ZERO, "");
         store.encode(id, &Record::new(appointment));
         assert!(store.decode::<Record<Appointment>>(id).is_none());
-        assert!(
-            matches!(check(&store), Err(CalendarError::Object(ObjectError::Decode(k))) if k == id)
-        );
+        assert!(matches!(check::<Kind>(&store), Err(ObjectError::Decode(k)) if k == id));
     }
 
     #[test]
@@ -464,7 +497,7 @@ mod tests {
         let [ancestor, local, remote] =
             [ancestor, local, remote].map(|record| record.map(Output::to_bytes));
         let merged =
-            merge(ancestor.as_deref(), local.as_deref(), remote.as_deref(), LATER).unwrap();
+            Kind::merge(ancestor.as_deref(), local.as_deref(), remote.as_deref(), LATER).unwrap();
         (
             merged.record.map(|bytes| parse(&bytes).unwrap()),
             merged
@@ -555,7 +588,7 @@ mod tests {
             record.to_bytes()
         };
         assert_eq!(
-            merge(Some(&tag(1, "a")), Some(&tag(2, "a")), Some(&tag(1, "b")), LATER).unwrap(),
+            Kind::merge(Some(&tag(1, "a")), Some(&tag(2, "a")), Some(&tag(1, "b")), LATER).unwrap(),
             Merged { record: Some(tag(2, "b")), conflict: None }
         );
     }
@@ -567,15 +600,12 @@ mod tests {
         let cut = &appointment[..appointment.len() - 1];
         for remote in [&tag[..], cut, &[]] {
             assert!(matches!(
-                merge(None, Some(&appointment), Some(remote), LATER),
-                Err(CalendarError::Object(ObjectError::Merge))
+                Kind::merge(None, Some(&appointment), Some(remote), LATER),
+                Err(ObjectError::Merge)
             ));
         }
-        assert!(matches!(merge(None, Some(&[9]), None, LATER), Err(CalendarError::Kind(9))));
-        assert!(matches!(
-            merge(None, Some(&[]), None, LATER),
-            Err(CalendarError::Object(ObjectError::Merge))
-        ));
+        assert!(matches!(Kind::merge(None, Some(&[9]), None, LATER), Err(ObjectError::Kind(9))));
+        assert!(matches!(Kind::merge(None, Some(&[]), None, LATER), Err(ObjectError::Merge)));
     }
 
     fn rewrite(record: &Record<Appointment>, now_in_ms: u64, day: i64) -> Record<Appointment> {
@@ -658,9 +688,9 @@ mod tests {
         let ancestor = booking();
         let (earlier, later) = (rewrite(&ancestor, EARLIER, 13), rewrite(&ancestor, LATER, 14));
         let bytes = [&ancestor, &earlier, &later].map(Output::to_bytes);
-        let merged = merge(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER).unwrap();
+        let merged = Kind::merge(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER).unwrap();
         let conflict = merged.conflict.unwrap();
-        let again = merge(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER).unwrap();
+        let again = Kind::merge(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER).unwrap();
         let identifier = |bytes: &[u8]| -> Identifier {
             parse::<Record<Conflict<Appointment>>>(bytes).unwrap().head.get()
         };
@@ -670,13 +700,13 @@ mod tests {
         let (subject, id) = (store.issue_id(), store.issue_id());
         store.set(subject, merged.record.unwrap());
         store.set(id, conflict.clone());
-        assert!(check(&store).is_ok());
+        assert!(check::<Kind>(&store).is_ok());
         assert_eq!(list::<Appointment>(&store).unwrap(), [later]);
         assert_eq!(list::<Conflict<Appointment>>(&store).unwrap().len(), 1);
         assert!(list::<Conflict<Tag>>(&store).unwrap().is_empty());
         for (local, remote) in [(Some(&conflict[..]), None), (None, Some(&conflict[..]))] {
             assert_eq!(
-                merge(None, local, remote, LATER).unwrap(),
+                Kind::merge(None, local, remote, LATER).unwrap(),
                 Merged { record: None, conflict: None }
             );
         }

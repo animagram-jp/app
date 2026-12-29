@@ -10,6 +10,7 @@ use core::{
 use crate::{
     ColorScheme, Language,
     calendar::grid::{AXES, Axis},
+    desk::Layout,
     host::dom::{Id, Tag},
     object::{self, Toast, ToastPart},
 };
@@ -142,6 +143,17 @@ pub enum Page {
     Submit,
     Delete,
     Toast(ToastPart),
+}
+
+impl Layout for Page {
+    const CONFLICT: Self = Self::Conflict;
+    const IMPORT: Self = Self::Import;
+    const RELOAD: Self = Self::Reload;
+    const UNLOCK: Self = Self::Unlock;
+
+    fn to_dom(self) -> Id {
+        Self::to_dom(self)
+    }
 }
 
 impl Page {

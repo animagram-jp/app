@@ -5,7 +5,7 @@ use core::{
     fmt::Debug,
     iter::Iterator,
     option::Option::{self, Some},
-    primitive::{str, u16, u32, u64, usize},
+    primitive::{bool, str, u16, u32, u64, usize},
 };
 
 use crate::{
@@ -29,6 +29,15 @@ pub fn display(language: Language) -> &'static str {
         Language::En(_) => "Conflict",
         Language::Ja => "競合",
     }
+}
+
+/// ```
+/// # use app::{Language, object::dispute};
+/// assert_eq!(dispute::mark("a", true, Language::Ja), "競合 a");
+/// assert_eq!(dispute::mark("a", false, Language::Ja), "a");
+/// ```
+pub fn mark(value: &str, disputed: bool, language: Language) -> String {
+    if disputed { format!("{} {value}", display(language)) } else { String::from(value) }
 }
 
 /// ```
@@ -59,6 +68,7 @@ pub struct Choice {
 }
 
 impl Choice {
+    pub const COUNT: u16 = 8;
     const SIDES: [Side; 2] = [Side::Local, Side::Remote];
 
     fn path<const DL_NUMBER: u16>(tail: &[(Tag, u16)]) -> Id {
@@ -96,17 +106,13 @@ impl Choice {
         Self::path::<DL_NUMBER>(&[(Tag::Dd, n), (Tag::Fieldset, 0), label, (Tag::Span, 0)])
     }
 
-    pub fn reveal<const DL_NUMBER: u16>(
-        choices: &[Self],
-        maximum: u16,
-        language: Language,
-    ) -> Vec<Command> {
+    pub fn reveal<const DL_NUMBER: u16>(choices: &[Self], language: Language) -> Vec<Command> {
         let set = |id: Id, attribute| Command::SetAttribute { id, attribute, value: String::new() };
         let mut commands = vec![Command::RemoveAttribute {
             id:        Self::path::<DL_NUMBER>(&[]),
             attribute: Attribute::Hidden,
         }];
-        for (n, choice) in (1..=maximum).zip(choices) {
+        for (n, choice) in (1..=Self::COUNT).zip(choices) {
             commands.push(Command::SetText {
                 id:    Self::to_name::<DL_NUMBER>(n),
                 value: choice.name.clone(),
@@ -129,7 +135,7 @@ impl Choice {
                 .map(|(id, attribute)| Command::RemoveAttribute { id, attribute }),
             );
         }
-        for n in (1..=maximum).skip(choices.len()) {
+        for n in (1..=Self::COUNT).skip(choices.len()) {
             commands.extend([
                 set(Self::to_name::<DL_NUMBER>(n), Attribute::Hidden),
                 set(Self::to_row::<DL_NUMBER>(n), Attribute::Hidden),
@@ -138,8 +144,8 @@ impl Choice {
         commands
     }
 
-    pub fn conceal<const DL_NUMBER: u16>(maximum: u16) -> Vec<Command> {
-        (1..=maximum)
+    pub fn conceal<const DL_NUMBER: u16>() -> Vec<Command> {
+        (1..=Self::COUNT)
             .flat_map(|n| {
                 let row = Self::to_dom::<DL_NUMBER>(n);
                 [
@@ -188,6 +194,21 @@ impl Choice {
     }
 }
 
+pub trait Describe: Merge {
+    fn name(&self) -> &str;
+    fn display(item: Self::Item, language: Language) -> &'static str;
+    fn describe(&self, item: Self::Item, store: &impl FileStore, language: Language) -> String;
+}
+
+pub trait Disputed: Sized + PartialEq {
+    fn list(store: &impl FileStore) -> Vec<Self>;
+    fn settled(store: &impl FileStore) -> Vec<u32>;
+    fn subject(&self) -> u32;
+    fn name(&self) -> &str;
+    fn choices(&self, store: &impl FileStore, language: Language) -> Vec<Choice>;
+    fn resolve(&self, store: &mut impl FileStore, chosen: &[usize], now_in_ms: u64);
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dispute<B: Merge> {
     pub id:       u32,
@@ -195,39 +216,47 @@ pub struct Dispute<B: Merge> {
     pub conflict: Conflict<B>,
     pub current:  Record<B>,
     pub items:    Vec<B::Item>,
+    pub rest:     Vec<B::Item>,
 }
 
-impl<B: Merge> Dispute<B> {
+impl<B: Describe> Dispute<B> {
     fn find(store: &impl FileStore, id: u32) -> Option<Self> {
         let conflict = store.decode::<Record<Conflict<B>>>(id)?.body;
         let (subject, _) = store.range(0, u32::MAX).find(|(_, bytes)| {
             Record::<B>::matches(bytes) && identify(bytes) == Some(conflict.subject)
         })?;
         let current = store.decode::<Record<B>>(subject)?;
-        let items = conflict.differences(&current);
+        let mut items = conflict.differences(&current);
+        let rest = items.split_off(items.len().min(usize::from(Choice::COUNT)));
         (conflict.alternative.is_none() || !items.is_empty()).then_some(Self {
             id,
             subject,
             conflict,
             current,
             items,
+            rest,
         })
     }
+}
 
-    pub fn list(store: &impl FileStore) -> Vec<Self> {
+impl<B: Describe> Disputed for Dispute<B> {
+    fn list(store: &impl FileStore) -> Vec<Self> {
         store::ids::<Conflict<B>>(store).filter_map(|id| Self::find(store, id)).collect()
     }
 
-    pub fn settled(store: &impl FileStore) -> Vec<u32> {
+    fn settled(store: &impl FileStore) -> Vec<u32> {
         store::ids::<Conflict<B>>(store).filter(|&id| Self::find(store, id).is_none()).collect()
     }
 
-    pub fn choices(
-        &self,
-        language: Language,
-        name: impl Fn(B::Item) -> &'static str,
-        describe: impl Fn(&B, B::Item) -> String,
-    ) -> Vec<Choice> {
+    fn subject(&self) -> u32 {
+        self.subject
+    }
+
+    fn name(&self) -> &str {
+        self.current.name()
+    }
+
+    fn choices(&self, store: &impl FileStore, language: Language) -> Vec<Choice> {
         let Some(alternative) = &self.conflict.alternative else {
             let (name, values) = match language {
                 Language::En(_) => ("Deletion", ["Keep", "Delete"]),
@@ -238,13 +267,14 @@ impl<B: Merge> Dispute<B> {
         self.items
             .iter()
             .map(|&item| Choice {
-                name:   String::from(name(item)),
-                values: [&self.current, alternative].map(|record| describe(record, item)),
+                name:   String::from(B::display(item, language)),
+                values: [&self.current, alternative]
+                    .map(|record| record.describe(item, store, language)),
             })
             .collect()
     }
 
-    pub fn resolve(&self, store: &mut impl FileStore, chosen: &[usize], now_in_ms: u64) {
+    fn resolve(&self, store: &mut impl FileStore, chosen: &[usize], now_in_ms: u64) {
         let items: Vec<B::Item> =
             chosen.iter().filter_map(|&row| self.items.get(row).copied()).collect();
         if self.conflict.alternative.is_none() {
@@ -259,6 +289,41 @@ impl<B: Merge> Dispute<B> {
             record.head.touch(now_in_ms);
             store.encode(self.subject, &record);
         }
-        store.delete(self.id);
+        match store.decode::<Record<Conflict<B>>>(self.id) {
+            Some(mut record) if !self.rest.is_empty() => {
+                record.items = self.rest.clone();
+                record.head.touch(now_in_ms);
+                store.encode(self.id, &record);
+            }
+            _ => store.delete(self.id),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use alloc::collections::BTreeSet;
+
+    use super::*;
+    use crate::En;
+
+    pub(crate) fn every_item_has_its_own_name_and_shows_its_edits<B: Describe + Clone>(
+        store: &impl FileStore,
+        body: &B,
+        items: &[B::Item],
+        rewrite: impl Fn(&mut B, B::Item),
+    ) {
+        for language in [Language::Ja, Language::En(En::Gb)] {
+            let names: BTreeSet<&str> =
+                items.iter().map(|&item| B::display(item, language)).collect();
+            assert_eq!(names.len(), items.len());
+            assert!(!names.contains(""));
+            for &item in items {
+                let mut edited = body.clone();
+                rewrite(&mut edited, item);
+                let texts = [body, &edited].map(|body| body.describe(item, store, language));
+                assert_ne!(texts[0], texts[1], "{}", B::display(item, language));
+            }
+        }
     }
 }

@@ -98,31 +98,6 @@
     inline-size: 8rem;
 }
 
-#dialog_dl > dd:has(> fieldset:not([hidden])) > :not(fieldset) {
-    display: none;
-}
-
-#dialog_dl > dd > fieldset > label {
-    align-items:     baseline;
-    display:         flex;
-    gap:             var(--border-radius);
-    justify-content: flex-start;
-
-    & > span {
-        min-inline-size: 0;
-        overflow-wrap:   anywhere;
-        white-space:     pre-wrap;
-    }
-}
-
-#dialog_output:empty {
-    display: none;
-}
-
-#dialog_dl:has(> dd > fieldset:not([hidden])) ~ #dialog_output {
-    border-color: var(--color-ink-mix);
-}
-
 #header_label-1 {
     color:       var(--color-emphasis-ink);
     display:     inline-grid;

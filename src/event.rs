@@ -190,6 +190,176 @@ impl Keyring {
     pub fn session(&self) -> Option<&Session> {
         self.session.as_ref()
     }
+
+    pub fn unlock(&mut self, form: &Form) -> Result<Vec<Command>, Error> {
+        if form.password.is_empty() && !form.create {
+            *self = Self { unlocked: None, session: None, ceremony: Some(Ceremony::Issue) };
+            return Ok(vec![get_credential(Vec::new())]);
+        }
+        let email = credential::normalize(&form.email).map_err(Error::Credential)?;
+        let stretch = credential::stretch(&email, &form.password).map_err(Error::Credential)?;
+        let identity = email.as_bytes().to_vec();
+        *self = Self {
+            unlocked: Some(Unlocked::new(PROTOCOL, email, identity, &stretch)),
+            session:  None,
+            ceremony: Some(Ceremony::Add),
+        };
+        Ok(if form.create { self.register() } else { self.login() })
+    }
+
+    pub fn lock(&mut self) -> Vec<Command> {
+        match mem::replace(self, Self::LOCKED).session {
+            Some(_) => vec![session_fetch(LOGOUT_REQUEST, Method::Delete, Vec::new())],
+            None => vec![],
+        }
+    }
+
+    pub fn renew(&mut self) -> Vec<Command> {
+        if self.session.take().is_some() {
+            self.ceremony = None;
+        }
+        self.login()
+    }
+
+    fn login(&self) -> Vec<Command> {
+        let Some(unlocked) = &self.unlocked else {
+            return vec![];
+        };
+        let mut body = Vec::new();
+        write_credential(unlocked, &mut body);
+        vec![session_fetch(LOGIN_REQUEST, Method::Put, body)]
+    }
+
+    fn register(&self) -> Vec<Command> {
+        let Some(unlocked) = &self.unlocked else {
+            return vec![];
+        };
+        let wrapped_root = match vault::generate_root()
+            .and_then(|root| vault::wrap_root(&unlocked.wrap_key, &root))
+        {
+            Ok(wrapped_root) => wrapped_root,
+            Err(error) => return vec![Command::Error { error: Error::Vault(error) }],
+        };
+        let mut body = Vec::new();
+        write_credential(unlocked, &mut body);
+        wrapped_root.as_slice().encode(&mut body);
+        vec![Command::Fetch {
+            request: REGISTER_REQUEST,
+            method: Method::Put,
+            path: String::from(ACCOUNT_PATH),
+            body,
+        }]
+    }
+
+    fn wrap(&self, identity: Vec<u8>, stretch: &Key) -> Vec<Command> {
+        let Some(session) = &self.session else {
+            return vec![];
+        };
+        let passkey = Unlocked::new(PASSKEY_PROTOCOL, String::new(), identity, stretch);
+        let wrapped_root = match vault::wrap_root(&passkey.wrap_key, session.root()) {
+            Ok(wrapped_root) => wrapped_root,
+            Err(error) => return vec![Command::Error { error: Error::Vault(error) }],
+        };
+        let mut body = Vec::new();
+        write_credential(&passkey, &mut body);
+        wrapped_root.as_slice().encode(&mut body);
+        vec![Command::Fetch {
+            request: WRAPPER_REQUEST,
+            method: Method::Put,
+            path: String::from(WRAPPER_PATH),
+            body,
+        }]
+    }
+
+    fn abandon(
+        &mut self,
+        ceremony: &Ceremony,
+        error: CredentialError,
+    ) -> (Option<Login>, Vec<Command>) {
+        let commands = vec![Command::Error { error: Error::Credential(error) }];
+        match ceremony {
+            Ceremony::Add => (None, commands),
+            Ceremony::Issue => {
+                *self = Self::LOCKED;
+                (Some(Login::Abandoned), commands)
+            }
+        }
+    }
+
+    fn process_credential(&mut self, response: &Response) -> (Option<Login>, Vec<Command>) {
+        let Some(ceremony) = self.ceremony.take() else {
+            return (None, vec![]);
+        };
+        if response.status != STATUS_OK {
+            let name = String::from_utf8_lossy(&response.body).into_owned();
+            return self.abandon(&ceremony, CredentialError::Ceremony(name));
+        }
+        let Some((identity, output)) = read_credential(&response.body) else {
+            return self.abandon(&ceremony, CredentialError::Output(response.body.len()));
+        };
+        if output.is_empty() && response.request == CREATE_CREDENTIAL_REQUEST {
+            self.ceremony = Some(ceremony);
+            return (None, vec![get_credential(vec![identity])]);
+        }
+        let Ok(output) = <[u8; KEY_LENGTH]>::try_from(output) else {
+            return self.abandon(&ceremony, CredentialError::Output(output.len()));
+        };
+        let stretch = credential::extract(&output);
+        match ceremony {
+            Ceremony::Issue => {
+                let unlocked = Unlocked::new(PASSKEY_PROTOCOL, String::new(), identity, &stretch);
+                *self = Self { unlocked: Some(unlocked), session: None, ceremony: None };
+                (None, self.login())
+            }
+            Ceremony::Add => (None, self.wrap(identity, &stretch)),
+        }
+    }
+
+    pub fn process_session(&mut self, response: &Response) -> (Option<Login>, Vec<Command>) {
+        match response.request {
+            REGISTER_REQUEST => {
+                return match response.status {
+                    STATUS_CREATED | STATUS_CONFLICT => (None, self.login()),
+                    _ => (self.is_unlocked().then_some(Login::Unregistered), vec![]),
+                };
+            }
+            CREATE_CREDENTIAL_REQUEST | GET_CREDENTIAL_REQUEST => {
+                return self.process_credential(response);
+            }
+            LOGIN_REQUEST => {}
+            _ => return (None, vec![]),
+        }
+        let Some(unlocked) = &self.unlocked else {
+            return match response.status {
+                STATUS_OK => {
+                    (None, vec![session_fetch(LOGOUT_REQUEST, Method::Delete, Vec::new())])
+                }
+                _ => (None, vec![]),
+            };
+        };
+        match response.status {
+            STATUS_OK => {}
+            STATUS_UNAUTHORIZED => return (Some(Login::Refused), vec![]),
+            _ => return (Some(Login::Unreachable), vec![]),
+        }
+        match read_session(&response.body, &unlocked.wrap_key) {
+            Ok(session) => {
+                self.session = Some(session);
+                let mut commands = vec![];
+                if matches!(self.ceremony, Some(Ceremony::Add)) {
+                    commands.push(match create_credential(unlocked.email.clone()) {
+                        Ok(command) => command,
+                        Err(error) => {
+                            self.ceremony = None;
+                            Command::Error { error }
+                        }
+                    });
+                }
+                (Some(Login::Accepted), commands)
+            }
+            Err(error) => (Some(Login::Abandoned), vec![Command::Error { error }]),
+        }
+    }
 }
 
 #[cfg(feature = "vault")]
@@ -276,8 +446,46 @@ impl Login {
     }
 }
 
+#[cfg(feature = "vault")]
+pub trait Keeper<S: FileStore> {
+    fn close(&self);
+    fn editing(&self) -> bool;
+    fn refresh(&mut self) -> bool;
+    fn draw_conflict(&self) -> Vec<Command>;
+    fn resume(&mut self) -> (Vec<Event>, Vec<Command>);
+    fn held(&mut self) -> Option<Vec<u8>>;
+    fn process_file(&mut self, request: u32, event: FileEvent) -> Result<Vec<u8>, Vec<Command>>;
+    fn process_visibility(
+        &mut self,
+        state: VisibilityState,
+        editing: bool,
+    ) -> (Vec<Event>, Vec<Command>);
+    fn process_timeout(&mut self, request: u32, editing: bool) -> (Vec<Event>, Vec<Command>);
+    fn process_response(
+        &mut self,
+        response: &Response,
+        editing: bool,
+    ) -> (Vec<Event>, Vec<Command>);
+    fn process_session(&mut self, response: &Response, editing: bool)
+    -> (Vec<Event>, Vec<Command>);
+    fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>);
+    fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>);
+    fn process_attached(&mut self, editing: bool) -> (Vec<Event>, Vec<Command>);
+}
+
+#[cfg(feature = "vault")]
 pub trait Handler: Sized {
     type Store: FileStore;
+    type Desk: Keeper<Self::Store>;
+
+    fn desk(&mut self) -> &mut Self::Desk;
+    fn redraw(&mut self) -> Vec<Command>;
+    fn import(&mut self, body: &[u8]) -> Vec<Command>;
+
+    fn editing(&self) -> bool {
+        false
+    }
+
     fn find(
         identifier: file_store::Identifier,
     ) -> impl Future<Output = Result<file_store::Identifier, FileStoreError>>
@@ -331,7 +539,11 @@ pub trait Handler: Sized {
         query: String,
     ) -> impl Future<Output = Self>;
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>);
-    fn close(&self) -> Vec<Command>;
+    fn close(&mut self) -> Vec<Command> {
+        self.desk().close();
+        vec![]
+    }
+
     fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>);
 
     fn process_gesture(
@@ -350,8 +562,9 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
-    fn process_visibility(&mut self, _state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
+    fn process_visibility(&mut self, state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
+        let editing = self.editing();
+        self.desk().process_visibility(state, editing)
     }
 
     fn process_fullscreen(&mut self, _event: FullscreenEvent) -> (Vec<Event>, Vec<Command>) {
@@ -365,32 +578,56 @@ pub trait Handler: Sized {
         (vec![], vec![])
     }
 
-    fn process_file(&mut self, _request: u32, _event: FileEvent) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
+    fn process_file(&mut self, request: u32, event: FileEvent) -> (Vec<Event>, Vec<Command>) {
+        let commands = match self.desk().process_file(request, event) {
+            Ok(bytes) => self.import(&bytes),
+            Err(commands) => commands,
+        };
+        (vec![], commands)
     }
 
-    fn process_timeout(&mut self, _request: u32) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
+    fn process_timeout(&mut self, request: u32) -> (Vec<Event>, Vec<Command>) {
+        let editing = self.editing();
+        self.desk().process_timeout(request, editing)
     }
 
-    fn process_response(&mut self, _response: &Response) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
+    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
+        let editing = self.editing();
+        self.desk().process_response(response, editing)
+    }
+
+    fn process_session(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
+        let editing = self.editing();
+        self.desk().process_session(response, editing)
     }
 
     fn resume(&mut self) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
+        if self.editing() || self.desk().editing() {
+            return (vec![], vec![]);
+        }
+        let (events, mut commands) = self.desk().resume();
+        if self.desk().refresh() {
+            commands.extend(self.redraw());
+            commands.extend(self.desk().draw_conflict());
+        }
+        (events, commands)
     }
 
     fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
+        self.desk().process_lost()
     }
 
-    fn process_opened(&mut self, _opened: Opened<Self::Store>) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
+    fn process_opened(&mut self, opened: Opened<Self::Store>) -> (Vec<Event>, Vec<Command>) {
+        self.desk().process_opened(opened)
     }
 
     fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
+        let held = self.desk().held();
+        let mut commands = held.map(|bytes| self.import(&bytes)).unwrap_or_default();
+        let editing = self.editing();
+        let (events, attached) = self.desk().process_attached(editing);
+        commands.extend(attached);
+        (events, commands)
     }
 
     fn process_persistent(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -408,198 +645,171 @@ pub trait Handler: Sized {
     ) -> (Vec<Event>, Vec<Command>) {
         (vec![], vec![])
     }
+}
 
-    #[cfg(feature = "vault")]
-    fn keyring(&mut self) -> &mut Keyring;
+#[cfg(all(test, feature = "vault"))]
+mod keyring_tests {
+    use alloc::{string::String, vec, vec::Vec};
 
-    #[cfg(feature = "vault")]
-    fn unlock(&mut self, form: &Form) -> Result<Vec<Command>, Error> {
-        if form.password.is_empty() && !form.create {
-            *self.keyring() =
-                Keyring { unlocked: None, session: None, ceremony: Some(Ceremony::Issue) };
-            return Ok(vec![get_credential(Vec::new())]);
-        }
-        let email = credential::normalize(&form.email).map_err(Error::Credential)?;
-        let stretch = credential::stretch(&email, &form.password).map_err(Error::Credential)?;
-        let identity = email.as_bytes().to_vec();
-        *self.keyring() = Keyring {
-            unlocked: Some(Unlocked::new(PROTOCOL, email, identity, &stretch)),
-            session:  None,
-            ceremony: Some(Ceremony::Add),
-        };
-        Ok(if form.create { self.register() } else { self.login() })
-    }
+    use super::*;
+    use crate::{Input, Output, credential, object::Identifier, vault};
 
-    #[cfg(feature = "vault")]
-    fn lock(&mut self) -> Vec<Command> {
-        match mem::replace(self.keyring(), Keyring::LOCKED).session {
-            Some(_) => vec![session_fetch(LOGOUT_REQUEST, Method::Delete, Vec::new())],
-            None => vec![],
-        }
-    }
-
-    #[cfg(feature = "vault")]
-    fn login(&mut self) -> Vec<Command> {
-        let Some(unlocked) = &self.keyring().unlocked else {
-            return vec![];
-        };
-        let mut body = Vec::new();
-        write_credential(unlocked, &mut body);
-        vec![session_fetch(LOGIN_REQUEST, Method::Put, body)]
-    }
-
-    #[cfg(feature = "vault")]
-    fn renew(&mut self) -> Vec<Command> {
-        let keyring = self.keyring();
-        if keyring.session.take().is_some() {
-            keyring.ceremony = None;
-        }
-        self.login()
-    }
-
-    #[cfg(feature = "vault")]
-    fn process_login(&mut self, _login: Login) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    #[cfg(feature = "vault")]
-    fn register(&mut self) -> Vec<Command> {
-        let Some(unlocked) = &self.keyring().unlocked else {
-            return vec![];
-        };
-        let wrapped_root = match vault::generate_root()
-            .and_then(|root| vault::wrap_root(&unlocked.wrap_key, &root))
-        {
-            Ok(wrapped_root) => wrapped_root,
-            Err(error) => return vec![Command::Error { error: Error::Vault(error) }],
-        };
-        let mut body = Vec::new();
-        write_credential(unlocked, &mut body);
-        wrapped_root.as_slice().encode(&mut body);
-        vec![Command::Fetch {
-            request: REGISTER_REQUEST,
-            method: Method::Put,
-            path: String::from(ACCOUNT_PATH),
-            body,
-        }]
-    }
-
-    #[cfg(feature = "vault")]
-    fn wrap(&mut self, identity: Vec<u8>, stretch: &Key) -> Vec<Command> {
-        let Some(session) = &self.keyring().session else {
-            return vec![];
-        };
-        let passkey = Unlocked::new(PASSKEY_PROTOCOL, String::new(), identity, stretch);
-        let wrapped_root = match vault::wrap_root(&passkey.wrap_key, session.root()) {
-            Ok(wrapped_root) => wrapped_root,
-            Err(error) => return vec![Command::Error { error: Error::Vault(error) }],
-        };
-        let mut body = Vec::new();
-        write_credential(&passkey, &mut body);
-        wrapped_root.as_slice().encode(&mut body);
-        vec![Command::Fetch {
-            request: WRAPPER_REQUEST,
-            method: Method::Put,
-            path: String::from(WRAPPER_PATH),
-            body,
-        }]
-    }
-
-    #[cfg(feature = "vault")]
-    fn process_credential(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
-        let keyring = self.keyring();
-        let Some(ceremony) = keyring.ceremony.take() else {
-            return (vec![], vec![]);
-        };
-        let failure = |handler: &mut Self, ceremony: &Ceremony, error: CredentialError| {
-            let mut commands = vec![Command::Error { error: Error::Credential(error) }];
-            if matches!(ceremony, Ceremony::Add) {
-                return (vec![], commands);
-            }
-            *handler.keyring() = Keyring::LOCKED;
-            let (events, abandoned) = handler.process_login(Login::Abandoned);
-            commands.extend(abandoned);
-            (events, commands)
-        };
-        if response.status != STATUS_OK {
-            let name = String::from_utf8_lossy(&response.body).into_owned();
-            return failure(self, &ceremony, CredentialError::Ceremony(name));
-        }
-        let Some((identity, output)) = read_credential(&response.body) else {
-            return failure(self, &ceremony, CredentialError::Output(response.body.len()));
-        };
-        if output.is_empty() && response.request == CREATE_CREDENTIAL_REQUEST {
-            keyring.ceremony = Some(ceremony);
-            return (vec![], vec![get_credential(vec![identity])]);
-        }
-        let Ok(output) = <[u8; KEY_LENGTH]>::try_from(output) else {
-            return failure(self, &ceremony, CredentialError::Output(output.len()));
-        };
+    #[test]
+    fn a_password_activates_and_a_passkey_wraps_its_root_for_a_later_login() {
+        let identity = vec![5u8; 16];
+        let output = [6u8; credential::KEY_LENGTH];
         let stretch = credential::extract(&output);
-        match ceremony {
-            Ceremony::Issue => {
-                let unlocked = Unlocked::new(PASSKEY_PROTOCOL, String::new(), identity, &stretch);
-                *keyring = Keyring { unlocked: Some(unlocked), session: None, ceremony: None };
-                (vec![], self.login())
-            }
-            Ceremony::Add => (vec![], self.wrap(identity, &stretch)),
-        }
-    }
-
-    #[cfg(feature = "vault")]
-    fn process_session(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
-        match response.request {
-            REGISTER_REQUEST => {
-                return match response.status {
-                    STATUS_CREATED | STATUS_CONFLICT => (vec![], self.login()),
-                    _ if self.keyring().is_unlocked() => self.process_login(Login::Unregistered),
-                    _ => (vec![], vec![]),
-                };
-            }
-            CREATE_CREDENTIAL_REQUEST | GET_CREDENTIAL_REQUEST => {
-                return self.process_credential(response);
-            }
-            LOGIN_REQUEST => {}
-            _ => return (vec![], vec![]),
-        }
-        let keyring = self.keyring();
-        let Some(unlocked) = &keyring.unlocked else {
-            return match response.status {
-                STATUS_OK => {
-                    (vec![], vec![session_fetch(LOGOUT_REQUEST, Method::Delete, Vec::new())])
-                }
-                _ => (vec![], vec![]),
-            };
+        let authentication_key = credential::authentication_key(&stretch);
+        let wrap_key = credential::wrap_key(&stretch);
+        let credential_body = |output: &[u8]| {
+            let mut body = Vec::new();
+            identity.as_slice().encode(&mut body);
+            output.encode(&mut body);
+            body
         };
-        match response.status {
-            STATUS_OK => {}
-            STATUS_UNAUTHORIZED => return self.process_login(Login::Refused),
-            _ => return self.process_login(Login::Unreachable),
+        let respond = |keyring: &mut Keyring, request: u32, status: u16, body: Vec<u8>| {
+            keyring.process_session(&Response { request, status, body }).1
+        };
+        let submit =
+            |keyring: &mut Keyring, query: &str| keyring.unlock(&Form::from(query)).unwrap();
+        let session_body = |wrap_key: &credential::Key, root: &vault::Root| {
+            let mut body = Vec::new();
+            Identifier([3; 16]).encode(&mut body);
+            1u16.encode(&mut body);
+            9u64.encode(&mut body);
+            vault::wrap_root(wrap_key, root).unwrap().encode(&mut body);
+            body
+        };
+
+        let mut keyring = Keyring::LOCKED;
+        assert!(matches!(
+            keyring.unlock(&Form::from("create=on&email=a%40example.jp")),
+            Err(Error::Credential(credential::CredentialError::Password))
+        ));
+        assert!(!keyring.is_unlocked());
+
+        let password = credential::stretch("a@example.jp", "passphrase").unwrap();
+        for status in [201, 409] {
+            let mut keyring = Keyring::LOCKED;
+            let commands =
+                submit(&mut keyring, "create=on&email=a%40example.jp&password=passphrase");
+            let Some(Command::Fetch { request: REGISTER_REQUEST, body, .. }) = commands.last()
+            else {
+                panic!("{commands:?}");
+            };
+            let mut rest = body.as_slice();
+            assert_eq!(u8::decode(&mut rest), Some(credential::PROTOCOL));
+            assert_eq!(<&str>::decode(&mut rest), Some("a@example.jp"));
+            assert_eq!(
+                <credential::Key>::decode(&mut rest),
+                Some(credential::authentication_key(&password))
+            );
+            assert!(
+                vault::unwrap_root(
+                    &credential::wrap_key(&password),
+                    <&[u8]>::decode(&mut rest).unwrap()
+                )
+                .is_ok()
+            );
+            assert!(rest.is_empty());
+            assert!(matches!(
+                respond(&mut keyring, REGISTER_REQUEST, status, Vec::new()).as_slice(),
+                [Command::Fetch { request: LOGIN_REQUEST, .. }]
+            ));
         }
-        match read_session(&response.body, &unlocked.wrap_key) {
-            Ok(session) => {
-                keyring.session = Some(session);
-                let name =
-                    matches!(keyring.ceremony, Some(Ceremony::Add)).then(|| unlocked.email.clone());
-                let (events, mut commands) = self.process_login(Login::Accepted);
-                if let Some(name) = name {
-                    commands.push(match create_credential(name) {
-                        Ok(command) => command,
-                        Err(error) => {
-                            self.keyring().ceremony = None;
-                            Command::Error { error }
-                        }
-                    });
-                }
-                (events, commands)
-            }
-            Err(error) => {
-                let (events, abandoned) = self.process_login(Login::Abandoned);
-                let mut commands = vec![Command::Error { error }];
-                commands.extend(abandoned);
-                (events, commands)
-            }
-        }
+        let mut keyring = Keyring::LOCKED;
+        submit(&mut keyring, "create=on&email=a%40example.jp&password=passphrase");
+        assert!(respond(&mut keyring, REGISTER_REQUEST, 403, Vec::new()).is_empty());
+
+        let mut login = Vec::new();
+        credential::PASSKEY_PROTOCOL.encode(&mut login);
+        identity.as_slice().encode(&mut login);
+        authentication_key.encode(&mut login);
+        let root = vault::Root {
+            generation: vault::FIRST_GENERATION,
+            key:        [8u8; credential::KEY_LENGTH],
+        };
+        let mut keyring = Keyring::LOCKED;
+        let commands = submit(&mut keyring, "email=");
+        assert_eq!(
+            commands.last(),
+            Some(&Command::GetCredential {
+                request: GET_CREDENTIAL_REQUEST,
+                allow:   Vec::new(),
+                salt:    credential::PRF_SALT.to_vec(),
+            })
+        );
+        assert!(keyring.is_unlocked());
+        assert_eq!(
+            respond(&mut keyring, GET_CREDENTIAL_REQUEST, 200, credential_body(&output)),
+            [Command::Fetch {
+                request: LOGIN_REQUEST,
+                method:  Method::Put,
+                path:    String::from("/api/v1/session"),
+                body:    login,
+            }]
+        );
+        assert!(
+            respond(&mut keyring, LOGIN_REQUEST, 200, session_body(&wrap_key, &root)).is_empty()
+        );
+        assert_eq!(keyring.session().map(|s| *s.root()), Some(root));
+        let mut keyring = Keyring::LOCKED;
+        submit(&mut keyring, "email=");
+        assert!(matches!(
+            respond(&mut keyring, GET_CREDENTIAL_REQUEST, 0, b"NotAllowedError".to_vec()).as_slice(),
+            [Command::Error { error: Error::Credential(credential::CredentialError::Ceremony(name)) }]
+                if name == "NotAllowedError"
+        ));
+        assert!(!keyring.is_unlocked());
+        submit(&mut keyring, "email=");
+        assert!(matches!(
+            respond(&mut keyring, GET_CREDENTIAL_REQUEST, 200, credential_body(&[])).as_slice(),
+            [Command::Error { error: Error::Credential(credential::CredentialError::Output(0)) }]
+        ));
+        assert!(!keyring.is_unlocked());
+
+        let mut keyring = Keyring::LOCKED;
+        let commands = submit(&mut keyring, "email=a%40example.jp&password=passphrase");
+        assert!(matches!(commands.last(), Some(Command::Fetch { request: LOGIN_REQUEST, .. })));
+        let root = vault::Root {
+            generation: vault::FIRST_GENERATION,
+            key:        [7u8; credential::KEY_LENGTH],
+        };
+        let commands = respond(
+            &mut keyring,
+            LOGIN_REQUEST,
+            200,
+            session_body(&credential::wrap_key(&password), &root),
+        );
+        let [Command::CreateCredential { request: CREATE_CREDENTIAL_REQUEST, user, name, salt }] =
+            commands.as_slice()
+        else {
+            panic!("{commands:?}");
+        };
+        assert_eq!((user.len(), name.as_str()), (16, "a@example.jp"));
+        assert_eq!(salt, credential::PRF_SALT);
+        assert_eq!(
+            respond(&mut keyring, CREATE_CREDENTIAL_REQUEST, 200, credential_body(&[])),
+            [Command::GetCredential {
+                request: GET_CREDENTIAL_REQUEST,
+                allow:   vec![identity.clone()],
+                salt:    credential::PRF_SALT.to_vec(),
+            }]
+        );
+        let commands = respond(&mut keyring, GET_CREDENTIAL_REQUEST, 200, credential_body(&output));
+        let [Command::Fetch { request: WRAPPER_REQUEST, method: Method::Put, path, body }] =
+            commands.as_slice()
+        else {
+            panic!("{commands:?}");
+        };
+        assert_eq!(path, "/api/v1/account/wrapper");
+        let mut rest = body.as_slice();
+        assert_eq!(u8::decode(&mut rest), Some(credential::PASSKEY_PROTOCOL));
+        assert_eq!(<&[u8]>::decode(&mut rest), Some(identity.as_slice()));
+        assert_eq!(<credential::Key>::decode(&mut rest), Some(authentication_key));
+        assert_eq!(vault::unwrap_root(&wrap_key, <&[u8]>::decode(&mut rest).unwrap()), Ok(root));
+        assert!(rest.is_empty());
+        assert_eq!(keyring.session().map(|s| *s.root()), Some(root));
     }
 }
 

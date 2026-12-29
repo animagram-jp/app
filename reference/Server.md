@@ -215,7 +215,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 ## 端末側
 
-`src/sync.rs`の`Replica`が、store1つ分の同期を行う。`FileStore`とアプリの型に依存しない部分だけを持ち、calendarとcoc7thで共通に使う。handlerとの間は`Link`が受け持つ([画面への接続](#画面への接続))。両アプリのhandlerはまだ`Link`を使っていない。
+`src/sync.rs`の`Replica`が、store1つ分の同期を行う。`FileStore`とアプリの型に依存しない部分だけを持ち、calendarとcoc7thで共通に使う。handlerとの間は`Link`が受け持つ([画面への接続](#画面への接続))。
 
 ### 保存先
 
@@ -306,14 +306,14 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 ### レコードのマージ
 
-`object::merge`は、平文のレコード3つ(祖先、手元、サーバー)から1つを求める。項目の分け方は`object::Merge`を実装する型が決める。`calendar::merge`は`Tag`と`Appointment`を、`coc7th::merge`は`Investigator`を扱う。
+`object::merge`は、平文のレコード3つ(祖先、手元、サーバー)から1つを求める。項目の分け方は`object::Merge`を実装する型が決める。レコードの種別と型の対応は、アプリの`Kind`が`object::Kinds`で定める。calendarは`Tag`と`Appointment`を、coc7thは`Investigator`を扱う。
 
 | 型 | `Merge::Item` | 1つの単位として選ぶ項目 |
 |-|-|-|
 | `Tag` | `Parent` | `parent` |
 | | `Position` | `position` |
 | | `Title` | `title` |
-| `Appointment` | `Place` | `cells`、`start`、`end` |
+| `Appointment` | `Coverage` | `cells`、`start`、`end` |
 | | `Title` | `title` |
 | | `Types` | `types` |
 | | `Status` | `status` |
@@ -326,6 +326,8 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | | `Memos` | `memos`の全件 |
 | | 上記以外 | 同名のフィールド1つ |
 
+- `Item`は、利用者が1つの入力として編集する単位にする。別々に選ぶと誰も入力していない値になるものは、まとめて1つにする。
+- `Item`の名前は、フィールド名をそのまま使う。複数のフィールドをまとめた項目は、それらが成す値の名前にする。
 - `Merge::merge`は、両側が違う値に変えた項目でだけ、その`Item`を引数にして`choose`を呼ぶ。マージでの選択、選ばれなかった項目の記録、一覧、採用は、すべてこの1つの関数で行う。
 - 片側だけが祖先から変えた項目は、変えた側の値にする。両側が違う値に変えた項目は、`Modified`が大きい側の値にする。同じ時刻ならサーバーの値にする。祖先が無いときは、値の違う項目をすべて両側が変えたものとして扱う。
 - 日と場所と時刻は1つの単位にする。別々に選ぶと、どちらの端末も入力していない日時や場所の予約ができる。
@@ -369,7 +371,21 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 ### 画面への接続
 
-`Replica`と両アプリのhandlerの間に`sync::link::Link`を置く。`Meet`と同じく、`Fetch`と`SetTimeout`の番号、応答の対応付け、次に送る時機を持ち、`Notice`と`Command`を返す。storeの編集とDOMの操作はhandlerが行う。
+`Replica`と両アプリのhandlerの間に`sync::link::Link`を置く。`Meet`と同じく、`Fetch`と`SetTimeout`の番号、応答の対応付け、次に送る時機を持ち、`Notice`と`Command`を返す。
+
+`Link`、`Keyring`、store、ダイアログ、トースト、保存の表示は`desk::Desk`が持ち、両アプリのhandlerは`Desk`を1つ持つ。この節でhandlerが行うと書いた処理は、`Desk`と、`event::Handler`の既定の実装が行う。アプリごとに書くのは次だけである。
+
+| アプリごとの定義 | 内容 |
+|-|-|
+| `Kind`の`object::Kinds` | レコードの種別と型の対応 |
+| 各レコードの`dispute::Describe` | 競合の画面に出す、レコードの名前、項目名、値 |
+| `Page`の`desk::Layout` | 競合のボタン、再読み込みのボタンなどのidの対応 |
+| `Handler::redraw` | storeの内容からの描き直し |
+| `Handler::import` | 読み終えたファイルの取り込み |
+| `Handler::editing` | ダイアログの外での編集中か |
+
+- `Desk::mark_unsaved`はstoreを変えたときに呼び、描き直しの印を立てる。`Handler::resume`が、編集中でなければ`redraw`と競合の件数の描画をまとめて行う。
+- storeが無い間に読み終えたファイルは`Desk`が持ち、storeが付いたときに`import`へ渡す。
 
 ```
 handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
@@ -391,7 +407,7 @@ handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
 | `visible` | ページが表示中か |
 
 - `Fetch`のパスは`/api/v1/sync/{store}/pull`と`push`で、`{store}`は`file_store::Identifier`の`name`(`calendar`、`coc7th`)。版は含めない。
-- `Codec`の実装は`sync::Cipher`で、`Session`の`Root`、storeの名前、アプリの`merge`(`calendar::merge`、`coc7th::merge`)、現在時刻から作る。鍵は`vault::store_key`で求める。
+- `Codec`の実装は`sync::Cipher`で、`Session`の`Root`、storeの名前、アプリの`Kind`の`Kinds::merge`、現在時刻から作る。鍵は`vault::store_key`で求める。
 
 handlerは、storeを開いていてログイン中なら`Context`(store、利用者、`Codec`、編集中か、現在時刻)を、そうでなければ`None`を渡す。
 
@@ -471,13 +487,13 @@ handlerは、storeを開いていてログイン中なら`Context`(store、利�
 
 #### 競合の表示
 
-ヘッダに競合の件数を示すボタンを置き、0件なら隠す。カードを持たない`Tag`、表示範囲の外の予約、`Investigator`の競合にも、同じ入口から着ける。calendarでは、対象の予約のカードにも印を付ける。
+ヘッダに競合の件数を示すボタンを置き、0件なら隠す。カードを持たない`Tag`、表示範囲の外の予約、`Investigator`の競合にも、同じ入口から着ける。対象のレコードを示すカードや選択肢にも、`dispute::mark`で同じ印を付ける。
 
 - ボタンは、ログインやフォームと同じ1つの`dialog`に`Conflict`を1件開く。決定すると、ダイアログを開いたまま次の1件に替わり、残りが無ければ閉じる。
 - `dl`の1行が1つの`Item`で、`dt`に項目名、`dd`に現在の値ともう一方の値の2択を出す。初めは現在の値を選んでおく。編集が削除に優先された`Conflict`では、行は`残す`と`削除する`の1つだけになる。
 - 2択の`fieldset`はフォームの`dd`の中に置き、行はフォームと共用する。`object::dispute::Choice`は、2択を出す行でその`fieldset`の`hidden`と`disabled`を外し、使わない行を隠す。フォームの入力は、`Content::reveal`と`conceal`が`disabled`で切り替える。
-- DOMは作れないので、行はHTMLに最大数を用意しておく。最大数は、そのアプリで最も多い`Item`の数以上にする。
-- 項目名と値の文字列は、`Item`を網羅する`match`からアプリが返す。項目を足すと、表示を書くまでコンパイルできない。
+- DOMは作れないので、行はHTMLに`Choice::COUNT`だけ用意しておく。項目がそれより多い`Conflict`は、決定すると残りの項目だけの`Conflict`になり、続けて示す。
+- 項目名と値の文字列は、`Item`を網羅する`match`からアプリが返す。項目名は、画面に既にある同じものの名前を使う。項目を足すと、表示を書くまでコンパイルできない。
 - 決定すると、選んだ項目を`Conflict::adopt`で採用し、`Conflict`を削除する。すべて現在の値なら今の値のままになる。閉じただけなら何も変えない。
 - 開いている間に`Conflict`か対象のレコードが変わっていたら、決定しても何も採用せず、今の内容で開き直す。
 - 決定は通常の編集と同じく未保存になり、`save`で確定し、再読み込みで取り消せる。
@@ -487,7 +503,7 @@ handlerは、storeを開いていてログイン中なら`Context`(store、利�
 
 `sync::link::simulation`は、`Command::Fetch`を`Collection`に渡し、仮想の時刻で複数の端末を動かす。編集、フォームを開いたままの受信、往復の欠落と30秒を超える遅れ、サーバーの失敗、401、storeの開き直し、画面の非表示を流し、静止後に、どの端末の内容と表示も、項目ごとの最後の編集になることを検査する。
 
-`calendar::handler::simulation`は、この端末を実物のhandlerに置き換える。handlerが出した`Command`を`index.html`のidと初期の属性に当て、フォームの送信もその状態から作る。編集、削除、競合の解決、ログイン切れを加え、静止後に全端末のレコードが一致し、誰も置き換えていない値がレコードか`Conflict`に残ることと、途中のどの時点でも、カード、競合の件数、保存とログインの表示がstoreと一致することを検査する。
+`desk::simulation`は、この端末を両アプリの実物のhandlerに置き換える。検査は1つで、アプリごとの操作と画面の読み取りだけを`Stage`で定義する。handlerが出した`Command`を`index.html`のidと初期の属性に当て、フォームの送信もその状態から作る。編集、削除、競合の解決、ログイン切れを加え、静止後に全端末のレコードが一致し、誰も置き換えていない値がレコードか`Conflict`に残ることと、途中のどの時点でも、カードや選択肢、競合の件数、保存とログインの表示がstoreと一致することを検査する。
 
 決めていないこと。
 
