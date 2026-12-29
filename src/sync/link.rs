@@ -12,7 +12,7 @@ use crate::{
     event::{Response, STATUS_OK, STATUS_UNAUTHORIZED},
     file_store::{FileStore, FileStoreError},
     host::{Command, Method, VisibilityState},
-    object::Identifier,
+    object::{Identifier, Merger},
     sync::{Codec, Dispatch, Replica, Request, Standing},
 };
 
@@ -29,6 +29,7 @@ pub struct Context<'a, S, C> {
     pub store:     &'a mut S,
     pub user:      Identifier,
     pub codec:     C,
+    pub merge:     Merger,
     pub editing:   bool,
     pub now_in_ms: u64,
 }
@@ -280,8 +281,11 @@ impl Link {
             self.deferred = true;
             return;
         }
-        let Context { store, user, codec, .. } = &mut context;
-        let answer = match self.replica.respond(*store, *user, request, body, codec) {
+        let Context { store, user, codec, merge, now_in_ms, .. } = &mut context;
+        let merge = &mut |ancestor: Option<&[u8]>, local: Option<&[u8]>, remote: Option<&[u8]>| {
+            merge(ancestor, local, remote, *now_in_ms).ok()
+        };
+        let answer = match self.replica.respond(*store, *user, request, body, codec, merge) {
             Ok(Some(answer)) => answer,
             Ok(None) => return self.fail(output),
             Err(error) => {
@@ -345,7 +349,7 @@ mod tests {
         bit::Zero,
         event::{STATUS_BAD_REQUEST, STATUS_INTERNAL_SERVER_ERROR},
         file_store::{MemoryHandles, MemoryStore, cases::FaultInjector},
-        object::Merged,
+        object::{Merged, ObjectError},
         server::sync::{Flags, Outcome, Record, encode_pull, encode_push},
     };
 
@@ -363,16 +367,9 @@ mod tests {
         fn open(&mut self, _: &Identifier, ciphertext: &[u8]) -> Option<Vec<u8>> {
             (!ciphertext.is_empty()).then(|| ciphertext.to_vec())
         }
-
-        fn merge(
-            &mut self,
-            _: Option<&[u8]>,
-            _: Option<&[u8]>,
-            _: Option<&[u8]>,
-        ) -> Option<Merged> {
-            None
-        }
     }
+
+    const REFUSE: Merger = |_, _, _, _| Err(ObjectError::Merge);
 
     type Output = (Vec<Notice>, Vec<Command>);
 
@@ -407,8 +404,14 @@ mod tests {
             process: impl FnOnce(&mut Link, Option<Context<'_, S, Plain>>) -> T,
         ) -> T {
             let Self { link, store, editing, now } = self;
-            let context =
-                Context { store, user: USER, codec: Plain, editing: *editing, now_in_ms: *now };
+            let context = Context {
+                store,
+                user: USER,
+                codec: Plain,
+                merge: REFUSE,
+                editing: *editing,
+                now_in_ms: *now,
+            };
             process(link, Some(context))
         }
 
@@ -611,12 +614,41 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_takes_the_time_of_the_exchange() {
+        let content = |payload: &[u8]| [&[1], &[1; 16][..], payload].concat();
+        let mut device = Device::joined();
+        let id = device.store.issue_id();
+        device.store.set(id, content(b"a"));
+        device.store.save().unwrap();
+        let sent = device.start();
+        device.now = 5_000;
+        let conflict = Outcome::Conflict(Record {
+            identifier: Identifier([1; 16]),
+            version:    1,
+            flags:      Flags::ZERO,
+            ciphertext: content(b"b"),
+        });
+        let body = encode_push(EPOCH, 1, &[conflict]);
+        let response = Response { request: fetch(&sent).0, status: STATUS_OK, body };
+        device.call(|link, context| {
+            let merge: Merger = |_, local, _, now_in_ms| {
+                let record = [local.unwrap(), &now_in_ms.to_le_bytes()].concat();
+                Ok(Merged { record: Some(record), conflict: None })
+            };
+            link.process_response(&response, context.map(|context| Context { merge, ..context }))
+        });
+        let merged = [content(b"a"), 5_000u64.to_le_bytes().to_vec()].concat();
+        assert_eq!(device.store.get(id), Some(&merged[..]));
+    }
+
+    #[test]
     fn a_store_of_another_user_is_not_sent_until_it_is_reset() {
         let mut device = Device::joined();
         let mut call = |reset: bool| {
             let Device { link, store, .. } = &mut device;
             let user = Identifier([201; 16]);
-            let context = Context { store, user, codec: Plain, editing: false, now_in_ms: 0 };
+            let context =
+                Context { store, user, codec: Plain, merge: REFUSE, editing: false, now_in_ms: 0 };
             if reset { link.reset(context) } else { link.start(Some(context)) }
         };
         assert_eq!(call(false), (vec![Notice::Stranger(USER)], vec![]));
@@ -739,7 +771,7 @@ mod simulation {
         Input, Rng,
         event::STATUS_INTERNAL_SERVER_ERROR,
         file_store::{MemoryHandles, MemoryStore},
-        object::{Merged, identify},
+        object::{Merged, ObjectError, identify},
         server::sync::{Collection, Entry, PULL_SIZE_MAX},
         sync::is_state,
     };
@@ -755,7 +787,7 @@ mod simulation {
     type View = BTreeMap<Identifier, Fields>;
 
     #[derive(Clone, Copy)]
-    struct Greatest;
+    struct Mask;
 
     fn encode(identifier: Identifier, fields: Fields) -> Vec<u8> {
         let mut bytes = [&[1], &identifier.0[..]].concat();
@@ -768,33 +800,34 @@ mod simulation {
         [(); FIELDS].map(|()| u32::from_le_bytes(fields.next().unwrap()))
     }
 
-    impl Codec for Greatest {
+    fn merge(
+        ancestor: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+        _: u64,
+    ) -> Result<Merged, ObjectError> {
+        let (Some(local), Some(remote)) = (local, remote) else { return Err(ObjectError::Merge) };
+        let ancestor = ancestor.map(decode);
+        let (ours, theirs) = (decode(local), decode(remote));
+        let mut fields = theirs;
+        for (index, field) in fields.iter_mut().enumerate() {
+            match ancestor.map(|fields| fields[index]) {
+                Some(old) if old == ours[index] => {}
+                Some(old) if old == theirs[index] => *field = ours[index],
+                _ => *field = ours[index].max(theirs[index]),
+            }
+        }
+        let identifier = identify(local).ok_or(ObjectError::Merge)?;
+        Ok(Merged { record: Some(encode(identifier, fields)), conflict: None })
+    }
+
+    impl Codec for Mask {
         fn seal(&mut self, _: &Identifier, content: &[u8]) -> Option<Vec<u8>> {
             Some(content.iter().map(|byte| byte ^ 0xA5).collect())
         }
 
         fn open(&mut self, identifier: &Identifier, ciphertext: &[u8]) -> Option<Vec<u8>> {
             self.seal(identifier, ciphertext)
-        }
-
-        fn merge(
-            &mut self,
-            ancestor: Option<&[u8]>,
-            local: Option<&[u8]>,
-            remote: Option<&[u8]>,
-        ) -> Option<Merged> {
-            let (local, remote) = (local?, remote?);
-            let ancestor = ancestor.map(decode);
-            let (ours, theirs) = (decode(local), decode(remote));
-            let mut fields = theirs;
-            for (index, field) in fields.iter_mut().enumerate() {
-                match ancestor.map(|fields| fields[index]) {
-                    Some(old) if old == ours[index] => {}
-                    Some(old) if old == theirs[index] => *field = ours[index],
-                    _ => *field = ours[index].max(theirs[index]),
-                }
-            }
-            Some(Merged { record: Some(encode(identify(local)?, fields)), conflict: None })
         }
     }
 
@@ -911,14 +944,15 @@ mod simulation {
             device: usize,
             process: impl FnOnce(
                 &mut Link,
-                Option<Context<'_, MemoryStore, Greatest>>,
+                Option<Context<'_, MemoryStore, Mask>>,
             ) -> (Vec<Notice>, Vec<Command>),
         ) {
             let Device { link, store, session, form, .. } = &mut self.devices[device];
             let context = store.as_mut().filter(|_| *session).map(|store| Context {
                 store,
                 user: USER,
-                codec: Greatest,
+                codec: Mask,
+                merge,
                 editing: form.is_some(),
                 now_in_ms: self.now,
             });

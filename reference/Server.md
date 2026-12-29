@@ -236,7 +236,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 ### 往復
 
-暗号とマージは`sync::Codec`(`seal`、`open`、`merge`)として呼び出し側が渡す。
+暗号は`sync::Codec`(`seal`、`open`)として、マージは関数`merge`として、呼び出し側が渡す。
 
 - `request`は、変更があれば`identifier`順に、本文が`BODY_SIZE_MAX`に収まるだけ(`PUSH_SIZE_MAX`)の`Request::Push`、無ければ`Request::Pull`を返す。pushする内容は、返す前に送信済みの内容として`save`する。`Request::body`がAPI表の本文になる。
 - 未保存の編集があるあいだ、`request`は`Dispatch::Unsaved`を返し、`respond`は応答を捨てる。同期の`save`が利用者の未保存の編集を確定することも、`discard`が同期の結果を失うこともない。捨てた応答は、失われた応答と同じ扱いになる。
@@ -251,7 +251,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 |-|-|
 | 手元とサーバーが同じ、または手元が祖先と同じ | サーバー |
 | サーバーが祖先と同じ | 手元 |
-| 上記以外 | `Codec::merge(祖先, 手元, サーバー)`の戻り値。`Conflict`があれば同じ`save`で保存する |
+| 上記以外 | `merge(祖先, 手元, サーバー)`の戻り値。`Conflict`があれば同じ`save`で保存する |
 
 - pushが受理されて応答だけが失われた場合、サーバーの内容は送信済みの内容と同じなので、`merge`を呼ばずに解ける。
 - 競合の`version`が0(サーバーにレコードが無い)なら`base`と祖先を消し、次のpushで作り直す。
@@ -373,19 +373,19 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 `Replica`と両アプリのhandlerの間に`sync::link::Link`を置く。`Meet`と同じく、`Fetch`と`SetTimeout`の番号、応答の対応付け、次に送る時機を持ち、`Notice`と`Command`を返す。
 
-`Link`、`Keyring`、store、ダイアログ、トースト、保存の表示は`desk::Desk`が持ち、両アプリのhandlerは`Desk`を1つ持つ。この節でhandlerが行うと書いた処理は、`Desk`と、`event::Handler`の既定の実装が行う。アプリごとに書くのは次だけである。
+`Link`、`Keyring`、store、ダイアログ、トースト、保存の表示は`handler::State`が持ち、両アプリの`Handler`は`State`を1つ持つ。この節でhandlerが行うと書いた処理は、`State`と、`handler::Handler`の既定の実装が行う。アプリごとに書くのは次だけである。
 
 | アプリごとの定義 | 内容 |
 |-|-|
 | `Kind`の`object::Kinds` | レコードの種別と型の対応 |
-| 各レコードの`dispute::Describe` | 競合の画面に出す、レコードの名前、項目名、値 |
-| `Page`の`desk::Layout` | 競合のボタン、再読み込みのボタンなどのidの対応 |
+| 各レコードの`conflict::Describe` | 競合の画面に出す、レコードの名前、項目名、値 |
+| `Page`の`handler::Layout` | 競合のボタン、再読み込みのボタンなどのidの対応 |
 | `Handler::redraw` | storeの内容からの描き直し |
 | `Handler::import` | 読み終えたファイルの取り込み |
 | `Handler::editing` | ダイアログの外での編集中か |
 
-- `Desk::mark_unsaved`はstoreを変えたときに呼び、描き直しの印を立てる。`Handler::resume`が、編集中でなければ`redraw`と競合の件数の描画をまとめて行う。
-- storeが無い間に読み終えたファイルは`Desk`が持ち、storeが付いたときに`import`へ渡す。
+- `State::mark_unsaved`はstoreを変えたときに呼び、描き直しの印を立てる。`Handler::resume`が、編集中でなければ`redraw`と競合の件数の描画をまとめて行う。
+- storeが無い間に読み終えたファイルは`State`が持ち、storeが付いたときに`import`へ渡す。
 
 ```
 handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
@@ -407,9 +407,9 @@ handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
 | `visible` | ページが表示中か |
 
 - `Fetch`のパスは`/api/v1/sync/{store}/pull`と`push`で、`{store}`は`file_store::Identifier`の`name`(`calendar`、`coc7th`)。版は含めない。
-- `Codec`の実装は`sync::Cipher`で、`Session`の`Root`、storeの名前、アプリの`Kind`の`Kinds::merge`、現在時刻から作る。鍵は`vault::store_key`で求める。
+- `Codec`の実装は`sync::Cipher`で、`Session`の`Root`とstoreの名前から作る。鍵は`vault::store_key`で求める。マージには、アプリの`Kind`の`Kinds::merge`を渡す。
 
-handlerは、storeを開いていてログイン中なら`Context`(store、利用者、`Codec`、編集中か、現在時刻)を、そうでなければ`None`を渡す。
+handlerは、storeを開いていてログイン中なら`Context`(store、利用者、`Codec`、マージの関数、編集中か、現在時刻)を、そうでなければ`None`を渡す。
 
 | 関数 | 呼ぶとき |
 |-|-|
@@ -487,15 +487,15 @@ handlerは、storeを開いていてログイン中なら`Context`(store、利�
 
 #### 競合の表示
 
-ヘッダに競合の件数を示すボタンを置き、0件なら隠す。カードを持たない`Tag`、表示範囲の外の予約、`Investigator`の競合にも、同じ入口から着ける。対象のレコードを示すカードや選択肢にも、`dispute::mark`で同じ印を付ける。
+ヘッダに競合の件数を示すボタンを置き、0件なら隠す。カードを持たない`Tag`、表示範囲の外の予約、`Investigator`の競合にも、同じ入口から着ける。対象のレコードを示すカードや選択肢にも、`conflict::mark`で同じ印を付ける。
 
 - ボタンは、ログインやフォームと同じ1つの`dialog`に`Conflict`を1件開く。決定すると、ダイアログを開いたまま次の1件に替わり、残りが無ければ閉じる。
 - `dl`の1行が1つの`Item`で、`dt`に項目名、`dd`に現在の値ともう一方の値の2択を出す。初めは現在の値を選んでおく。編集が削除に優先された`Conflict`では、行は`残す`と`削除する`の1つだけになる。
-- 2択の`fieldset`はフォームの`dd`の中に置き、行はフォームと共用する。`object::dispute::Choice`は、2択を出す行でその`fieldset`の`hidden`と`disabled`を外し、使わない行を隠す。フォームの入力は、`Content::reveal`と`conceal`が`disabled`で切り替える。
+- 2択の`fieldset`はフォームの`dd`の中に置き、行はフォームと共用する。`object::conflict::Choice`は、2択を出す行でその`fieldset`の`hidden`と`disabled`を外し、使わない行を隠す。フォームの入力は、`Content::reveal`と`conceal`が`disabled`で切り替える。
 - DOMは作れないので、行はHTMLに`Choice::COUNT`だけ用意しておく。項目がそれより多い`Conflict`は、決定すると残りの項目だけの`Conflict`になり、続けて示す。
 - 項目名と値の文字列は、`Item`を網羅する`match`からアプリが返す。項目名は、画面に既にある同じものの名前を使う。項目を足すと、表示を書くまでコンパイルできない。
 - 決定すると、選んだ項目を`Conflict::adopt`で採用し、`Conflict`を削除する。すべて現在の値なら今の値のままになる。閉じただけなら何も変えない。
-- 開いている間に`Conflict`か対象のレコードが変わっていたら、決定しても何も採用せず、今の内容で開き直す。
+- 開いている間に、示している名前か値が変わっていたら、決定しても何も採用せず、今の内容で開き直す。
 - 決定は通常の編集と同じく未保存になり、`save`で確定し、再読み込みで取り消せる。
 - 示すものが無い`Conflict`は数えない。`save`のとき、`standing`が`Settled`なら一緒に削除する。それ以外では、対象のレコードがまだ届いていないことがあるので消さない。
 
@@ -503,7 +503,7 @@ handlerは、storeを開いていてログイン中なら`Context`(store、利�
 
 `sync::link::simulation`は、`Command::Fetch`を`Collection`に渡し、仮想の時刻で複数の端末を動かす。編集、フォームを開いたままの受信、往復の欠落と30秒を超える遅れ、サーバーの失敗、401、storeの開き直し、画面の非表示を流し、静止後に、どの端末の内容と表示も、項目ごとの最後の編集になることを検査する。
 
-`desk::simulation`は、この端末を両アプリの実物のhandlerに置き換える。検査は1つで、アプリごとの操作と画面の読み取りだけを`Stage`で定義する。handlerが出した`Command`を`index.html`のidと初期の属性に当て、フォームの送信もその状態から作る。編集、削除、競合の解決、ログイン切れを加え、静止後に全端末のレコードが一致し、誰も置き換えていない値がレコードか`Conflict`に残ることと、途中のどの時点でも、カードや選択肢、競合の件数、保存とログインの表示がstoreと一致することを検査する。
+`handler::simulation`は、この端末を両アプリの実物のhandlerに置き換える。検査は1つで、アプリごとの操作と画面の読み取りだけを`Stage`で定義する。handlerが出した`Command`を`index.html`のidと初期の属性に当て、フォームの送信もその状態から作る。編集、削除、競合の解決、ログイン切れを加え、静止後に全端末のレコードが一致し、誰も置き換えていない値がレコードか`Conflict`に残ることと、途中のどの時点でも、カードや選択肢、競合の件数、保存とログインの表示がstoreと一致することを検査する。
 
 決めていないこと。
 

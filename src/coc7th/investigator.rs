@@ -20,7 +20,7 @@ use crate::{
         Attribute, Command,
         dom::{Id, Tag},
     },
-    object::{Body, Created, Merge, Modified, Record, Side, dispute, select},
+    object::{Body, Created, Merge, Modified, Record, Side, conflict, select},
     take,
     time::{self, Format, Stamp, Unit},
 };
@@ -2685,13 +2685,13 @@ impl Investigator {
     pub fn draw_option<const DIV_NUMBER: u16>(
         n: u16,
         record: Option<&Record<Self>>,
-        disputed: bool,
+        conflicted: bool,
         language: Language,
     ) -> Command {
         Command::SetText {
             id:    Id::new(&[(Tag::Header, 0), (Tag::Div, DIV_NUMBER), (Tag::Button, n)]),
             value: record
-                .map(|record| dispute::mark(&record.name, disputed, language))
+                .map(|record| conflict::mark(&record.name, conflicted, language))
                 .unwrap_or_default(),
         }
     }

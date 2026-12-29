@@ -41,51 +41,29 @@ pub fn is_state(bytes: &[u8]) -> bool {
 pub trait Codec {
     fn seal(&mut self, identifier: &Identifier, content: &[u8]) -> Option<Vec<u8>>;
     fn open(&mut self, identifier: &Identifier, ciphertext: &[u8]) -> Option<Vec<u8>>;
-    fn merge(
-        &mut self,
-        ancestor: Option<&[u8]>,
-        local: Option<&[u8]>,
-        remote: Option<&[u8]>,
-    ) -> Option<Merged>;
 }
 
 #[cfg(feature = "vault")]
-pub struct Cipher<E> {
+pub struct Cipher {
     key:        Key,
     generation: u8,
-    merge:      Merger<E>,
-    now_in_ms:  u64,
 }
 
 #[cfg(feature = "vault")]
-type Merger<E> =
-    fn(Option<&[u8]>, Option<&[u8]>, Option<&[u8]>, now_in_ms: u64) -> Result<Merged, E>;
-
-#[cfg(feature = "vault")]
-impl<E> Cipher<E> {
-    pub fn new(root: &Root, name: &str, merge: Merger<E>, now_in_ms: u64) -> Self {
-        let key = vault::store_key(&root.key, name);
-        Self { key, generation: root.generation, merge, now_in_ms }
+impl Cipher {
+    pub fn new(root: &Root, name: &str) -> Self {
+        Self { key: vault::store_key(&root.key, name), generation: root.generation }
     }
 }
 
 #[cfg(feature = "vault")]
-impl<E> Codec for Cipher<E> {
+impl Codec for Cipher {
     fn seal(&mut self, identifier: &Identifier, content: &[u8]) -> Option<Vec<u8>> {
         vault::encrypt_record(&self.key, self.generation, &identifier.0, content).ok()
     }
 
     fn open(&mut self, identifier: &Identifier, ciphertext: &[u8]) -> Option<Vec<u8>> {
         vault::decrypt_record(&self.key, &identifier.0, ciphertext).ok()
-    }
-
-    fn merge(
-        &mut self,
-        ancestor: Option<&[u8]>,
-        local: Option<&[u8]>,
-        remote: Option<&[u8]>,
-    ) -> Option<Merged> {
-        (self.merge)(ancestor, local, remote, self.now_in_ms).ok()
     }
 }
 
@@ -314,7 +292,7 @@ impl<'a, S: FileStore> Shelf<'a, S> {
         mut state: State,
         version: u64,
         remote: Option<Option<Vec<u8>>>,
-        codec: &mut impl Codec,
+        merge: &mut impl FnMut(Option<&[u8]>, Option<&[u8]>, Option<&[u8]>) -> Option<Merged>,
     ) {
         let Some(remote) = remote else {
             state.held = true;
@@ -329,7 +307,7 @@ impl<'a, S: FileStore> Shelf<'a, S> {
             if remote == ancestor {
                 return Some(local.map(<[u8]>::to_vec));
             }
-            let merged = codec.merge(ancestor, local, remote)?;
+            let merged = merge(ancestor, local, remote)?;
             conflicts.extend(merged.conflict);
             Some(merged.record)
         };
@@ -371,6 +349,7 @@ fn accept_push(
     entry: &Entry,
     outcome: Outcome,
     codec: &mut impl Codec,
+    merge: &mut impl FnMut(Option<&[u8]>, Option<&[u8]>, Option<&[u8]>) -> Option<Merged>,
 ) {
     let mut state = shelf.state(&entry.identifier);
     let Some(sent) = state.sent.clone().filter(|_| state.base == entry.base) else { return };
@@ -385,7 +364,7 @@ fn accept_push(
             state.held = false;
             let version = record.version;
             let remote = read_remote(record, codec);
-            shelf.meet(state, version, remote, codec);
+            shelf.meet(state, version, remote, merge);
         }
     }
 }
@@ -518,6 +497,7 @@ impl Replica {
         request: &Request,
         body: &[u8],
         codec: &mut impl Codec,
+        merge: &mut impl FnMut(Option<&[u8]>, Option<&[u8]>, Option<&[u8]>) -> Option<Merged>,
     ) -> Result<Option<Answer>, FileStoreError> {
         let input = &mut { body };
         if !store.is_saved() {
@@ -538,7 +518,7 @@ impl Replica {
                     return Ok(Some(Answer::IGNORED));
                 }
                 let more = answer.3;
-                self.accept_pull(&mut shelf, cursor, answer, codec);
+                self.accept_pull(&mut shelf, cursor, answer, codec, merge);
                 more
             }
             Request::Push { epoch, entries } => {
@@ -554,7 +534,7 @@ impl Replica {
                     self.survey = Some(Survey::new(answered, head < cursor.since));
                 }
                 for (entry, outcome) in entries.iter().zip(outcomes) {
-                    accept_push(&mut shelf, entry, outcome, codec);
+                    accept_push(&mut shelf, entry, outcome, codec, merge);
                 }
                 true
             }
@@ -582,6 +562,7 @@ impl Replica {
         mut cursor: Cursor,
         (epoch, head, records, more): (u64, u64, Vec<Record>, bool),
         codec: &mut impl Codec,
+        merge: &mut impl FnMut(Option<&[u8]>, Option<&[u8]>, Option<&[u8]>) -> Option<Merged>,
     ) {
         let (current, position) = self.position(&cursor);
         if epoch != current {
@@ -606,7 +587,7 @@ impl Replica {
                     state.ancestor = None;
                 }
             }
-            shelf.meet(state, version, remote, codec);
+            shelf.meet(state, version, remote, merge);
         }
         match &mut self.survey {
             Some(survey) if more => survey.since = since,
@@ -631,45 +612,21 @@ impl Replica {
 #[cfg(all(test, feature = "vault"))]
 mod cipher_tests {
     use super::*;
-    use crate::object::ObjectError;
 
     const IDENTIFIER: Identifier = Identifier([7; 16]);
-
-    fn merge(
-        ancestor: Option<&[u8]>,
-        local: Option<&[u8]>,
-        remote: Option<&[u8]>,
-        now_in_ms: u64,
-    ) -> Result<Merged, ObjectError> {
-        let sides = [ancestor, local, remote].map(Option::unwrap_or_default).concat();
-        if sides.is_empty() {
-            return Err(ObjectError::Merge);
-        }
-        Ok(Merged { record: Some(sides), conflict: Some(now_in_ms.to_le_bytes().to_vec()) })
-    }
 
     #[test]
     fn a_cipher_opens_what_the_same_root_and_store_sealed_for_the_same_record() {
         let root = Root { generation: 3, key: [9; 32] };
-        let mut cipher = Cipher::new(&root, "calendar", merge, 5);
+        let mut cipher = Cipher::new(&root, "calendar");
         let sealed = cipher.seal(&IDENTIFIER, b"content").unwrap();
         assert_eq!(vault::read_generation(&sealed), Ok(3));
-        let mut again = Cipher::new(&root, "calendar", merge, 6);
+        let mut again = Cipher::new(&root, "calendar");
         assert_eq!(again.open(&IDENTIFIER, &sealed), Some(b"content".to_vec()));
         assert_eq!(again.open(&Identifier([8; 16]), &sealed), None);
-        assert_eq!(Cipher::new(&root, "coc7th", merge, 5).open(&IDENTIFIER, &sealed), None);
+        assert_eq!(Cipher::new(&root, "coc7th").open(&IDENTIFIER, &sealed), None);
         let other = Root { key: [8; 32], ..root };
-        assert_eq!(Cipher::new(&other, "calendar", merge, 5).open(&IDENTIFIER, &sealed), None);
-    }
-
-    #[test]
-    fn a_cipher_merges_with_the_function_of_the_app_at_the_time_of_the_exchange() {
-        let root = Root { generation: 1, key: [9; 32] };
-        let mut cipher = Cipher::new(&root, "calendar", merge, 5);
-        let merged = cipher.merge(Some(b"a"), Some(b"b"), Some(b"c")).unwrap();
-        assert_eq!(merged.record, Some(b"abc".to_vec()));
-        assert_eq!(merged.conflict, Some(5u64.to_le_bytes().to_vec()));
-        assert_eq!(cipher.merge(None, None, None), None);
+        assert_eq!(Cipher::new(&other, "calendar").open(&IDENTIFIER, &sealed), None);
     }
 }
 
@@ -691,7 +648,6 @@ mod tests {
     type Merge = fn(Option<&[u8]>, Option<&[u8]>, Option<&[u8]>) -> Option<Merged>;
 
     struct Plain {
-        merge:  Merge,
         closed: BTreeSet<Identifier>,
     }
 
@@ -703,15 +659,6 @@ mod tests {
 
         fn open(&mut self, identifier: &Identifier, ciphertext: &[u8]) -> Option<Vec<u8>> {
             self.seal(identifier, ciphertext)
-        }
-
-        fn merge(
-            &mut self,
-            ancestor: Option<&[u8]>,
-            local: Option<&[u8]>,
-            remote: Option<&[u8]>,
-        ) -> Option<Merged> {
-            (self.merge)(ancestor, local, remote)
         }
     }
 
@@ -771,6 +718,7 @@ mod tests {
         store:   MemoryStore,
         replica: Replica,
         codec:   Plain,
+        merge:   Merge,
     }
 
     impl Device {
@@ -780,7 +728,8 @@ mod tests {
                 store: MemoryStore::new(handles.clone()).unwrap(),
                 handles,
                 replica: Replica::new(),
-                codec: Plain { merge: unreachable, closed: BTreeSet::new() },
+                codec: Plain { closed: BTreeSet::new() },
+                merge: unreachable,
             }
         }
 
@@ -855,8 +804,8 @@ mod tests {
         }
 
         fn respond(&mut self, request: &Request, body: &[u8]) -> Option<Standing> {
-            let answer =
-                self.replica.respond(&mut self.store, USER, request, body, &mut self.codec);
+            let Self { store, replica, codec, merge, .. } = self;
+            let answer = replica.respond(store, USER, request, body, codec, merge);
             answer.unwrap().map(|answer| answer.standing)
         }
 
@@ -987,7 +936,7 @@ mod tests {
     fn a_conflict_is_merged_and_the_merged_content_is_pushed_on_the_remote_version() {
         for (local, remote, pushed) in [(b"b", b"a", true), (b"a", b"b", false)] {
             let mut device = Device::joined(&[], 0);
-            device.codec.merge = greater;
+            device.merge = greater;
             device.set(1, Some(local));
             let request = device.request();
             device.answer(&request, 4, &[Outcome::Conflict(record(1, 4, Some(remote)))]);
@@ -1003,7 +952,7 @@ mod tests {
     #[test]
     fn a_merge_receives_the_content_of_the_base_as_the_ancestor() {
         let mut device = Device::joined(&[record(1, 1, Some(b"a"))], 1);
-        device.codec.merge = join;
+        device.merge = join;
         device.set(1, Some(b"b"));
         let request = device.request();
         device.answer(&request, 2, &[Outcome::Conflict(record(1, 2, Some(b"c")))]);
@@ -1039,7 +988,7 @@ mod tests {
     #[test]
     fn a_later_content_is_merged_on_what_the_pushed_content_and_the_remote_settle_on() {
         let mut device = Device::joined(&[], 0);
-        device.codec.merge = join;
+        device.merge = join;
         device.set(1, Some(b"a"));
         let request = device.request();
         device.set(1, Some(b"b"));
@@ -1117,12 +1066,12 @@ mod tests {
         let mut device = Device::joined(&[record(1, 1, Some(b"a"))], 1);
         let stranger = identifier(77);
         let before = device.dump();
-        let Device { store, replica, codec, .. } = &mut device;
+        let Device { store, replica, codec, merge, .. } = &mut device;
         assert_eq!(replica.request(store, stranger, codec), Ok(Dispatch::Stranger(USER)));
         let request = Request::Pull { epoch: EPOCH, since: 1 };
         let body = encode_pull(EPOCH, 2, &[record(1, 2, Some(b"z"))], false);
         assert_eq!(
-            replica.respond(store, stranger, &request, &body, codec),
+            replica.respond(store, stranger, &request, &body, codec, merge),
             Ok(Some(Answer::IGNORED))
         );
         assert_eq!(device.dump(), before);
@@ -1154,7 +1103,7 @@ mod tests {
 
         device.reopen();
         device.codec.closed.clear();
-        device.codec.merge = join;
+        device.merge = join;
         let request = device.request();
         assert_eq!(request, Request::Pull { epoch: EPOCH, since: 0 });
         device.respond(&request, &encode_pull(EPOCH, 3, &page, false)).unwrap();
@@ -1164,7 +1113,7 @@ mod tests {
     #[test]
     fn content_that_does_not_merge_is_held() {
         let mut device = Device::joined(&[record(1, 1, Some(b"a"))], 1);
-        device.codec.merge = refuse;
+        device.merge = refuse;
         device.set(1, Some(b"b"));
         let request = device.request();
         device.answer(&request, 2, &[Outcome::Conflict(record(1, 2, Some(b"c")))]);
@@ -1186,7 +1135,7 @@ mod tests {
     #[test]
     fn a_conflict_record_is_kept_and_pushed_with_the_merged_content() {
         let mut device = Device::joined(&[record(1, 1, Some(b"a"))], 1);
-        device.codec.merge = keep_both;
+        device.merge = keep_both;
         device.set(1, Some(b"b"));
         let request = device.request();
         device.answer(&request, 2, &[Outcome::Conflict(record(1, 2, Some(b"c")))]);
@@ -1221,7 +1170,7 @@ mod tests {
         for (number, version, head) in [(2, 1, 1), (2, 4, 9), (2, 5, 5), (1, 4, 4)] {
             let records = [record(1, 1, Some(b"b")), record(2, 5, Some(b"b"))];
             let mut device = Device::joined(&records, 5);
-            device.codec.merge = join;
+            device.merge = join;
             let request = device.request();
             let page = [record(number, version, Some(b"old"))];
             device.respond(&request, &encode_pull(EPOCH + 1, head, &page, false)).unwrap();
@@ -1238,11 +1187,12 @@ mod tests {
             head += 1;
             let request = device.request();
             let body = encode_pull(EPOCH, head, &[Record { version: head, ..record }], false);
-            let Device { store, replica, codec, .. } = device;
+            let Device { store, replica, codec, merge, .. } = device;
             let before = Shelf::new(store).records.into_values().collect::<Vec<u32>>();
             let before: Vec<_> =
                 before.iter().map(|id| store.get(*id).map(<[u8]>::to_vec)).collect();
-            let answer = replica.respond(store, USER, &request, &body, codec).unwrap().unwrap();
+            let answer =
+                replica.respond(store, USER, &request, &body, codec, merge).unwrap().unwrap();
             let after = Shelf::new(store).records.into_values().collect::<Vec<u32>>();
             let after: Vec<_> = after.iter().map(|id| store.get(*id).map(<[u8]>::to_vec)).collect();
             assert_eq!(answer.changed, before != after, "{head}");
@@ -1262,18 +1212,20 @@ mod tests {
         let mut store =
             block_on(store::open::<cases::FaultInjector<MemoryStore>>(store_identifier)).unwrap();
         let mut replica = Replica::new();
-        let mut codec = Plain { merge: unreachable, closed: BTreeSet::new() };
+        let mut codec = Plain { closed: BTreeSet::new() };
         let pull = Request::Pull { epoch: 0, since: 0 };
         let body = encode_pull(EPOCH, 1, &[record(1, 1, Some(b"a"))], false);
         assert_eq!(replica.request(&mut store, USER, &mut codec), Ok(Dispatch::Send(pull.clone())));
         store.fail_flushes_of.set(Some("log"));
-        assert!(replica.respond(&mut store, USER, &pull, &body, &mut codec).is_err());
+        assert!(
+            replica.respond(&mut store, USER, &pull, &body, &mut codec, &mut unreachable).is_err()
+        );
         assert!(store.is_saved());
         assert_eq!(store.range(0, u32::MAX).count(), 0);
         store.fail_flushes_of.set(None);
         assert_eq!(replica.request(&mut store, USER, &mut codec), Ok(Dispatch::Send(pull.clone())));
         assert_eq!(
-            replica.respond(&mut store, USER, &pull, &body, &mut codec),
+            replica.respond(&mut store, USER, &pull, &body, &mut codec, &mut unreachable),
             Ok(Some(Answer { standing: Standing::Settled, changed: true }))
         );
     }
@@ -1315,24 +1267,15 @@ mod simulation {
         ) -> Merged;
     }
 
-    struct Sealed<'a, T>(&'a T);
+    struct Mask;
 
-    impl<T: Scenario> Codec for Sealed<'_, T> {
+    impl Codec for Mask {
         fn seal(&mut self, _: &Identifier, content: &[u8]) -> Option<Vec<u8>> {
             Some(content.iter().map(|byte| byte ^ 0xA5).collect())
         }
 
         fn open(&mut self, identifier: &Identifier, ciphertext: &[u8]) -> Option<Vec<u8>> {
             self.seal(identifier, ciphertext)
-        }
-
-        fn merge(
-            &mut self,
-            ancestor: Option<&[u8]>,
-            local: Option<&[u8]>,
-            remote: Option<&[u8]>,
-        ) -> Option<Merged> {
-            Some(self.0.merge(ancestor, local, remote))
         }
     }
 
@@ -1355,9 +1298,8 @@ mod simulation {
             *self = Self::open(self.handles.clone());
         }
 
-        fn request(&mut self, scenario: &impl Scenario) -> Request {
-            let dispatch =
-                self.replica.request(&mut self.store, USER, &mut Sealed(scenario)).unwrap();
+        fn request(&mut self) -> Request {
+            let dispatch = self.replica.request(&mut self.store, USER, &mut Mask).unwrap();
             let Dispatch::Send(request) = dispatch else { panic!("{dispatch:?}") };
             request
         }
@@ -1368,8 +1310,12 @@ mod simulation {
             request: &Request,
             body: &[u8],
         ) -> Standing {
+            let merge =
+                &mut |ancestor: Option<&[u8]>, local: Option<&[u8]>, remote: Option<&[u8]>| {
+                    Some(scenario.merge(ancestor, local, remote))
+                };
             self.replica
-                .respond(&mut self.store, USER, request, body, &mut Sealed(scenario))
+                .respond(&mut self.store, USER, request, body, &mut Mask, merge)
                 .unwrap()
                 .unwrap()
                 .standing
@@ -1475,7 +1421,7 @@ mod simulation {
                     device.crash(&mut rng, size);
                 }
             } else {
-                let request = device.request(scenario);
+                let request = device.request();
                 if crashed {
                     device.crash(&mut rng, size);
                 } else if !rng.chance(loss) {
@@ -1505,7 +1451,7 @@ mod simulation {
             for device in &mut replicas {
                 for exchange in 0.. {
                     assert!(exchange < ROUNDS_MAX, "seed {seed}: a replica does not settle");
-                    let request = device.request(scenario);
+                    let request = device.request();
                     let response = server.serve(&request, PULL_SIZE_MAX);
                     if device.respond(scenario, &request, &response) == Standing::Settled {
                         break;
@@ -1523,12 +1469,12 @@ mod simulation {
             .into_iter()
             .filter_map(|record| {
                 let identifier = record.identifier;
-                Some((identifier, read_remote(record, &mut Sealed(scenario)).unwrap()?))
+                Some((identifier, read_remote(record, &mut Mask).unwrap()?))
             })
             .collect();
         for device in &mut replicas {
             assert_eq!(device.records(), held, "seed {seed}");
-            let request = device.request(scenario);
+            let request = device.request();
             assert!(
                 matches!(request, Request::Pull { since, .. } if since == server.collection.head())
             );

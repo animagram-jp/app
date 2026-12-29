@@ -21,10 +21,7 @@ use crate::{
     Language,
     coc7th::investigator::{Investigator, InvestigatorItem},
     file_store::FileStore,
-    object::{
-        Kinds, Rule,
-        dispute::{Describe, Dispute},
-    },
+    object::{Kinds, Rule, conflict::Describe},
 };
 
 /// (count, sides, modifier)
@@ -106,9 +103,7 @@ crate::enumerate! {
 }
 
 impl Kinds for Kind {
-    type Disputed = Dispute<Investigator>;
-
-    fn rule(self) -> Option<Rule> {
+    fn rule<S: FileStore>(self) -> Option<Rule<S>> {
         Some(match self {
             Self::Investigator => Rule::record::<Investigator>(),
             Self::InvestigatorConflict => Rule::conflict::<Investigator>(),
@@ -143,7 +138,7 @@ mod tests {
             Backstory, Characteristic, Memo, Skill, Specialization, Specialty, points,
         },
         file_store::{MemoryHandles, MemoryStore},
-        object::{Conflict, Identifier, Merged, ObjectError, Record, dispute},
+        object::{Conflict, Identifier, Merged, ObjectError, Record, conflict},
         parse,
     };
 
@@ -240,7 +235,7 @@ mod tests {
     ) -> (Option<Record<Investigator>>, Option<Conflict<Investigator>>) {
         let bytes = [ancestor, local, remote].map(|record| record.map(Output::to_bytes));
         let [ancestor, local, remote] = bytes.each_ref().map(Option::as_deref);
-        let merged = Kind::merge(ancestor, local, remote, LATER).unwrap();
+        let merged = Kind::merge::<MemoryStore>(ancestor, local, remote, LATER).unwrap();
         (
             merged.record.map(|bytes| parse(&bytes).unwrap()),
             merged
@@ -275,7 +270,7 @@ mod tests {
 
     #[test]
     fn every_item_has_its_own_name_and_shows_its_edits() {
-        dispute::tests::every_item_has_its_own_name_and_shows_its_edits(
+        conflict::tests::every_item_has_its_own_name_and_shows_its_edits(
             &MemoryStore::new(MemoryHandles::new()).unwrap(),
             &sheet().body,
             &InvestigatorItem::LIST[1..],
@@ -355,7 +350,7 @@ mod tests {
         assert_eq!(meet(Some(&ancestor), Some(&ancestor), None), (None, None));
         let conflict = Record::new(meet(Some(&ancestor), Some(&edited), None).1.unwrap());
         assert_eq!(
-            Kind::merge(None, None, Some(&conflict.to_bytes()), LATER).unwrap(),
+            Kind::merge::<MemoryStore>(None, None, Some(&conflict.to_bytes()), LATER).unwrap(),
             Merged { record: None, conflict: None }
         );
     }
@@ -365,10 +360,13 @@ mod tests {
         let bytes = sheet().to_bytes();
         for remote in [&bytes[..bytes.len() - 1], &[]] {
             assert!(matches!(
-                Kind::merge(None, Some(&bytes), Some(remote), LATER),
+                Kind::merge::<MemoryStore>(None, Some(&bytes), Some(remote), LATER),
                 Err(ObjectError::Merge)
             ));
         }
-        assert!(matches!(Kind::merge(None, Some(&[9]), None, LATER), Err(ObjectError::Kind(9))));
+        assert!(matches!(
+            Kind::merge::<MemoryStore>(None, Some(&[9]), None, LATER),
+            Err(ObjectError::Kind(9))
+        ));
     }
 }

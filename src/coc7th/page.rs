@@ -10,7 +10,7 @@ use core::{
 use crate::{
     ColorScheme, Language,
     coc7th::Entry,
-    desk::Layout,
+    handler::Layout,
     host::{
         Attribute, Command,
         dom::{Id, Tag},
@@ -52,14 +52,11 @@ impl Header {
 crate::enumerate! {
     pub Dialog(u8) {
         Other,
-        Authentication,
         Heading,
         List,
         Options,
         Number,
         Message,
-        Submit,
-        Cancel,
     }
 }
 
@@ -67,8 +64,6 @@ impl Dialog {
     pub const fn number(self) -> [u16; 1] {
         match self {
             Self::Other | Self::Heading | Self::List | Self::Options | Self::Message => [0],
-            Self::Authentication | Self::Submit => [1],
-            Self::Cancel => [2],
             Self::Number => [4],
         }
     }
@@ -126,6 +121,7 @@ impl Label {
 impl Layout for Page {
     const CONFLICT: Self = Self::Conflict;
     const IMPORT: Self = Self::Import;
+    const PRESERVATION: Self = Self::Preservation;
     const RELOAD: Self = Self::Reload;
     const UNLOCK: Self = Self::Unlock;
 
@@ -177,6 +173,7 @@ pub enum Page {
     Dice,
     Import,
     Reload,
+    Preservation,
     Conflict,
     Appearance,
     AppearanceOption(ColorScheme),
@@ -227,6 +224,7 @@ impl Page {
                 header(&[(Tag::Div, Header::Investigator.number()[1]), (Tag::Input, 0)])
             }
             Self::Reload => header(&[(Tag::Button, Header::Reload.number()[0])]),
+            Self::Preservation => header(&[(Tag::Input, Header::Preservation.number()[0])]),
             Self::Conflict => header(&[(Tag::Button, Header::Conflict.number()[0])]),
             Self::Appearance => object::Appearance::<
                 { Header::Appearance.number()[0] },
@@ -258,7 +256,7 @@ impl Page {
                 dialog(&[(Tag::Label, Dialog::Number.number()[0]), (Tag::Input, 0)])
             }
             Self::Message => dialog(&[(Tag::Output, Dialog::Message.number()[0])]),
-            Self::Submit => Submit::<{ Dialog::Submit.number()[0] }>::to_dom(),
+            Self::Submit => Submit::to_dom(),
             Self::Form => Id::new(&[(Tag::Form, 0)]),
             Self::Toast(part) => Toast::to_dom(part),
         }
@@ -266,12 +264,9 @@ impl Page {
 
     pub fn draw_label(language: Language) -> Vec<Command> {
         let labels = Label::list().iter().map(|label| (label.dom(), label.display(language)));
-        let authentications = Authentication::list().iter().map(|&authentication| {
-            (
-                authentication.to_name::<{ Dialog::Authentication.number()[0] }>(),
-                authentication.display(language),
-            )
-        });
+        let authentications = Authentication::list()
+            .iter()
+            .map(|&authentication| (authentication.to_name(), authentication.display(language)));
         labels
             .chain(authentications)
             .map(|(id, label)| Command::SetText { id, value: String::from(label) })
@@ -311,6 +306,9 @@ impl Page {
                 Self::Appearance
             }
             [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Unlock.number()[0] => Self::Unlock,
+            [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Preservation.number()[0] => {
+                Self::Preservation
+            }
             [(Tag::Header, 0), (Tag::Div, list), (Tag::Input, 0)]
                 if *list == Header::Investigator.number()[1] =>
             {
@@ -348,9 +346,7 @@ impl Page {
                 Self::Message
             }
             [(Tag::Dialog, 0), (Tag::Div, n)] if *n == Dialog::Options.number()[0] => Self::Options,
-            [(Tag::Dialog, 0), (Tag::Button, n)] if *n == Dialog::Submit.number()[0] => {
-                Self::Submit
-            }
+            [(Tag::Dialog, 0), (Tag::Button, _)] if Submit::from_dom(id).is_some() => Self::Submit,
             [(Tag::Dialog, 0), (Tag::Label, n)] if *n == Dialog::Number.number()[0] => Self::Number,
             [(Tag::Dialog, 0), (Tag::Label, n), (Tag::Input, 0)]
                 if *n == Dialog::Number.number()[0] =>
@@ -381,6 +377,7 @@ mod tests {
             Page::Dice,
             Page::Import,
             Page::Reload,
+            Page::Preservation,
             Page::Conflict,
             Page::Appearance,
             Page::Unlock,
@@ -416,6 +413,7 @@ mod tests {
             (Page::Investigator, "aria-haspopup=\"listbox\""),
             (Page::Dice, "aria-label=\"Dice\""),
             (Page::Reload, "data-facet=\"reload\""),
+            (Page::Preservation, "data-facet=\"sync\""),
             (Page::Conflict, " hidden "),
             (Page::Appearance, "aria-label=\"Appearance\""),
             (Page::Import, "type=\"file\""),
@@ -463,16 +461,11 @@ mod tests {
         let at = |tag: Tag, n: u16| Id::new(&[(Tag::Dialog, 0), (tag, n)]);
         match dialog {
             Dialog::Other => Vec::new(),
-            Dialog::Authentication => (first..)
-                .take(object::Authentication::list().len())
-                .map(|n| at(Tag::Label, n))
-                .collect(),
             Dialog::Heading => Vec::from([at(Tag::Header, first)]),
             Dialog::List => Vec::from([at(Tag::Dl, first)]),
             Dialog::Message => Vec::from([at(Tag::Output, first)]),
             Dialog::Options => Vec::from([at(Tag::Div, first)]),
             Dialog::Number => Vec::from([at(Tag::Label, first)]),
-            Dialog::Submit | Dialog::Cancel => Vec::from([at(Tag::Button, first)]),
         }
     }
 

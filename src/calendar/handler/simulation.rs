@@ -5,12 +5,12 @@ use super::*;
 use crate::{
     En,
     calendar::appointment::Field,
-    desk::simulation::{
-        self, Device, Html, LIST, Stage, choice, content, disputed_pair, edit, pair, synchronize,
-    },
     file_store::MemoryStore,
+    handler::simulation::{
+        self, Device, Html, Stage, choice, conflicted_pair, content, edit, pair, synchronize,
+    },
     host::dom::html_id,
-    object::{Side, dispute::Choice},
+    object::{Side, conflict::Choice},
     time::pack,
 };
 
@@ -40,12 +40,12 @@ impl Stage for Calendar {
 
     fn start(now_in_ms: u64) -> Self::Handler {
         let mut handler = Handler::new(1500.0, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), 16.0);
-        handler.desk.now_in_ms = now_in_ms;
+        handler.state.now_in_ms = now_in_ms;
         handler
     }
 
-    fn desk(handler: &Self::Handler) -> &Desk<MemoryStore> {
-        &handler.desk
+    fn state(handler: &Self::Handler) -> &State<MemoryStore> {
+        &handler.state
     }
 
     fn seed(store: &mut MemoryStore) {
@@ -100,7 +100,7 @@ impl Stage for Calendar {
         if !device.dom.open {
             Self::open(device, id);
         }
-        let control = html_id(&[Field::Title, Field::Note][field].to_dom::<LIST>()[0]);
+        let control = html_id(&[Field::Title, Field::Note][field].to_dom()[0]);
         let shown = Self::values(&device.store().decode::<Record<Appointment>>(id).unwrap());
         assert_eq!(device.dom.values[&control], shown[field]);
         device.dom.values.insert(control, String::from(value));
@@ -147,7 +147,7 @@ impl Stage for Calendar {
     }
 
     fn expected(device: &Device<Self>) -> BTreeSet<String> {
-        let subjects = device.handler.desk.subjects();
+        let subjects = device.handler.state.subjects();
         device
             .bodies()
             .values()
@@ -167,8 +167,8 @@ fn open(device: &mut Device<Calendar>, number: u8) {
 }
 
 #[test]
-fn an_entry_form_after_a_dispute_has_its_own_controls_again() {
-    let (_, [mut device, _]) = disputed_pair::<Calendar>();
+fn an_entry_form_after_a_conflict_has_its_own_controls_again() {
+    let (_, [mut device, _]) = conflicted_pair::<Calendar>();
     open(&mut device, 2);
     let expected = device.dom.submission();
     device.close();
@@ -177,8 +177,8 @@ fn an_entry_form_after_a_dispute_has_its_own_controls_again() {
     open(&mut device, 2);
     assert_eq!(device.dom.submission(), expected);
     for n in 1..=Choice::COUNT {
-        assert!(!device.dom.hidden(&Choice::to_row::<LIST>(n)));
-        assert!(device.dom.hidden(&Choice::to_dom::<LIST>(n)));
+        assert!(!device.dom.hidden(&Choice::to_row(n)));
+        assert!(device.dom.hidden(&Choice::to_dom(n)));
     }
 }
 
@@ -199,7 +199,7 @@ fn a_deletion_that_met_an_edit_is_offered_again() {
         device.click(Page::Conflict.to_dom());
         assert_eq!(choice(device, 1), ["削除", "残す", "削除する"]);
         if delete {
-            device.dom.check(&html_id(&Choice::to_input::<LIST>(1, Side::Remote)));
+            device.dom.check(&html_id(&Choice::to_input(1, Side::Remote)));
         }
         device.submit();
         assert_eq!(device.bodies().contains_key(&Identifier([1; 16])), !delete);
@@ -217,7 +217,7 @@ fn a_pull_waits_for_the_open_form_and_nothing_is_overwritten() {
     open(first, 1);
     synchronize(&mut peer, first);
     assert_eq!(content(first, 1), ["title1", "note1"]);
-    first.dom.values.insert(html_id(&Field::Title.to_dom::<LIST>()[0]), String::from("near"));
+    first.dom.values.insert(html_id(&Field::Title.to_dom()[0]), String::from("near"));
     first.submit();
     first.save();
     peer.settle(first);
@@ -231,5 +231,5 @@ fn the_entry_form_names_its_rows_in_the_chosen_language() {
     let (_, [mut device, _]) = pair::<Calendar>();
     device.click(Page::LanguageOption(Language::En(En::Gb)).to_dom());
     open(&mut device, 1);
-    assert_eq!(device.dom.text(&Choice::to_name::<LIST>(1)), "Title");
+    assert_eq!(device.dom.text(&Choice::to_name(1)), "Title");
 }

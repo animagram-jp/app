@@ -57,10 +57,10 @@ pub mod calendar;
 pub mod coc7th;
 #[cfg(feature = "credential")]
 pub mod credential;
-#[cfg(feature = "vault")]
-pub mod desk;
 pub mod event;
 pub mod file_store;
+#[cfg(feature = "vault")]
+pub mod handler;
 pub mod host;
 #[cfg(feature = "meet")]
 pub mod meet;

@@ -12,25 +12,19 @@ use super::*;
 use crate::{
     Input, Output, Rng, credential,
     event::{
-        GET_CREDENTIAL_REQUEST, Handler, LOGIN_REQUEST, LOGOUT_REQUEST, STATUS_OK,
-        STATUS_UNAUTHORIZED,
+        GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST, STATUS_OK, STATUS_UNAUTHORIZED,
     },
     file_store::{MemoryHandles, MemoryStore},
     host::{
         Flags, KeyName,
         dom::{Tag, html_id},
     },
-    object::{
-        Conflict, Identifier, Record, Side,
-        dispute::{Describe, Dispute},
-        explain_stranger, identify,
-    },
+    object::{Conflict, Identifier, Record, Side, conflict::Describe, explain_stranger, identify},
     server::sync::{Collection, Entry as SyncEntry, PULL_SIZE_MAX},
     sync::is_state,
     vault,
 };
 
-pub(crate) const LIST: u16 = 0;
 const USER: Identifier = Identifier([200; 16]);
 const STRANGER: Identifier = Identifier([201; 16]);
 const START_IN_MS: u64 = 1_790_900_000_000;
@@ -47,12 +41,12 @@ pub(crate) trait Stage: Sized + 'static {
     const FIELDS: [&'static str; 2];
     type Body: Describe;
     type Page: Layout;
-    type Handler: Handler<Store = MemoryStore, Desk: Observe>;
+    type Handler: Handler<Store = MemoryStore, Page = Self::Page>;
 
     fn html() -> &'static Html;
     fn file() -> Vec<u8>;
     fn start(now_in_ms: u64) -> Self::Handler;
-    fn desk(handler: &Self::Handler) -> &<Self::Handler as Handler>::Desk;
+    fn state(handler: &Self::Handler) -> &StateOf<Self>;
     fn seed(store: &mut MemoryStore);
     fn values(body: &Self::Body) -> [String; 2];
     fn set(body: &mut Self::Body, field: usize, value: &str);
@@ -63,57 +57,12 @@ pub(crate) trait Stage: Sized + 'static {
     fn expected(device: &Device<Self>) -> BTreeSet<String>;
 }
 
-pub(crate) trait Observe {
-    fn set_now(&mut self, now_in_ms: u64);
-    fn set_store(&mut self, store: MemoryStore);
-    fn store(&self) -> Option<&MemoryStore>;
-    fn is_unlocked(&self) -> bool;
-    fn is_stranger(&self) -> bool;
-}
-
-impl<
-    K: Kinds,
-    P: Layout,
-    E: Content,
-    const LABEL_NUMBER: u16,
-    const DL_NUMBER: u16,
-    const SUBMIT_NUMBER: u16,
-    const CANCEL_NUMBER: u16,
-    const INPUT_NUMBER: u16,
-> Observe
-    for Desk<
-        MemoryStore,
-        K,
-        P,
-        E,
-        LABEL_NUMBER,
-        DL_NUMBER,
-        SUBMIT_NUMBER,
-        CANCEL_NUMBER,
-        INPUT_NUMBER,
-    >
-{
-    fn set_now(&mut self, now_in_ms: u64) {
-        self.now_in_ms = now_in_ms;
-    }
-
-    fn set_store(&mut self, store: MemoryStore) {
-        self.store = Some(store);
-        self.stale = true;
-    }
-
-    fn store(&self) -> Option<&MemoryStore> {
-        self.store.as_ref()
-    }
-
-    fn is_unlocked(&self) -> bool {
-        self.keyring.is_unlocked()
-    }
-
-    fn is_stranger(&self) -> bool {
-        matches!(self.dialog, Some(Dialog::Stranger))
-    }
-}
+type StateOf<A> = State<
+    MemoryStore,
+    <<A as Stage>::Handler as Handler>::Kind,
+    <A as Stage>::Page,
+    <<A as Stage>::Handler as Handler>::Entry,
+>;
 
 #[derive(PartialEq)]
 enum ControlKind {
@@ -342,8 +291,10 @@ impl<A: Stage> Device<A> {
     fn new(now_in_ms: u64) -> Self {
         let handles = MemoryHandles::new();
         let mut handler = A::start(now_in_ms);
-        handler.desk().set_store(MemoryStore::new(handles.clone()).unwrap());
-        let mut device = Self { handler, handles, dom: Dom::new(A::html()), sent: Vec::new() };
+        let dom = Dom::new(A::html());
+        handler.state().store = Some(MemoryStore::new(handles.clone()).unwrap());
+        handler.state().stale = true;
+        let mut device = Self { handler, handles, dom, sent: Vec::new() };
         device.act(|handler| handler.initial_draw());
         device
     }
@@ -436,12 +387,16 @@ impl<A: Stage> Device<A> {
         self.dom.flag(&html_id(&A::Page::UNLOCK.to_dom()), "checked")
     }
 
-    pub(crate) fn desk(&self) -> &<A::Handler as Handler>::Desk {
-        A::desk(&self.handler)
+    pub(crate) fn state(&self) -> &StateOf<A> {
+        A::state(&self.handler)
+    }
+
+    fn is_asked_about_a_stranger(&self) -> bool {
+        matches!(self.state().dialog, Some(Dialog::Stranger))
     }
 
     pub(crate) fn store(&self) -> &MemoryStore {
-        self.desk().store().unwrap()
+        self.state().store.as_ref().unwrap()
     }
 
     fn records(&self) -> BTreeMap<Identifier, Vec<u8>> {
@@ -456,12 +411,16 @@ impl<A: Stage> Device<A> {
             .collect()
     }
 
-    pub(crate) fn disputes(&self) -> Vec<Dispute<A::Body>> {
-        Dispute::list(self.store())
+    pub(crate) fn conflicts(&self) -> Vec<Conflict<A::Body>> {
+        let store = self.store();
+        store::ids::<Conflict<A::Body>>(store)
+            .filter_map(|id| Conflict::find(store, id))
+            .map(|(conflict, ..)| conflict)
+            .collect()
     }
 
-    pub(crate) fn disputed(&self) -> String {
-        format!("競合 {}", self.disputes().len())
+    pub(crate) fn conflicted(&self) -> String {
+        format!("競合 {}", self.conflicts().len())
     }
 
     fn fetches(&mut self) -> Vec<(u32, String, Vec<u8>)> {
@@ -487,7 +446,8 @@ impl<A: Stage> Device<A> {
     fn seed(&mut self) {
         A::seed(&mut MemoryStore::new(self.handles.clone()).unwrap());
         let store = MemoryStore::new(self.handles.clone()).unwrap();
-        self.handler.desk().set_store(store);
+        self.handler.state().store = Some(store);
+        self.handler.state().stale = true;
         self.act(|_| (vec![], vec![]));
     }
 }
@@ -505,7 +465,7 @@ fn message() -> Id {
 }
 
 fn preservation() -> Id {
-    Preservation::<2>::to_dom()
+    Id::new(&[(Tag::Header, 0), (Tag::Input, 2)])
 }
 
 enum Step {
@@ -530,7 +490,7 @@ struct World<A: Stage> {
     seen:       [Option<(Identifier, u32, [String; 2])>; DEVICES],
     collection: Collection<MemoryStore>,
     alive:      BTreeSet<String>,
-    disputed:   BTreeMap<String, Identifier>,
+    conflicted: BTreeMap<String, Identifier>,
     deleted:    BTreeSet<Identifier>,
     counts:     BTreeMap<&'static str, usize>,
 }
@@ -550,7 +510,7 @@ impl<A: Stage> World<A> {
             seen:       [const { None }; DEVICES],
             collection: Collection::new(store).unwrap(),
             alive:      BTreeSet::new(),
-            disputed:   BTreeMap::new(),
+            conflicted: BTreeMap::new(),
             deleted:    BTreeSet::new(),
             counts:     BTreeMap::new(),
         };
@@ -628,7 +588,7 @@ impl<A: Stage> World<A> {
 
     fn begin(&mut self, device: usize) {
         let entry = &mut self.devices[device];
-        if entry.dom.open || entry.desk().store().is_none() {
+        if entry.dom.open || entry.state().store.is_none() {
             return;
         }
         if !entry.dom.hidden(&A::Page::CONFLICT.to_dom()) && self.rng.chance(50) {
@@ -668,7 +628,7 @@ impl<A: Stage> World<A> {
         if !entry.dom.open {
             return;
         }
-        if entry.desk().store().is_none() || self.rng.chance(20) {
+        if entry.state().store.is_none() || self.rng.chance(20) {
             self.seen[device] = None;
             return entry.close();
         }
@@ -689,20 +649,21 @@ impl<A: Stage> World<A> {
     fn decide(&mut self, device: usize) {
         let entry = &mut self.devices[device];
         let mut n = 1;
-        while n <= Choice::COUNT && !entry.dom.hidden(&Choice::to_dom::<LIST>(n)) {
-            assert!(!entry.dom.text(&Choice::to_name::<LIST>(n)).is_empty());
+        while n <= Choice::COUNT && !entry.dom.hidden(&Choice::to_dom(n)) {
+            assert!(!entry.dom.text(&Choice::to_name(n)).is_empty());
             let [current, other] = [Side::Local, Side::Remote]
-                .map(|side| String::from(entry.dom.text(&Choice::to_value::<LIST>(n, side))));
+                .map(|side| String::from(entry.dom.text(&Choice::to_value(n, side))));
             let other_chosen = self.rng.chance(50);
             if other_chosen {
-                let id = html_id(&Choice::to_input::<LIST>(n, Side::Remote));
+                let id = html_id(&Choice::to_input(n, Side::Remote));
                 entry.dom.check(&id);
             }
             if (current.as_str(), other.as_str()) == ("残す", "削除する") {
                 if other_chosen {
-                    let dispute = entry.disputes().swap_remove(0);
-                    self.deleted.insert(dispute.conflict.subject);
-                    for value in A::values(&dispute.current) {
+                    let conflict = entry.conflicts().swap_remove(0);
+                    let (_, current) = &entry.bodies()[&conflict.subject];
+                    self.deleted.insert(conflict.subject);
+                    for value in A::values(current) {
                         self.alive.remove(&value);
                     }
                 }
@@ -722,7 +683,7 @@ impl<A: Stage> World<A> {
 
     fn act(&mut self, device: usize) {
         let entry = &mut self.devices[device];
-        if !entry.dom.open && !entry.desk().is_unlocked() {
+        if !entry.dom.open && !entry.state().is_unlocked() {
             self.count("expired");
             return self.devices[device].unlock();
         }
@@ -738,7 +699,7 @@ impl<A: Stage> World<A> {
             }
             10 => {
                 let entry = &mut self.devices[device];
-                if entry.desk().store().is_some() && !entry.dom.open {
+                if entry.state().store.is_some() && !entry.dom.open {
                     entry.act(|handler| handler.process_lost());
                     self.schedule(5_000, Step::Attach { device });
                 }
@@ -755,7 +716,7 @@ impl<A: Stage> World<A> {
 
     fn attach(&mut self, device: usize) {
         let entry = &mut self.devices[device];
-        if entry.desk().store().is_none() {
+        if entry.state().store.is_none() {
             entry.handles = entry.handles.duplicate();
             let handles = entry.handles.clone();
             entry.act(|handler| handler.process_opened(Ok(handles)));
@@ -771,7 +732,7 @@ impl<A: Stage> World<A> {
         | Step::Arrive { device, .. }
         | Step::Answer { device, .. }
         | Step::Timeout { device, .. }) = step;
-        self.devices[device].handler.desk().set_now(START_IN_MS + self.now);
+        self.devices[device].handler.state().now_in_ms = START_IN_MS + self.now;
         match step {
             Step::Act { .. } => {
                 self.act(device);
@@ -787,7 +748,7 @@ impl<A: Stage> World<A> {
                     self.seen[device] = None;
                 }
                 self.devices[device].save();
-                if !self.devices[device].desk().is_unlocked() {
+                if !self.devices[device].state().is_unlocked() {
                     self.devices[device].unlock();
                 }
                 self.visible[device] = true;
@@ -816,23 +777,23 @@ impl<A: Stage> World<A> {
 
     fn check(&mut self, device: usize) {
         let entry = &self.devices[device];
-        assert_eq!(entry.dom.open, entry.desk().editing());
-        assert_eq!(entry.checked(), entry.desk().is_unlocked());
-        let Some(store) = entry.desk().store() else { return };
+        assert_eq!(entry.dom.open, entry.state().dialog.is_some());
+        assert_eq!(entry.checked(), entry.state().is_unlocked());
+        let Some(store) = &entry.state().store else { return };
         assert_eq!(entry.persistence().0, store.is_saved());
         for conflict in store::list::<Conflict<A::Body>>(store).unwrap() {
             if let Some(alternative) = &conflict.alternative {
                 let subject = conflict.subject;
-                self.disputed.extend(A::values(alternative).map(|value| (value, subject)));
+                self.conflicted.extend(A::values(alternative).map(|value| (value, subject)));
             }
         }
         if entry.dom.open {
             return;
         }
-        let count = entry.disputes().len();
+        let count = entry.conflicts().len();
         assert_eq!(entry.dom.hidden(&A::Page::CONFLICT.to_dom()), count == 0);
         if count > 0 {
-            assert_eq!(entry.dom.text(&A::Page::CONFLICT.to_dom()), entry.disputed());
+            assert_eq!(entry.dom.text(&A::Page::CONFLICT.to_dom()), entry.conflicted());
         }
         assert_eq!(A::shown(entry), A::expected(entry));
     }
@@ -856,11 +817,11 @@ fn run<A: Stage>(seed: u64) -> BTreeMap<&'static str, usize> {
     for (_, record) in world.devices[0].bodies().values() {
         present.extend(A::values(record));
     }
-    for dispute in world.devices[0].disputes() {
-        present.extend(dispute.conflict.alternative.iter().flat_map(|a| A::values(a)));
+    for conflict in world.devices[0].conflicts() {
+        present.extend(conflict.alternative.iter().flat_map(|a| A::values(a)));
     }
     for value in world.alive.difference(&present) {
-        let subject = world.disputed.get(value);
+        let subject = world.conflicted.get(value);
         assert!(
             subject.is_some_and(|subject| world.deleted.contains(subject)),
             "seed {seed}: {value} {present:?}"
@@ -947,15 +908,15 @@ pub(crate) fn edit<A: Stage>(device: &mut Device<A>, number: u8, field: usize, v
 
 pub(crate) fn choice<A: Stage>(device: &Device<A>, n: u16) -> [&str; 3] {
     [
-        device.dom.text(&Choice::to_name::<LIST>(n)),
-        device.dom.text(&Choice::to_value::<LIST>(n, Side::Local)),
-        device.dom.text(&Choice::to_value::<LIST>(n, Side::Remote)),
+        device.dom.text(&Choice::to_name(n)),
+        device.dom.text(&Choice::to_value(n, Side::Local)),
+        device.dom.text(&Choice::to_value(n, Side::Remote)),
     ]
 }
 
 pub(crate) fn choices<A: Stage>(device: &Device<A>) -> Vec<[&str; 3]> {
     (1..=Choice::COUNT)
-        .filter(|&n| !device.dom.hidden(&Choice::to_row::<LIST>(n)))
+        .filter(|&n| !device.dom.hidden(&Choice::to_row(n)))
         .map(|n| choice(device, n))
         .collect()
 }
@@ -965,10 +926,10 @@ pub(crate) fn content<A: Stage>(device: &Device<A>, number: u8) -> [String; 2] {
 }
 
 pub(crate) fn advance<A: Stage>(device: &mut Device<A>, now_in_ms: u64) {
-    device.handler.desk().set_now(START_IN_MS + now_in_ms);
+    device.handler.state().now_in_ms = START_IN_MS + now_in_ms;
 }
 
-pub(crate) fn disputed_pair<A: Stage>() -> (Peer, [Device<A>; 2]) {
+pub(crate) fn conflicted_pair<A: Stage>() -> (Peer, [Device<A>; 2]) {
     let (mut peer, mut devices) = pair();
     for (index, device) in devices.iter_mut().enumerate() {
         advance(device, 1_000 * (index as u64 + 1));
@@ -981,23 +942,23 @@ pub(crate) fn disputed_pair<A: Stage>() -> (Peer, [Device<A>; 2]) {
     (peer, devices)
 }
 
-pub(crate) fn a_dispute_shows_both_values_in_the_shared_rows<A: Stage>() {
-    let (_, [mut device, _]) = disputed_pair::<A>();
+pub(crate) fn a_conflict_shows_both_values_in_the_shared_rows<A: Stage>() {
+    let (_, [mut device, _]) = conflicted_pair::<A>();
     assert_eq!(content(&device, 1), ["b", "d"]);
     assert_eq!(device.dom.text(&A::Page::CONFLICT.to_dom()), "競合 1");
     device.click(A::Page::CONFLICT.to_dom());
     assert_eq!(device.dom.text(&heading()), "b");
-    assert_eq!(device.dom.text(&message()), dispute::explain(Language::Ja));
+    assert_eq!(device.dom.text(&message()), conflict::explain(Language::Ja));
     let [first, second] = A::FIELDS;
     assert_eq!(choices(&device), [[first, "b", "a"], [second, "d", "なし"]]);
     assert_eq!(device.dom.submission(), "1=%31&2=%31");
 }
 
-pub(crate) fn the_chosen_values_reach_every_device_and_close_the_dispute<A: Stage>() {
-    let (mut peer, mut devices) = disputed_pair::<A>();
+pub(crate) fn the_chosen_values_reach_every_device_and_close_the_conflict<A: Stage>() {
+    let (mut peer, mut devices) = conflicted_pair::<A>();
     let device = &mut devices[0];
     device.click(A::Page::CONFLICT.to_dom());
-    device.dom.check(&html_id(&Choice::to_input::<LIST>(1, Side::Remote)));
+    device.dom.check(&html_id(&Choice::to_input(1, Side::Remote)));
     advance(device, 60_000);
     device.submit();
     assert!(!device.dom.open);
@@ -1031,7 +992,7 @@ fn rewrite_elsewhere<A: Stage>(device: &mut Device<A>, number: u8, value: &str) 
 }
 
 pub(crate) fn the_page_behind_an_open_dialog_is_drawn_again_once_it_closes<A: Stage>() {
-    let (_, [mut device, _]) = disputed_pair::<A>();
+    let (_, [mut device, _]) = conflicted_pair::<A>();
     let shown = A::shown(&device);
     device.click(A::Page::CONFLICT.to_dom());
     rewrite_elsewhere(&mut device, 2, "c");
@@ -1042,7 +1003,7 @@ pub(crate) fn the_page_behind_an_open_dialog_is_drawn_again_once_it_closes<A: St
 }
 
 pub(crate) fn a_conflict_with_nothing_left_to_show_ends_with_the_next_save<A: Stage>() {
-    let (mut peer, [mut device, mut other]) = disputed_pair::<A>();
+    let (mut peer, [mut device, mut other]) = conflicted_pair::<A>();
     edit(&mut device, 1, 0, "a");
     edit(&mut device, 1, 1, "");
     assert!(device.dom.hidden(&A::Page::CONFLICT.to_dom()));
@@ -1056,12 +1017,12 @@ pub(crate) fn a_conflict_with_nothing_left_to_show_ends_with_the_next_save<A: St
     }
 }
 
-pub(crate) fn a_dispute_that_changed_while_it_was_open_is_shown_again_and_adopts_nothing<
+pub(crate) fn a_conflict_that_changed_while_it_was_open_is_shown_again_and_adopts_nothing<
     A: Stage,
 >() {
-    let (_, [mut device, _]) = disputed_pair::<A>();
+    let (_, [mut device, _]) = conflicted_pair::<A>();
     device.click(A::Page::CONFLICT.to_dom());
-    device.dom.check(&html_id(&Choice::to_input::<LIST>(1, Side::Remote)));
+    device.dom.check(&html_id(&Choice::to_input(1, Side::Remote)));
     rewrite_elsewhere(&mut device, 1, "c");
     device.submit();
     assert!(device.dom.open);
@@ -1070,7 +1031,7 @@ pub(crate) fn a_dispute_that_changed_while_it_was_open_is_shown_again_and_adopts
     assert_eq!(device.dom.submission(), "1=%31&2=%31");
 }
 
-pub(crate) fn the_next_dispute_replaces_the_rows_of_the_one_before_it<A: Stage>() {
+pub(crate) fn the_next_conflict_replaces_the_rows_of_the_one_before_it<A: Stage>() {
     for noted in [1, 2] {
         let (mut peer, mut devices) = pair::<A>();
         for (index, device) in devices.iter_mut().enumerate() {
@@ -1111,7 +1072,7 @@ pub(crate) fn a_login_shows_its_outcome_and_keeps_the_lock_true_to_the_session<A
         device.fetches();
         device.respond(LOGIN_REQUEST, status, body);
         assert_eq!(device.checked(), unlocked, "{status}");
-        assert_eq!(device.checked(), device.desk().is_unlocked());
+        assert_eq!(device.checked(), device.state().is_unlocked());
         let shown = |message| device.dom.texts.values().any(|text| text == message);
         assert!(login.display(Language::Ja).is_none_or(shown), "{status}");
     }
@@ -1176,23 +1137,23 @@ pub(crate) fn declining_another_account_logs_out_and_keeps_every_record<A: Stage
     let (peer, mut device) = strange::<A>();
     let records = device.records();
     device.close();
-    assert!(!device.desk().is_unlocked());
+    assert!(!device.state().is_unlocked());
     assert!(!device.checked());
     assert_eq!(device.records(), records);
     assert!(peer.collection.pull(0, PULL_SIZE_MAX).0.is_empty());
 }
 
 pub(crate) fn another_account_waits_for_the_open_dialog<A: Stage>() {
-    let (_, [mut device, _]) = disputed_pair::<A>();
+    let (_, [mut device, _]) = conflicted_pair::<A>();
     device.log_out();
     let mut peer = Peer { user: STRANGER, ..Peer::new() };
     device.unlock();
     device.click(A::Page::CONFLICT.to_dom());
     peer.settle(&mut device);
-    assert!(device.dom.open && !device.desk().is_stranger());
+    assert!(device.dom.open && !device.is_asked_about_a_stranger());
     device.close();
     peer.settle(&mut device);
-    assert!(device.dom.open && device.desk().is_stranger());
+    assert!(device.dom.open && device.is_asked_about_a_stranger());
 }
 
 pub(crate) fn a_file_read_while_the_store_is_away_is_imported_once_it_is_back<A: Stage>() {
@@ -1222,15 +1183,15 @@ pub(crate) fn a_file_read_while_the_store_is_away_is_imported_once_it_is_back<A:
 
 macro_rules! tests {
     ($stage:ty) => {
-        $crate::desk::simulation::tests! {
+        $crate::handler::simulation::tests! {
             $stage:
             every_device_shows_every_value_nobody_replaced_once_the_world_is_quiet,
-            a_dispute_shows_both_values_in_the_shared_rows,
-            the_chosen_values_reach_every_device_and_close_the_dispute,
-            a_dispute_that_changed_while_it_was_open_is_shown_again_and_adopts_nothing,
+            a_conflict_shows_both_values_in_the_shared_rows,
+            the_chosen_values_reach_every_device_and_close_the_conflict,
+            a_conflict_that_changed_while_it_was_open_is_shown_again_and_adopts_nothing,
             a_conflict_with_nothing_left_to_show_ends_with_the_next_save,
             the_page_behind_an_open_dialog_is_drawn_again_once_it_closes,
-            the_next_dispute_replaces_the_rows_of_the_one_before_it,
+            the_next_conflict_replaces_the_rows_of_the_one_before_it,
             a_login_shows_its_outcome_and_keeps_the_lock_true_to_the_session,
             an_unreachable_server_is_asked_again_and_then_synchronized,
             a_login_after_a_logout_does_not_wait_for_the_answer_the_logout_abandoned,
@@ -1245,7 +1206,7 @@ macro_rules! tests {
         $(
             #[test]
             fn $name() {
-                $crate::desk::simulation::$name::<$stage>();
+                $crate::handler::simulation::$name::<$stage>();
             }
         )*
     };

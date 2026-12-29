@@ -4,7 +4,7 @@ pub mod handler;
 pub mod import;
 pub mod page;
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
@@ -12,7 +12,7 @@ use core::{
     iter::Iterator,
     marker::Copy,
     option::Option::{self, None, Some},
-    primitive::{i64, str, u8, u32, u64, usize},
+    primitive::{i64, str, u8, u32, u64},
 };
 
 use arbitrary_int::{traits::Integer, u4, u5, u13};
@@ -23,10 +23,7 @@ use crate::{
     calendar::appointment::{Appointment, AppointmentItem, Cell, Parent, Tag, TagItem},
     event::store,
     file_store::FileStore,
-    object::{
-        Kinds, Record, Rule,
-        dispute::{self, Choice, Describe, Dispute},
-    },
+    object::{Kinds, Record, Rule, conflict::Describe},
     time::{Day, Length, Month, Stamp, Unit, YEARS, Year, days_in_month},
 };
 
@@ -45,9 +42,7 @@ crate::enumerate! {
 }
 
 impl Kinds for Kind {
-    type Disputed = Disputed;
-
-    fn rule(self) -> Option<Rule> {
+    fn rule<S: FileStore>(self) -> Option<Rule<S>> {
         Some(match self {
             Self::Tag => Rule::record::<Tag>(),
             Self::Appointment => Rule::record::<Appointment>(),
@@ -95,54 +90,6 @@ impl Describe for Appointment {
     ) -> String {
         let tags = store::list(store).unwrap_or_default();
         Appointment::describe(self, item, &tags, language)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Disputed {
-    Tag(Box<Dispute<Tag>>),
-    Appointment(Box<Dispute<Appointment>>),
-}
-
-impl dispute::Disputed for Disputed {
-    fn list(store: &impl FileStore) -> Vec<Self> {
-        let tags = Dispute::list(store).into_iter().map(Box::new).map(Self::Tag);
-        let appointments = Dispute::list(store).into_iter().map(Box::new).map(Self::Appointment);
-        tags.chain(appointments).collect()
-    }
-
-    fn settled(store: &impl FileStore) -> Vec<u32> {
-        let mut settled = Dispute::<Tag>::settled(store);
-        settled.extend(Dispute::<Appointment>::settled(store));
-        settled
-    }
-
-    fn subject(&self) -> u32 {
-        match self {
-            Self::Tag(dispute) => dispute.subject(),
-            Self::Appointment(dispute) => dispute.subject(),
-        }
-    }
-
-    fn name(&self) -> &str {
-        match self {
-            Self::Tag(dispute) => dispute.name(),
-            Self::Appointment(dispute) => dispute.name(),
-        }
-    }
-
-    fn choices(&self, store: &impl FileStore, language: Language) -> Vec<Choice> {
-        match self {
-            Self::Tag(dispute) => dispute.choices(store, language),
-            Self::Appointment(dispute) => dispute.choices(store, language),
-        }
-    }
-
-    fn resolve(&self, store: &mut impl FileStore, chosen: &[usize], now_in_ms: u64) {
-        match self {
-            Self::Tag(dispute) => dispute.resolve(store, chosen, now_in_ms),
-            Self::Appointment(dispute) => dispute.resolve(store, chosen, now_in_ms),
-        }
     }
 }
 
@@ -213,10 +160,9 @@ mod tests {
     use crate::{
         Output,
         calendar::{appointment::Spatial, handler::Handler, import::import},
-        desk::check,
         event::store::list,
         file_store::{MemoryHandles, MemoryStore},
-        object::{Conflict, Identifier, Merged, ObjectError, dispute},
+        object::{Conflict, Identifier, Merged, ObjectError, conflict},
         parse,
         time::pack,
     };
@@ -244,7 +190,7 @@ mod tests {
             tag.head.set(Identifier([value; 16]));
             store.encode(value.into(), &tag);
         }
-        dispute::tests::every_item_has_its_own_name_and_shows_its_edits(
+        conflict::tests::every_item_has_its_own_name_and_shows_its_edits(
             &store,
             &Tag::new(Parent::Location, 0, "a"),
             &TagItem::LIST[1..],
@@ -261,7 +207,7 @@ mod tests {
         };
         let appointment =
             Appointment::new(&[cell(9)], at(9, 0), at(10, 0), "a", &[], Identifier::ZERO, "a");
-        dispute::tests::every_item_has_its_own_name_and_shows_its_edits(
+        conflict::tests::every_item_has_its_own_name_and_shows_its_edits(
             &store,
             &appointment,
             &AppointmentItem::LIST[1..],
@@ -366,15 +312,17 @@ mod tests {
     #[test]
     fn check_rejects_unknown_kinds_and_corrupt_records() {
         let mut store = imported();
-        assert!(check::<Kind>(&store).is_ok());
+        assert!(Kind::check(&store).is_ok());
+        store.set(1_000, vec![u8::MAX]);
+        assert!(Kind::check(&store).is_ok());
         let unknown = store.issue_id();
         store.set(unknown, vec![9]);
-        assert!(matches!(check::<Kind>(&store), Err(ObjectError::Kind(9))));
+        assert!(matches!(Kind::check(&store), Err(ObjectError::Kind(9))));
         assert!(store.decode::<Record<Tag>>(unknown).is_none());
         for (bytes, kind) in [(Vec::from(*b"{"), Some(b'{')), (Vec::new(), None)] {
             let mut store = imported();
             store.set(1, bytes);
-            match (check::<Kind>(&store), kind) {
+            match (Kind::check(&store), kind) {
                 (Err(ObjectError::Kind(got)), Some(want)) => assert_eq!(got, want),
                 (Err(ObjectError::Decode(1)), None) => {}
                 (other, _) => panic!("{other:?}"),
@@ -383,12 +331,12 @@ mod tests {
         let mut store = imported();
         let truncated = store.get(1).unwrap()[..20].to_vec();
         store.set(1, truncated);
-        assert!(matches!(check::<Kind>(&store), Err(ObjectError::Decode(1))));
+        assert!(matches!(Kind::check(&store), Err(ObjectError::Decode(1))));
         assert!(matches!(list::<Tag>(&store), Err(ObjectError::Decode(1))));
         assert!(
             MemoryStore::new(MemoryHandles::new()).unwrap().range(0, u32::MAX).next().is_none()
         );
-        assert!(check::<Kind>(&MemoryStore::new(MemoryHandles::new()).unwrap()).is_ok());
+        assert!(Kind::check(&MemoryStore::new(MemoryHandles::new()).unwrap()).is_ok());
     }
 
     #[test]
@@ -422,7 +370,7 @@ mod tests {
             Appointment::new(&[valid, broken], at(9, 0), at(10, 0), "", &[], Identifier::ZERO, "");
         store.encode(id, &Record::new(appointment));
         assert!(store.decode::<Record<Appointment>>(id).is_none());
-        assert!(matches!(check::<Kind>(&store), Err(ObjectError::Decode(k)) if k == id));
+        assert!(matches!(Kind::check(&store), Err(ObjectError::Decode(k)) if k == id));
     }
 
     #[test]
@@ -496,8 +444,13 @@ mod tests {
     ) -> (Option<Record<Appointment>>, Option<Conflict<Appointment>>) {
         let [ancestor, local, remote] =
             [ancestor, local, remote].map(|record| record.map(Output::to_bytes));
-        let merged =
-            Kind::merge(ancestor.as_deref(), local.as_deref(), remote.as_deref(), LATER).unwrap();
+        let merged = Kind::merge::<MemoryStore>(
+            ancestor.as_deref(),
+            local.as_deref(),
+            remote.as_deref(),
+            LATER,
+        )
+        .unwrap();
         (
             merged.record.map(|bytes| parse(&bytes).unwrap()),
             merged
@@ -588,7 +541,13 @@ mod tests {
             record.to_bytes()
         };
         assert_eq!(
-            Kind::merge(Some(&tag(1, "a")), Some(&tag(2, "a")), Some(&tag(1, "b")), LATER).unwrap(),
+            Kind::merge::<MemoryStore>(
+                Some(&tag(1, "a")),
+                Some(&tag(2, "a")),
+                Some(&tag(1, "b")),
+                LATER
+            )
+            .unwrap(),
             Merged { record: Some(tag(2, "b")), conflict: None }
         );
     }
@@ -600,12 +559,18 @@ mod tests {
         let cut = &appointment[..appointment.len() - 1];
         for remote in [&tag[..], cut, &[]] {
             assert!(matches!(
-                Kind::merge(None, Some(&appointment), Some(remote), LATER),
+                Kind::merge::<MemoryStore>(None, Some(&appointment), Some(remote), LATER),
                 Err(ObjectError::Merge)
             ));
         }
-        assert!(matches!(Kind::merge(None, Some(&[9]), None, LATER), Err(ObjectError::Kind(9))));
-        assert!(matches!(Kind::merge(None, Some(&[]), None, LATER), Err(ObjectError::Merge)));
+        assert!(matches!(
+            Kind::merge::<MemoryStore>(None, Some(&[9]), None, LATER),
+            Err(ObjectError::Kind(9))
+        ));
+        assert!(matches!(
+            Kind::merge::<MemoryStore>(None, Some(&[]), None, LATER),
+            Err(ObjectError::Merge)
+        ));
     }
 
     fn rewrite(record: &Record<Appointment>, now_in_ms: u64, day: i64) -> Record<Appointment> {
@@ -688,9 +653,13 @@ mod tests {
         let ancestor = booking();
         let (earlier, later) = (rewrite(&ancestor, EARLIER, 13), rewrite(&ancestor, LATER, 14));
         let bytes = [&ancestor, &earlier, &later].map(Output::to_bytes);
-        let merged = Kind::merge(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER).unwrap();
+        let merged =
+            Kind::merge::<MemoryStore>(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER)
+                .unwrap();
         let conflict = merged.conflict.unwrap();
-        let again = Kind::merge(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER).unwrap();
+        let again =
+            Kind::merge::<MemoryStore>(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER)
+                .unwrap();
         let identifier = |bytes: &[u8]| -> Identifier {
             parse::<Record<Conflict<Appointment>>>(bytes).unwrap().head.get()
         };
@@ -700,13 +669,13 @@ mod tests {
         let (subject, id) = (store.issue_id(), store.issue_id());
         store.set(subject, merged.record.unwrap());
         store.set(id, conflict.clone());
-        assert!(check::<Kind>(&store).is_ok());
+        assert!(Kind::check(&store).is_ok());
         assert_eq!(list::<Appointment>(&store).unwrap(), [later]);
         assert_eq!(list::<Conflict<Appointment>>(&store).unwrap().len(), 1);
         assert!(list::<Conflict<Tag>>(&store).unwrap().is_empty());
         for (local, remote) in [(Some(&conflict[..]), None), (None, Some(&conflict[..]))] {
             assert_eq!(
-                Kind::merge(None, local, remote, LATER).unwrap(),
+                Kind::merge::<MemoryStore>(None, local, remote, LATER).unwrap(),
                 Merged { record: None, conflict: None }
             );
         }

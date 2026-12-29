@@ -4,15 +4,16 @@ use std::sync::LazyLock;
 use super::*;
 use crate::{
     coc7th::investigator::{InvestigatorItem, Profile},
-    desk::simulation::{
-        self, Device, Html, LIST, Stage, choices, content, edit, pair, synchronize,
-    },
-    event::{FileEvent, Handler as _},
+    event::FileEvent,
     file_store::MemoryStore,
+    handler::{
+        Handler as _,
+        simulation::{self, Device, Html, Stage, choices, content, edit, pair, synchronize},
+    },
     host::dom::html_id,
     object::{
         Side,
-        dispute::{self, Choice},
+        conflict::{self, Choice},
     },
 };
 
@@ -59,8 +60,8 @@ impl Stage for Coc7th {
         Handler::new(now_in_ms, ColorScheme::Light)
     }
 
-    fn desk(handler: &Self::Handler) -> &Desk<MemoryStore> {
-        &handler.desk
+    fn state(handler: &Self::Handler) -> &State<MemoryStore> {
+        &handler.state
     }
 
     fn seed(store: &mut MemoryStore) {
@@ -120,14 +121,14 @@ impl Stage for Coc7th {
     }
 
     fn expected(device: &Device<Self>) -> BTreeSet<String> {
-        let subjects = device.handler.desk.subjects();
+        let subjects = device.handler.state.subjects();
         let bodies = device.bodies();
         let chosen: Identifier = device.handler.investigator.head.get();
         let chosen = bodies.get(&chosen).map(|(_, record)| Self::values(record));
         bodies
             .values()
             .map(|(id, record)| {
-                dispute::mark(&record.name, subjects.contains(id), device.handler.desk.language)
+                conflict::mark(&record.name, subjects.contains(id), device.handler.state.language)
             })
             .chain([chosen.unwrap_or_default().join("|")])
             .collect()
@@ -137,7 +138,7 @@ impl Stage for Coc7th {
 simulation::tests!(Coc7th);
 
 #[test]
-fn a_dispute_longer_than_the_rows_goes_on_until_every_item_is_decided() {
+fn a_conflict_longer_than_the_rows_goes_on_until_every_item_is_decided() {
     const KEYS: [&str; 6] =
         ["Pronunciation", "Occupation", "Title", "Birthplace", "Pronoun", "Residence"];
     let (mut peer, mut devices) = pair::<Coc7th>();
@@ -160,10 +161,8 @@ fn a_dispute_longer_than_the_rows_goes_on_until_every_item_is_decided() {
     }
     let device = &mut devices[0];
     synchronize(&mut peer, device);
-    let mut disputes = device.disputes();
-    let dispute = disputes.remove(0);
-    let expected: Vec<InvestigatorItem> =
-        dispute.items.iter().chain(&dispute.rest).copied().collect();
+    let conflict = device.conflicts().remove(0);
+    let expected: Vec<InvestigatorItem> = conflict.items;
     assert!(expected.len() > usize::from(Choice::COUNT));
     device.click(Page::Conflict.to_dom());
     let mut decided = Vec::new();
@@ -172,17 +171,17 @@ fn a_dispute_longer_than_the_rows_goes_on_until_every_item_is_decided() {
             choices(device).iter().map(|[name, ..]| String::from(*name)).collect();
         assert_eq!(device.dom.submission().split('&').count(), rows.len());
         for n in (1..).take(rows.len()) {
-            device.dom.check(&html_id(&Choice::to_input::<LIST>(n, Side::Remote)));
+            device.dom.check(&html_id(&Choice::to_input(n, Side::Remote)));
         }
         decided.extend(rows);
         device.submit();
     }
     let expected: Vec<&str> =
-        expected.iter().map(|item| item.display(device.handler.desk.language)).collect();
+        expected.iter().map(|item| item.display(device.handler.state.language)).collect();
     assert_eq!(decided, expected);
     let (_, record) = &device.bodies()[&Identifier([1; 16])];
-    assert_eq!(record.body, dispute.conflict.alternative.unwrap().body);
-    assert!(device.disputes().is_empty());
+    assert_eq!(record.body, conflict.alternative.unwrap().body);
+    assert!(device.conflicts().is_empty());
 }
 
 #[test]

@@ -1,10 +1,9 @@
-use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 use core::{
     cmp::PartialEq,
     fmt::Debug,
-    future::Future,
     option::Option::{self, None, Some},
-    primitive::{bool, f64, i32, u8, u32, u64},
+    primitive::{bool, f64, u8, u32, u64},
 };
 #[cfg(feature = "vault")]
 use core::{
@@ -13,16 +12,7 @@ use core::{
     result::Result::{self, Err, Ok},
 };
 
-use self::gesture::{Gesture, Pointer};
-use crate::{
-    ColorScheme,
-    file_store::{self, FileStore, FileStoreError, Mount},
-    host::{
-        Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
-        VisibilityState,
-    },
-    object::{Body, Created, Identifier, Record, identify},
-};
+use self::gesture::Gesture;
 #[cfg(feature = "vault")]
 use crate::{
     Error, FrameError, Input, Language, Output,
@@ -30,6 +20,14 @@ use crate::{
     host::Method,
     object::Form,
     vault::{self, Root, VaultError},
+};
+use crate::{
+    file_store::{self, FileStore, FileStoreError},
+    host::{
+        Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
+        VisibilityState,
+    },
+    object::Identifier,
 };
 
 pub enum Event {
@@ -443,207 +441,6 @@ impl Login {
             (Self::Unregistered, Language::En(_)) => Some("Could not create the account"),
             (Self::Unregistered, Language::Ja) => Some("アカウントを作成できませんでした"),
         }
-    }
-}
-
-#[cfg(feature = "vault")]
-pub trait Keeper<S: FileStore> {
-    fn close(&self);
-    fn editing(&self) -> bool;
-    fn refresh(&mut self) -> bool;
-    fn draw_conflict(&self) -> Vec<Command>;
-    fn resume(&mut self) -> (Vec<Event>, Vec<Command>);
-    fn held(&mut self) -> Option<Vec<u8>>;
-    fn process_file(&mut self, request: u32, event: FileEvent) -> Result<Vec<u8>, Vec<Command>>;
-    fn process_visibility(
-        &mut self,
-        state: VisibilityState,
-        editing: bool,
-    ) -> (Vec<Event>, Vec<Command>);
-    fn process_timeout(&mut self, request: u32, editing: bool) -> (Vec<Event>, Vec<Command>);
-    fn process_response(
-        &mut self,
-        response: &Response,
-        editing: bool,
-    ) -> (Vec<Event>, Vec<Command>);
-    fn process_session(&mut self, response: &Response, editing: bool)
-    -> (Vec<Event>, Vec<Command>);
-    fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>);
-    fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>);
-    fn process_attached(&mut self, editing: bool) -> (Vec<Event>, Vec<Command>);
-}
-
-#[cfg(feature = "vault")]
-pub trait Handler: Sized {
-    type Store: FileStore;
-    type Desk: Keeper<Self::Store>;
-
-    fn desk(&mut self) -> &mut Self::Desk;
-    fn redraw(&mut self) -> Vec<Command>;
-    fn import(&mut self, body: &[u8]) -> Vec<Command>;
-
-    fn editing(&self) -> bool {
-        false
-    }
-
-    fn find(
-        identifier: file_store::Identifier,
-    ) -> impl Future<Output = Result<file_store::Identifier, FileStoreError>>
-    where
-        Self::Store: Mount,
-    {
-        async move { Ok(identifier.find(&<Self::Store as Mount>::versions(identifier.name).await?)) }
-    }
-    fn set<B: Body + PartialEq>(store: &mut Self::Store, records: &mut [Record<B>]) -> bool {
-        let mut existing = BTreeMap::new();
-        for (id, bytes) in store.range(0, u32::MAX) {
-            if Record::<B>::matches(bytes)
-                && let Some(identifier) = identify(bytes)
-            {
-                existing.entry(identifier).or_insert(id);
-            }
-        }
-        let mut changed = false;
-        for record in records {
-            let identifier: Identifier = record.head.get();
-            let id = match existing.get(&identifier) {
-                Some(&id) => {
-                    if let Some(present) = store.decode::<Record<B>>(id) {
-                        if present.body == record.body {
-                            record.head = present.head;
-                            continue;
-                        }
-                        record.head.set(present.head.get::<Created>());
-                    }
-                    id
-                }
-                None => {
-                    let id = store.issue_id();
-                    existing.insert(identifier, id);
-                    id
-                }
-            };
-            store.encode(id, record);
-            changed = true;
-        }
-        changed
-    }
-
-    fn ready(
-        viewport_width_in_px: f64,
-        viewport_height_in_px: f64,
-        rem_in_px: f64,
-        now_in_ms: u64,
-        timezone_offset_minutes: i32,
-        color_scheme: ColorScheme,
-        query: String,
-    ) -> impl Future<Output = Self>;
-    fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>);
-    fn close(&mut self) -> Vec<Command> {
-        self.desk().close();
-        vec![]
-    }
-
-    fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>);
-
-    fn process_gesture(
-        &mut self,
-        _gesture: &Gesture,
-        _pointer: &Pointer,
-    ) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    fn process_resize(&mut self, _width: f64, _height: f64) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    fn process_scroll(&mut self, _x: f64, _y: f64) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    fn process_visibility(&mut self, state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
-        let editing = self.editing();
-        self.desk().process_visibility(state, editing)
-    }
-
-    fn process_fullscreen(&mut self, _event: FullscreenEvent) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    fn process_visual_viewport(
-        &mut self,
-        _event: &VisualViewportEvent,
-    ) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    fn process_file(&mut self, request: u32, event: FileEvent) -> (Vec<Event>, Vec<Command>) {
-        let commands = match self.desk().process_file(request, event) {
-            Ok(bytes) => self.import(&bytes),
-            Err(commands) => commands,
-        };
-        (vec![], commands)
-    }
-
-    fn process_timeout(&mut self, request: u32) -> (Vec<Event>, Vec<Command>) {
-        let editing = self.editing();
-        self.desk().process_timeout(request, editing)
-    }
-
-    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
-        let editing = self.editing();
-        self.desk().process_response(response, editing)
-    }
-
-    fn process_session(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
-        let editing = self.editing();
-        self.desk().process_session(response, editing)
-    }
-
-    fn resume(&mut self) -> (Vec<Event>, Vec<Command>) {
-        if self.editing() || self.desk().editing() {
-            return (vec![], vec![]);
-        }
-        let (events, mut commands) = self.desk().resume();
-        if self.desk().refresh() {
-            commands.extend(self.redraw());
-            commands.extend(self.desk().draw_conflict());
-        }
-        (events, commands)
-    }
-
-    fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
-        self.desk().process_lost()
-    }
-
-    fn process_opened(&mut self, opened: Opened<Self::Store>) -> (Vec<Event>, Vec<Command>) {
-        self.desk().process_opened(opened)
-    }
-
-    fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let held = self.desk().held();
-        let mut commands = held.map(|bytes| self.import(&bytes)).unwrap_or_default();
-        let editing = self.editing();
-        let (events, attached) = self.desk().process_attached(editing);
-        commands.extend(attached);
-        (events, commands)
-    }
-
-    fn process_persistent(&mut self) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    fn process_best_effort(&mut self) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
-    }
-
-    fn process_connection(
-        &mut self,
-        _connection: u32,
-        _event: ConnectionEvent,
-    ) -> (Vec<Event>, Vec<Command>) {
-        (vec![], vec![])
     }
 }
 

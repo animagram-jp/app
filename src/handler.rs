@@ -1,29 +1,37 @@
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
+    cmp::PartialEq,
+    future::Future,
     iter::Iterator,
     marker::{Copy, PhantomData},
     mem::replace,
     option::Option::{self, None, Some},
-    primitive::{bool, u8, u32, u64},
+    primitive::{bool, f64, i32, u8, u32, u64},
     result::Result::{self, Err, Ok},
 };
 
 use crate::{
-    Error, Language,
+    ColorScheme, Error, Language,
     bit::Zero,
     event::{
-        Event, FileEvent, Keeper, Keyring, Login, Opened, Response, file,
+        ConnectionEvent, Event, FileEvent, Keyring, Login, Opened, Response, VisualViewportEvent,
+        file,
+        gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
     file_store::{self, FileStore, FileStoreError, Mount},
-    host::{Attribute, Command, ElementEvent, EventType, VisibilityState, dom::Id},
+    host::{
+        Attribute, Command, ElementEvent, EventType, FullscreenEvent, VisibilityState, dom::Id,
+    },
     object::{
-        Content, Dialog, Form, Kinds, ObjectError, Preservation, Toast, ToastPart,
-        dispute::{self, Choice, Disputed},
+        Body, Content, Created, Dialog, Form, Identifier, Kinds, Preservation, Record, Toast,
+        ToastPart,
+        conflict::{self, Choice},
+        identify,
     },
     sync::{
-        self, Cipher, Standing,
+        Cipher, Standing,
         link::{self, Context, Link},
     },
 };
@@ -32,6 +40,7 @@ pub trait Layout: Copy {
     const UNLOCK: Self;
     const IMPORT: Self;
     const RELOAD: Self;
+    const PRESERVATION: Self;
     const CONFLICT: Self;
 
     fn to_dom(self) -> Id;
@@ -48,7 +57,7 @@ pub enum Notice {
 
 impl Notice {
     /// ```
-    /// # use app::{Language, desk::Notice};
+    /// # use app::{Language, handler::Notice};
     /// assert_eq!(Notice::Unreadable.display(Language::Ja), "データを読み込めませんでした");
     /// ```
     pub const fn display(self, language: Language) -> &'static str {
@@ -67,33 +76,13 @@ impl Notice {
     }
 }
 
-type Output = (Vec<Event>, Vec<Command>);
-
-pub fn check<K: Kinds>(store: &impl FileStore) -> Result<(), ObjectError> {
-    store
-        .range(0, u32::MAX)
-        .filter(|(_, bytes)| !sync::is_state(bytes))
-        .try_for_each(|(id, bytes)| K::check(id, bytes))
-}
-
-pub struct Desk<
-    S,
-    K: Kinds,
-    P,
-    E,
-    const LABEL_NUMBER: u16,
-    const DL_NUMBER: u16,
-    const SUBMIT_NUMBER: u16,
-    const CANCEL_NUMBER: u16,
-    const INPUT_NUMBER: u16,
-> {
+pub struct State<S, K, P, E> {
     pub now_in_ms: u64,
     pub language:  Language,
     pub store:     Option<S>,
-    pub dialog:
-        Option<Dialog<E, K::Disputed, LABEL_NUMBER, DL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>>,
+    pub dialog:    Option<Dialog<E>>,
     pub toast:     Toast,
-    preservation:  Preservation<INPUT_NUMBER>,
+    preservation:  Preservation,
     keyring:       Keyring,
     link:          Link,
     read:          file::Read,
@@ -103,29 +92,18 @@ pub struct Desk<
     lost:          Vec<(u32, Option<Vec<u8>>)>,
     startup:       Vec<Error>,
     identifier:    file_store::Identifier,
-    layout:        PhantomData<P>,
+    app:           PhantomData<(K, P)>,
 }
 
-impl<
-    S: FileStore,
-    K: Kinds,
-    P: Layout,
-    E: Content,
-    const LABEL_NUMBER: u16,
-    const DL_NUMBER: u16,
-    const SUBMIT_NUMBER: u16,
-    const CANCEL_NUMBER: u16,
-    const INPUT_NUMBER: u16,
-> Desk<S, K, P, E, LABEL_NUMBER, DL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER, INPUT_NUMBER>
-{
-    pub const fn new(identifier: file_store::Identifier, now_in_ms: u64) -> Self {
+impl<S: FileStore, K: Kinds, P: Layout, E: Content> State<S, K, P, E> {
+    pub fn new(identifier: file_store::Identifier, now_in_ms: u64) -> Self {
         Self {
             now_in_ms,
             language: Language::Ja,
             store: None,
             dialog: None,
             toast: Toast::ZERO,
-            preservation: Preservation::new(Persistence::Stored),
+            preservation: Preservation::new(P::PRESERVATION.to_dom(), Persistence::Stored),
             keyring: Keyring::LOCKED,
             link: Link::new(identifier.name),
             read: file::Read::NONE,
@@ -135,7 +113,7 @@ impl<
             lost: Vec::new(),
             startup: Vec::new(),
             identifier,
-            layout: PhantomData,
+            app: PhantomData,
         }
     }
 
@@ -180,12 +158,9 @@ impl<
         self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default()
     }
 
-    pub fn disputes(&self) -> Vec<K::Disputed> {
-        self.store.as_ref().map(K::Disputed::list).unwrap_or_default()
-    }
-
     pub fn subjects(&self) -> Vec<u32> {
-        self.disputes().iter().map(Disputed::subject).collect()
+        let conflicts = self.store.as_ref().map(K::list_conflicts).unwrap_or_default();
+        conflicts.into_iter().map(|(_, subject)| subject).collect()
     }
 
     pub fn draw_attachment(&self) -> Vec<Command> {
@@ -196,8 +171,7 @@ impl<
                 controls.map(|id| Command::RemoveAttribute { id, attribute: Attribute::Disabled }),
             );
         } else {
-            let preservation = Preservation::<INPUT_NUMBER>::to_dom();
-            commands.extend([preservation].into_iter().chain(controls).map(|id| {
+            commands.extend([P::PRESERVATION.to_dom()].into_iter().chain(controls).map(|id| {
                 Command::SetAttribute { id, attribute: Attribute::Disabled, value: String::new() }
             }));
         }
@@ -213,7 +187,7 @@ impl<
         }
     }
 
-    pub fn initial_draw(&mut self) -> Output {
+    pub fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
         let (events, mut commands) = store::startup(self.identifier, &self.startup);
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
         commands.push(self.draw_lock());
@@ -237,26 +211,28 @@ impl<
         }
     }
 
-    pub fn process_element(&mut self, event: &ElementEvent, editing: bool) -> Option<Output> {
+    pub fn process_element(
+        &mut self,
+        event: &ElementEvent,
+        editing: bool,
+    ) -> Option<(Vec<Event>, Vec<Command>)> {
         let id = &event.id;
         Some(match event.event_type {
-            EventType::Change if *id == Preservation::<INPUT_NUMBER>::to_dom() => {
-                self.save(editing)
-            }
+            EventType::Change if *id == P::PRESERVATION.to_dom() => self.save(editing),
             EventType::Change if *id == P::IMPORT.to_dom() => {
                 (vec![], vec![self.read.start(P::IMPORT.to_dom())])
             }
             EventType::Change if *id == P::UNLOCK.to_dom() => (vec![], self.toggle_lock()),
             EventType::Click if *id == P::RELOAD.to_dom() => self.discard(editing),
-            EventType::Click if *id == P::CONFLICT.to_dom() => (vec![], self.show_dispute()),
+            EventType::Click if *id == P::CONFLICT.to_dom() => (vec![], self.show_choices()),
             EventType::Click => match Toast::from_dom(id)? {
                 ToastPart::Slot(n) => (vec![], vec![Toast::hide(n)]),
                 ToastPart::Text(_) => return None,
             },
-            EventType::Close if *id == Self::to_dialog() => (vec![], self.process_close()),
-            EventType::Submit if *id == Self::to_form() => match self.dialog.as_ref()? {
+            EventType::Close if *id == Dialog::<E>::to_dom() => (vec![], self.process_close()),
+            EventType::Submit if *id == Dialog::<E>::to_form() => match self.dialog.as_ref()? {
                 Dialog::Authentication => (vec![], self.unlock(&event.value)),
-                Dialog::Disputed(..) => (vec![], self.resolve(&event.value)),
+                Dialog::Conflict { .. } => (vec![], self.resolve(&event.value)),
                 Dialog::Stranger => self.transfer(editing),
                 Dialog::Entry(_) => return None,
             },
@@ -275,14 +251,14 @@ impl<
         commands
     }
 
-    pub fn save(&mut self, editing: bool) -> Output {
+    pub fn save(&mut self, editing: bool) -> (Vec<Event>, Vec<Command>) {
         let Some(store) = self.store.as_mut() else {
             let mut commands = self.notify(Notice::Unsaved);
             commands.extend(self.draw_attachment());
             return (vec![], commands);
         };
         if self.link.standing() == Some(Standing::Settled) {
-            for id in K::Disputed::settled(store) {
+            for id in K::list_settled(store) {
                 store.delete(id);
             }
         }
@@ -295,7 +271,7 @@ impl<
         self.synchronize_after(commands, editing, Link::start)
     }
 
-    fn discard(&mut self, editing: bool) -> Output {
+    fn discard(&mut self, editing: bool) -> (Vec<Event>, Vec<Command>) {
         let Some(store) = self.store.as_mut() else {
             return (vec![], vec![]);
         };
@@ -307,11 +283,12 @@ impl<
         self.synchronize_after(commands, editing, Link::start)
     }
 
-    fn draw_dispute(&mut self) -> Vec<Command> {
+    fn draw_choices(&mut self) -> Vec<Command> {
         let next = self.store.as_ref().and_then(|store| {
-            let disputed = K::Disputed::list(store).into_iter().next()?;
-            let choices = disputed.choices(store, self.language);
-            Some(Dialog::Disputed(Box::new(disputed), choices))
+            let &(id, _) = K::list_conflicts(store).first()?;
+            let name = K::find_name(store, id)?;
+            let choices = K::list_choices(store, id, self.language);
+            Some(Dialog::Conflict { id, name, choices })
         });
         match next {
             Some(dialog) => {
@@ -323,39 +300,29 @@ impl<
         }
     }
 
-    fn show_dispute(&mut self) -> Vec<Command> {
-        let mut commands = self.draw_dispute();
+    fn show_choices(&mut self) -> Vec<Command> {
+        let mut commands = self.draw_choices();
         if self.dialog.is_some() {
-            commands.push(Command::ShowModal { id: Self::to_dialog() });
+            commands.push(Command::ShowModal { id: Dialog::<E>::to_dom() });
         }
         commands
-    }
-
-    fn to_dialog() -> Id {
-        Dialog::<E, K::Disputed, LABEL_NUMBER, DL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>::to_dom()
-    }
-
-    fn to_form() -> Id {
-        Dialog::<E, K::Disputed, LABEL_NUMBER, DL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>::to_form()
     }
 
     fn resolve(&mut self, value: &str) -> Vec<Command> {
         let mut commands = vec![];
-        if let Some(Dialog::Disputed(disputed, _)) = &self.dialog
+        if let Some(Dialog::Conflict { id, name, choices }) = &self.dialog
             && let Some(store) = self.store.as_mut()
-            && K::Disputed::list(store).contains(disputed)
+            && K::find_name(store, *id).as_ref() == Some(name)
+            && K::list_choices(store, *id, self.language) == *choices
         {
-            disputed.resolve(store, &Choice::decode(value), self.now_in_ms);
+            K::resolve(store, *id, &Choice::decode(value), self.now_in_ms);
             commands = self.mark_unsaved();
         }
-        commands.extend(self.draw_dispute());
+        commands.extend(self.draw_choices());
         commands
     }
 
-    fn show(
-        &mut self,
-        dialog: Dialog<E, K::Disputed, LABEL_NUMBER, DL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>,
-    ) -> Vec<Command> {
+    fn show(&mut self, dialog: Dialog<E>) -> Vec<Command> {
         let commands = dialog.show(self.language);
         self.dialog = Some(dialog);
         commands
@@ -389,7 +356,7 @@ impl<
         commands
     }
 
-    fn transfer(&mut self, editing: bool) -> Output {
+    fn transfer(&mut self, editing: bool) -> (Vec<Event>, Vec<Command>) {
         let commands = self.hide();
         self.synchronize_after(commands, editing, |link, context| match context {
             Some(context) => link.reset(context),
@@ -400,14 +367,15 @@ impl<
     fn synchronize<O>(
         &mut self,
         editing: bool,
-        act: impl FnOnce(&mut Link, Option<Context<'_, S, Cipher<ObjectError>>>) -> O,
+        act: impl FnOnce(&mut Link, Option<Context<'_, S, Cipher>>) -> O,
     ) -> O {
         let editing = editing || self.dialog.is_some();
         let Self { link, store, keyring, identifier, now_in_ms, .. } = self;
         let context = store.as_mut().zip(keyring.session()).map(|(store, session)| Context {
             store,
             user: session.user,
-            codec: Cipher::new(session.root(), identifier.name, K::merge, *now_in_ms),
+            codec: Cipher::new(session.root(), identifier.name),
+            merge: K::merge::<S>,
             editing,
             now_in_ms: *now_in_ms,
         });
@@ -418,18 +386,18 @@ impl<
         &mut self,
         mut commands: Vec<Command>,
         editing: bool,
-        act: impl FnOnce(
-            &mut Link,
-            Option<Context<'_, S, Cipher<ObjectError>>>,
-        ) -> (Vec<link::Notice>, Vec<Command>),
-    ) -> Output {
+        act: impl FnOnce(&mut Link, Option<Context<'_, S, Cipher>>) -> (Vec<link::Notice>, Vec<Command>),
+    ) -> (Vec<Event>, Vec<Command>) {
         let output = self.synchronize(editing, act);
         let (events, announced) = self.announce(output);
         commands.extend(announced);
         (events, commands)
     }
 
-    fn announce(&mut self, (notices, mut commands): (Vec<link::Notice>, Vec<Command>)) -> Output {
+    fn announce(
+        &mut self,
+        (notices, mut commands): (Vec<link::Notice>, Vec<Command>),
+    ) -> (Vec<Event>, Vec<Command>) {
         let mut events = vec![];
         for notice in notices {
             if let Some(message) = notice.display(self.language) {
@@ -465,7 +433,7 @@ impl<
         (events, commands)
     }
 
-    fn process_login(&mut self, login: Login, editing: bool) -> Output {
+    fn process_login(&mut self, login: Login, editing: bool) -> (Vec<Event>, Vec<Command>) {
         let mut commands = vec![];
         match login {
             Login::Accepted => return self.synchronize_after(commands, editing, Link::start),
@@ -482,42 +450,20 @@ impl<
         }
         (vec![], commands)
     }
-}
 
-impl<
-    S: FileStore,
-    K: Kinds,
-    P: Layout,
-    E: Content,
-    const LABEL_NUMBER: u16,
-    const DL_NUMBER: u16,
-    const SUBMIT_NUMBER: u16,
-    const CANCEL_NUMBER: u16,
-    const INPUT_NUMBER: u16,
-> Keeper<S>
-    for Desk<S, K, P, E, LABEL_NUMBER, DL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER, INPUT_NUMBER>
-{
     fn close(&self) {
         if let Some(store) = &self.store {
             store.close();
         }
     }
 
-    fn editing(&self) -> bool {
-        self.dialog.is_some()
-    }
-
-    fn refresh(&mut self) -> bool {
-        replace(&mut self.stale, false)
-    }
-
     fn draw_conflict(&self) -> Vec<Command> {
         let id = P::CONFLICT.to_dom();
-        let count = self.disputes().len();
+        let count = self.subjects().len();
         vec![
             Command::SetText {
                 id:    id.clone(),
-                value: format!("{} {count}", dispute::display(self.language)),
+                value: format!("{} {count}", conflict::display(self.language)),
             },
             if count == 0 {
                 Command::SetAttribute { id, attribute: Attribute::Hidden, value: String::new() }
@@ -527,16 +473,12 @@ impl<
         ]
     }
 
-    fn resume(&mut self) -> Output {
+    fn resume(&mut self) -> (Vec<Event>, Vec<Command>) {
         if self.link.deferred() {
             self.synchronize_after(vec![], false, Link::resume)
         } else {
             (vec![], vec![])
         }
-    }
-
-    fn held(&mut self) -> Option<Vec<u8>> {
-        if self.store.is_some() { self.held.take() } else { None }
     }
 
     fn process_file(&mut self, request: u32, event: FileEvent) -> Result<Vec<u8>, Vec<Command>> {
@@ -551,25 +493,37 @@ impl<
         }
     }
 
-    fn process_visibility(&mut self, state: VisibilityState, editing: bool) -> Output {
+    fn process_visibility(
+        &mut self,
+        state: VisibilityState,
+        editing: bool,
+    ) -> (Vec<Event>, Vec<Command>) {
         self.synchronize_after(vec![], editing, |link, context| {
             link.process_visibility(state, context)
         })
     }
 
-    fn process_timeout(&mut self, request: u32, editing: bool) -> Output {
+    fn process_timeout(&mut self, request: u32, editing: bool) -> (Vec<Event>, Vec<Command>) {
         let output =
             self.synchronize(editing, |link, context| link.process_timeout(request, context));
         output.map(|output| self.announce(output)).unwrap_or_default()
     }
 
-    fn process_response(&mut self, response: &Response, editing: bool) -> Output {
+    fn process_response(
+        &mut self,
+        response: &Response,
+        editing: bool,
+    ) -> (Vec<Event>, Vec<Command>) {
         let output =
             self.synchronize(editing, |link, context| link.process_response(response, context));
         output.map(|output| self.announce(output)).unwrap_or_default()
     }
 
-    fn process_session(&mut self, response: &Response, editing: bool) -> Output {
+    fn process_session(
+        &mut self,
+        response: &Response,
+        editing: bool,
+    ) -> (Vec<Event>, Vec<Command>) {
         let (login, mut commands) = self.keyring.process_session(response);
         let Some(login) = login else {
             return (vec![], commands);
@@ -579,24 +533,201 @@ impl<
         (events, commands)
     }
 
-    fn process_lost(&mut self) -> Output {
+    fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
         self.lost = store::lost(&mut self.store);
         (vec![], self.draw_attachment())
     }
 
-    fn process_opened(&mut self, opened: Opened<S>) -> Output {
+    fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>) {
         store::opened(self.identifier, &mut self.store, &mut self.lost, opened)
     }
 
-    fn process_attached(&mut self, editing: bool) -> Output {
+    fn process_attached(&mut self, editing: bool) -> (Vec<Event>, Vec<Command>) {
         let mut commands = self.draw_attachment();
         if !replace(&mut self.attached, true)
-            && self.store.as_ref().is_some_and(|store| check::<K>(store).is_err())
+            && self.store.as_ref().is_some_and(|store| K::check(store).is_err())
         {
             commands.extend(self.notify(Notice::Damaged));
         }
         self.stale = true;
         self.synchronize_after(commands, editing, Link::process_attached)
+    }
+}
+
+pub trait Handler: Sized {
+    type Store: FileStore;
+    type Kind: Kinds;
+    type Page: Layout;
+    type Entry: Content;
+
+    fn state(&mut self) -> &mut State<Self::Store, Self::Kind, Self::Page, Self::Entry>;
+    fn redraw(&mut self) -> Vec<Command>;
+    fn import(&mut self, body: &[u8]) -> Vec<Command>;
+
+    fn editing(&self) -> bool {
+        false
+    }
+
+    fn find(
+        identifier: file_store::Identifier,
+    ) -> impl Future<Output = Result<file_store::Identifier, FileStoreError>>
+    where
+        Self::Store: Mount,
+    {
+        async move { Ok(identifier.find(&<Self::Store as Mount>::versions(identifier.name).await?)) }
+    }
+
+    fn set<B: Body + PartialEq>(store: &mut Self::Store, records: &mut [Record<B>]) -> bool {
+        let mut existing = BTreeMap::new();
+        for (id, bytes) in store.range(0, u32::MAX) {
+            if Record::<B>::matches(bytes)
+                && let Some(identifier) = identify(bytes)
+            {
+                existing.entry(identifier).or_insert(id);
+            }
+        }
+        let mut changed = false;
+        for record in records {
+            let identifier: Identifier = record.head.get();
+            let id = match existing.get(&identifier) {
+                Some(&id) => {
+                    if let Some(present) = store.decode::<Record<B>>(id) {
+                        if present.body == record.body {
+                            record.head = present.head;
+                            continue;
+                        }
+                        record.head.set(present.head.get::<Created>());
+                    }
+                    id
+                }
+                None => {
+                    let id = store.issue_id();
+                    existing.insert(identifier, id);
+                    id
+                }
+            };
+            store.encode(id, record);
+            changed = true;
+        }
+        changed
+    }
+
+    fn ready(
+        viewport_width_in_px: f64,
+        viewport_height_in_px: f64,
+        rem_in_px: f64,
+        now_in_ms: u64,
+        timezone_offset_minutes: i32,
+        color_scheme: ColorScheme,
+        query: String,
+    ) -> impl Future<Output = Self>;
+    fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>);
+    fn close(&mut self) -> Vec<Command> {
+        self.state().close();
+        vec![]
+    }
+
+    fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>);
+
+    fn process_gesture(
+        &mut self,
+        _gesture: &Gesture,
+        _pointer: &Pointer,
+    ) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_resize(&mut self, _width: f64, _height: f64) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_scroll(&mut self, _x: f64, _y: f64) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_visibility(&mut self, state: VisibilityState) -> (Vec<Event>, Vec<Command>) {
+        let editing = self.editing();
+        self.state().process_visibility(state, editing)
+    }
+
+    fn process_fullscreen(&mut self, _event: FullscreenEvent) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_visual_viewport(
+        &mut self,
+        _event: &VisualViewportEvent,
+    ) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_file(&mut self, request: u32, event: FileEvent) -> (Vec<Event>, Vec<Command>) {
+        let commands = match self.state().process_file(request, event) {
+            Ok(bytes) => self.import(&bytes),
+            Err(commands) => commands,
+        };
+        (vec![], commands)
+    }
+
+    fn process_timeout(&mut self, request: u32) -> (Vec<Event>, Vec<Command>) {
+        let editing = self.editing();
+        self.state().process_timeout(request, editing)
+    }
+
+    fn process_response(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
+        let editing = self.editing();
+        self.state().process_response(response, editing)
+    }
+
+    fn process_session(&mut self, response: &Response) -> (Vec<Event>, Vec<Command>) {
+        let editing = self.editing();
+        self.state().process_session(response, editing)
+    }
+
+    fn resume(&mut self) -> (Vec<Event>, Vec<Command>) {
+        if self.editing() || self.state().dialog.is_some() {
+            return (vec![], vec![]);
+        }
+        let (events, mut commands) = self.state().resume();
+        if replace(&mut self.state().stale, false) {
+            commands.extend(self.redraw());
+            commands.extend(self.state().draw_conflict());
+        }
+        (events, commands)
+    }
+
+    fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
+        self.state().process_lost()
+    }
+
+    fn process_opened(&mut self, opened: Opened<Self::Store>) -> (Vec<Event>, Vec<Command>) {
+        self.state().process_opened(opened)
+    }
+
+    fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
+        let state = self.state();
+        let held = if state.store.is_some() { state.held.take() } else { None };
+        let mut commands = held.map(|bytes| self.import(&bytes)).unwrap_or_default();
+        let editing = self.editing();
+        let (events, attached) = self.state().process_attached(editing);
+        commands.extend(attached);
+        (events, commands)
+    }
+
+    fn process_persistent(&mut self) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_best_effort(&mut self) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
+    }
+
+    fn process_connection(
+        &mut self,
+        _connection: u32,
+        _event: ConnectionEvent,
+    ) -> (Vec<Event>, Vec<Command>) {
+        (vec![], vec![])
     }
 }
 
