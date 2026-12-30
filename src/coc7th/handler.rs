@@ -16,7 +16,7 @@ use crate::{
     coc7th::{
         Kind,
         import::{self, ImportError},
-        investigator::{Investigator, Specialty},
+        investigator::{Investigator, Profile, Specialty},
         page::{Header, INVESTIGATOR_OPTIONS, MainSection, Page},
     },
     event::{Event, store},
@@ -78,11 +78,23 @@ impl<S: FileStore> Handler<S> {
             })
             .collect();
         commands.extend(INVESTIGATOR_LIST.show(saved.len() as u16));
+        let (id, attribute) = (INVESTIGATOR_LIST.to_dom(0), Attribute::Disabled);
+        commands.push(if saved.len() < INVESTIGATOR_OPTIONS.into() {
+            Command::RemoveAttribute { id, attribute }
+        } else {
+            Command::SetAttribute { id, attribute, value: String::new() }
+        });
         commands
     }
 
     fn choose(&mut self, n: u16) -> Vec<Command> {
-        let Some((_, record)) = self.investigators().into_iter().nth(usize::from(n) - 1) else {
+        let Some(index) = n.checked_sub(1) else {
+            let mut commands = self.show(Record::new(Investigator::ZERO));
+            let id = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>().swap_remove(1);
+            commands.push(Command::Focus { id });
+            return commands;
+        };
+        let Some((_, record)) = self.investigators().into_iter().nth(index.into()) else {
             return vec![];
         };
         self.show(record)
@@ -391,8 +403,8 @@ mod handler_tests {
     use crate::{
         En, Error, Input, Language, Output, Rng, Version, block_on,
         coc7th::investigator::{
-            Backstory, Characteristic, Fighting, Occupation, Profile, SecondaryAttribute, Section,
-            Skill, SkillValue, WealthField, every_dom, points,
+            Backstory, Characteristic, Fighting, Occupation, SecondaryAttribute, Section, Skill,
+            SkillValue, WealthField, every_dom, points,
         },
         credential,
         event::{
@@ -539,7 +551,13 @@ mod handler_tests {
                 (Page::Conflict.to_dom(), Some(Attribute::Hidden), String::new()),
             ])
             .collect();
-        assert_eq!(store.iter().map(written).collect::<Vec<_>>(), empty);
+        let new = Command::RemoveAttribute {
+            id:        Page::InvestigatorOption(0).to_dom(),
+            attribute: Attribute::Disabled,
+        };
+        assert!(store.contains(&new));
+        let store = store.iter().filter(|command| **command != new);
+        assert_eq!(store.map(written).collect::<Vec<_>>(), empty);
     }
 
     #[test]
@@ -974,6 +992,48 @@ mod handler_tests {
         assert_eq!(second.head.get::<Identifier>(), first.head.get::<Identifier>());
         assert_eq!(second.head.get::<Created>(), first.head.get::<Created>());
         assert_ne!(second.head.get::<Modified>(), first.head.get::<Modified>());
+    }
+
+    #[test]
+    fn a_new_sheet_leaves_every_unsaved_change_to_the_next_save() {
+        let mut handler = ready();
+        let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
+        let new = Page::InvestigatorOption(0).to_dom();
+        let names = |handler: &Handler<MemoryStore>| {
+            saved(handler).iter().map(|record| record.name.clone()).collect::<Vec<_>>()
+        };
+        change(&mut handler, name.clone(), "a");
+        let commands = process_element(&mut handler, EventType::Click, new.clone(), "").1;
+        assert!(commands.contains(&shown(&name, "")));
+        assert_eq!(commands.last(), Some(&Command::Focus { id: name.clone() }));
+        assert!(!handler.state.saved());
+        assert_eq!(names(&handler), ["a"]);
+        change(&mut handler, name.clone(), "b");
+        assert_eq!(names(&handler), ["a", "b"]);
+        process_element(&mut handler, EventType::Click, Page::InvestigatorOption(1).to_dom(), "");
+        assert_eq!(handler.investigator.name, "a");
+        process_element(&mut handler, EventType::Input, name.clone(), "c");
+        process_element(&mut handler, EventType::FocusOut, name, "c");
+        process_element(&mut handler, EventType::Click, new, "");
+        assert_eq!(names(&handler), ["c", "b"]);
+        handler.state.save(false);
+        assert!(handler.state.saved());
+        assert_eq!(names(&handler), ["c", "b"]);
+        process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "");
+        assert_eq!(names(&handler), ["c", "b"]);
+    }
+
+    #[test]
+    fn a_new_sheet_is_offered_while_the_list_can_show_it() {
+        let mut handler = ready();
+        let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
+        let new = Page::InvestigatorOption(0).to_dom();
+        for n in 1..=INVESTIGATOR_OPTIONS {
+            process_element(&mut handler, EventType::Click, new.clone(), "");
+            let commands = change(&mut handler, name.clone(), "a");
+            let full = n == INVESTIGATOR_OPTIONS;
+            assert_eq!(states(&commands, &new, Attribute::Disabled), [full]);
+        }
     }
 
     #[test]

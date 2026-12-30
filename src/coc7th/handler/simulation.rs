@@ -235,3 +235,29 @@ fn a_change_from_the_other_device_waits_until_the_field_being_typed_is_left() {
         assert_eq!(first.conflicts().len(), usize::from(typed == shown));
     }
 }
+
+#[test]
+fn a_sheet_begun_on_each_device_becomes_its_own_investigator() {
+    let (mut peer, mut devices) = pair::<Coc7th>();
+    let count = devices[0].bodies().len();
+    let name = Coc7th::input(Profile::Name);
+    for (device, value) in devices.iter_mut().zip(["a", "b"]) {
+        edit(device, 1, 1, value);
+        device.click(Page::InvestigatorOption(0).to_dom());
+        device.send(EventType::Input, name.clone(), value);
+        device.send(EventType::Change, name.clone(), value);
+        device.save();
+        peer.settle(device);
+    }
+    let [first, second] = &mut devices;
+    synchronize(&mut peer, first);
+    synchronize(&mut peer, second);
+    for device in &devices {
+        let names: BTreeSet<String> =
+            device.bodies().values().map(|(_, record)| record.name.clone()).collect();
+        assert_eq!(device.bodies().len(), count + 2);
+        assert!(["a", "b"].iter().all(|&name| names.contains(name)));
+    }
+    assert_eq!(devices[0].dom.text(&Page::Investigator.to_dom()), "a");
+    assert_eq!(devices[1].dom.text(&Page::Investigator.to_dom()), "b");
+}

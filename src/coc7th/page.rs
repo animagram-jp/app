@@ -90,6 +90,7 @@ impl MainSection {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Label {
+    New,
     ChatLog,
     ChatBox,
 }
@@ -97,6 +98,8 @@ pub enum Label {
 impl Label {
     pub fn display(&self, language: Language) -> &'static str {
         match (self, language) {
+            (Self::New, Language::En(_)) => "New",
+            (Self::New, Language::Ja) => "新規",
             (Self::ChatLog, Language::En(_)) => "Chat Log",
             (Self::ChatLog, Language::Ja) => "チャットログ",
             (Self::ChatBox, Language::En(_)) => "Chat Box",
@@ -106,6 +109,7 @@ impl Label {
 
     pub fn dom(&self) -> Id {
         let section = match self {
+            Self::New => return Page::InvestigatorOption(0).to_dom(),
             Self::ChatLog => MainSection::ChatLog,
             Self::ChatBox => MainSection::ChatBox,
         };
@@ -113,7 +117,7 @@ impl Label {
     }
 
     pub fn list() -> &'static [Label] {
-        &[Self::ChatLog, Self::ChatBox]
+        &[Self::New, Self::ChatLog, Self::ChatBox]
     }
 }
 
@@ -279,9 +283,8 @@ impl Page {
             {
                 Self::Import
             }
-            [(Tag::Header, 0), (Tag::Div, list), (Tag::Button, n @ 1..)]
-                if *list == Header::Investigator.number()[1]
-                    && (1..=INVESTIGATOR_OPTIONS).contains(n) =>
+            [(Tag::Header, 0), (Tag::Div, list), (Tag::Button, n @ ..=INVESTIGATOR_OPTIONS)]
+                if *list == Header::Investigator.number()[1] =>
             {
                 Self::InvestigatorOption(*n)
             }
@@ -360,7 +363,7 @@ mod tests {
             Page::Submit,
             Page::Form,
         ]);
-        pages.extend((1..=INVESTIGATOR_OPTIONS).map(Page::InvestigatorOption));
+        pages.extend((0..=INVESTIGATOR_OPTIONS).map(Page::InvestigatorOption));
         pages.extend(Toast::parts().map(Page::Toast));
         pages.extend(Language::list().iter().map(|&l| Page::LanguageOption(l)));
         pages.extend(ColorScheme::list().iter().map(|&c| Page::AppearanceOption(c)));
