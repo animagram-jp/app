@@ -16,7 +16,7 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 - 現在、ホスト機器には1 byte = 1 octet = 8 bits、little endianの演算器を想定している。
 - メモリ上で値が0...0を指すとき、それはNone(存在しない)ということを指さなければならない。ゼロ(0)がNone(存在しない)に矛盾しないならば、これは両立する。
 - メモリ上の方向は、レジスターが読み出す時に動く方向(アドレス・桁の重み・添字が増える方向)を正とする。関数スコープ内で完結するデータを除き、定義は宣言順を正方向に揃える。bit fieldは宣言順にbit 0から上位へ置く。
-- データは[u8]として定義し、比較は幅を固定したbit rangeをuN(Nは8の倍数に限らない)のscalarとして解釈して行う。タプル・配列・derive(Ord)の辞書順(先頭が最上位)で比較しない。
+- データは`[u8]`として定義し、比較は幅を固定したbit rangeをuN(Nは8の倍数に限らない)のscalarとして解釈して行う。タプル・配列・derive(Ord)の辞書順(先頭が最上位)で比較しない。
 - 整数演算のオーバーフローは、全profileで`overflow-checks = true`としてpanicで検出する。素の算術演算子は、オーバーフローしないことを不変条件として表す。
 - オーバーフローしうる演算は、剰余算が仕様のものは`wrapping_*`、外部入力に依存し失敗を返すものは`checked_*`、境界値で止めるものは`saturating_*`から選択する。
 - hrefの値は、相対パスは"./"または"../"、絶対パスは"/"で必ず始める。原則、相対パスに統一する。
@@ -27,6 +27,9 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 - divは原則使用せず、セマンティックタグを使用する。
 - HTMLの記述順と、レンダリング時のデフォルトの配置・挙動の方向は一致しなければならない。
 - 将来的な集合内の列操作向けSoAレイアウトに必要な並びとストライド設計は、bit.rsの外で行う。
+- DOMなどWebAPIsの操作は`distribution/{host.js, worker.js}`だけで行う。既存の`Vec<Command>`で実現可能な操作やヘルパー関数を追加しない。
+- 遅延や非同期の処理は、`Command.IDENTIFIER.JS_FN`で依頼し、`request`番号付きの`Event.IDENTIFIER.FN`で戻す。Handlerで`setTimeout`やリスナーを持たない。
+- プラットフォーム・featureによる差は、同名の関数を `#[cfg]` で並べる。関数内部でinline分岐しない。
 
 ## Naming
 
