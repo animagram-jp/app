@@ -201,9 +201,9 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Length, Unit, YEARS, add, sub, shift, diff, days_in_month` | - | カレンダー加減算。 |
 | | | `Youbi, youbi, Format, display` | - | 曜日と、言語別の表示。 |
 | | | `Range, Recurrence` | `crate::bit` | 期間と、その繰り返し。 |
-| file_store.rs | `file_store` | `FileStore, Mount::{open, names, versions}, Identifier, File, Index, FileStoreError` | - | [FileStore.md](./reference/FileStore.md). `Mount`の関数は`Future`を返す。 |
+| file_store.rs | `file_store` | `FileStore, Mount::{open, names, versions}, Identifier::{file, version_in, find}, File, Index, FileStoreError` | - | [FileStore.md](./reference/FileStore.md). `Mount`の関数は`Future`を返す。 |
 | | | `OpfsStore, OpfsHandles` | - | feature `file_store`. OPFSの実装。 |
-| | | `FsStore, FsHandles` | - | unixだけ。ファイルシステムの実装。 |
+| | | `FsStore::{open, versions}, FsHandles` | - | unixだけ。ファイルシステムの実装。 |
 | | | `MemoryStore, MemoryHandles, MemoryFile` | - | 永続化されない実装。 |
 | arena.rs | `arena` | `Ring, Arena::{write_ring, read_ring, notify, wait}, ARENA` | `crate::host` | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`notify`と`wait`は、`target_arch = "wasm32"`かつ`target_feature = "atomics"`の時だけコンパイルされる([Build WebAssembly](#build-webassembly)の`file_store`がonのビルド)。`wait`を呼べるのはdedicated worker agentだけ。 |
 | | | `arena_offset, initialize` | - | JavaScriptに公開する関数。 |
@@ -217,7 +217,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | `host::dom` | `Id, Segment, Tag` | - | DOM idの構造。 |
 | | `host::js` | `SOURCE, array, member, object, function, identifiers, namespace, references, methods, literals, address, command, event` | - | テストとdoctestだけが使う。host.jsとarena.jsのソースから語彙と識別子を読み、Rust側の定義と照合する。doctestは`cfg(test)`の無いライブラリをリンクするため、wasm32以外では常にコンパイルされる。 |
 | event.rs | `event` | `Event, Response, FileEvent, ConnectionEvent, WindowEvent, VisualViewportEvent, Opened, BODY_SIZE_MAX, STATUS_*` | `crate::{event::gesture, file_store, host}` | appが受け取るeventの型。`BODY_SIZE_MAX`は`Fetch`と`Response`の本文の上限で、bytesの長さがu16であることから決まる。 |
-| | | `Handler` | `crate::{credential, event::gesture, file_store, host, object, vault}` | アプリのtrait。`type Store: FileStore`を持つ。`Handler::find`は、開くstoreの版を選ぶ既定の実装。`Handler::set`は、レコードを`FileStore`に`set`する既定の実装で、`identifier`が同じレコードをidと`Created`を保って上書きし、無ければ新規に作る。本文が同じなら書かず、渡したレコードの`Head`を保存済みのものに揃える。 |
+| | | `Handler` | `crate::{credential, event::gesture, file_store, host, object, vault}` | アプリのtrait。`type Store: FileStore`を持つ。`Handler::find`は、`Mount::versions`から開くstoreの版を選ぶ既定の実装。`Handler::set`は、レコードを`FileStore`に`set`する既定の実装で、`identifier`が同じレコードをidと`Created`を保って上書きし、無ければ新規に作る。本文が同じなら書かず、渡したレコードの`Head`を保存済みのものに揃える。 |
 | | | `Keyring, Session, Unlocked, *_REQUEST` | `crate::{credential, host, vault}` | feature `vault`. 端末側のログイン状態と、認証のリクエスト番号。 |
 | | `event::file` | `Read, Progress` | `crate::{event, host::{self, dom}}` | `Read`は`ReadFile`を出し、`FileEvent::Part`を`size`に達するまで連結する。`start`のたびに`request`を進め、進行中の`request`でない`File`は読み飛ばす。結果は`Progress`。 |
 | | `event::store` | `Persistence, open, opened, lost, failed, retryable, startup` | `crate::{event, file_store, host}` | ストアの開閉と失効。 |
@@ -259,17 +259,17 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | calendar/page.rs | `calendar::page` | `Page::{to_dom, from_dom}, Header, Dialog, StepButton, SurfaceList` | `crate::{calendar::grid, host::dom, object}` | 位置番号と、`dom::Id`と対応する`Page`。 |
 | calendar/handler.rs | `calendar::handler` | `Handler, Band, BandKind, STORE_IDENTIFIER` | `crate::{bit, calendar::{self, appointment, grid, import, page}, event::{self, file, gesture, store}, file_store, host, object, time}` | `Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断は`Handler`が行う。`Handler::set_imported`は、importしたレコードを`Handler::set`で`FileStore`に`set`する。配列(`locations`、`statuses`、`types`、`appointments`)と`identifier`が同じレコードを上書きし、無ければ新規に作る。JSONに無いレコードは残す。同じ`identifier`が別の配列の種別で保存されていれば、何も`set`せずに全体を拒否する。storeが無い間は、保存のチェックボックス、import入力、再読み込みボタンを不活性にする。 |
 | server.rs | `server` | `Principal, Action, Resource, authorize` | - | [Server.md](./reference/Server.md). feature `server`. 認可。 |
-| | | `Open` | `crate::file_store` | feature `server`. `root`の下の`FileStore`を開くtrait。 |
+| | | `Open` | `crate::file_store` | feature `server`. `root`の下の`FileStore`を開き、その版を列挙するtrait。 |
 | server/meet.rs | `server::meet` | `Kind, Signal, encode, POLL_SIZE_MAX, MeetError` | `crate::event` | [Meet.md](./reference/Meet.md). feature `meet`. P2Pシグナリングのワイヤ(`Kind` / `Signal`とpollのencode)。 |
 | | | `Board::{post, poll, is_online, sweep}` | - | feature `server`. `target`ごとの待ち行列、寿命、在席。 |
 | server/sync.rs | `server::sync` | `Record, Entry, Flags, Status, Outcome, encode_pull, encode_push, decode_pull, decode_push, *_SIZE_MAX, SyncError` | `crate::{bit, event, file_store, object}` | feature `sync`. 同期レコードのワイヤ。 |
 | | | `Collection<S>::{pull, push}` | `crate::{file_store, object}` | feature `server`. `identifier`と`version`の索引、`pull`の分割、`push`の版照合。 |
-| server/http.rs | `server::http` | `frame, Message, Method, Response, HttpError` | - | feature `server`. HTTP/1.1の厳格な部分集合。`frame`がバッファから1リクエストの長さとkeep-aliveを区切る(不完全なら`None`、上限超過と区切れないものは`HttpError`)。`Message`の`Input`(メソッド、パス、ヘッダ、本文)と`Response`の`Output`。 |
+| server/http.rs | `server::http` | `frame, Frame, Message, Method, Response, HttpError` | - | feature `server`. HTTP/1.1の厳格な部分集合。`frame`がバッファから1リクエストの長さとkeep-aliveを区切る(不完全なら`None`、上限超過と区切れないものは`HttpError`)。`Message`の`Input`(メソッド、パス、ヘッダ、本文)と`Response`の`Output`。 |
 | server/event.rs | `server::event` | `Event, Credential, Request, BODY_SIZE_MAX` | `crate::{bit, credential, event, server::{http, meet, session}}` | feature `server`. `Event`(`Request { cookie, request } / Session { session, request } / Maintain`)、`Request`(`Health / Activate / Issue / Revoke / Session`)。`Event::decode`は`Message`のメソッドとパスでvariantを決め、本文をwire formatで読む。`cookie`はCookieヘッダの値で、無ければ0...0。失敗は`None`。 |
 | server/session.rs | `server::session` | `Session<S>, Record, SessionError` | `crate::{credential, file_store, server}` | feature `server`. `Record`(`digest, user, device, peer, created, seen`)と、発行、認証、失効、purge。 |
 | | | `Cookie, CookieName, CookiePath, set_cookie, clear_cookie, cookie_from_header` | `crate::{credential, server::http}` | `Cookie`はセッションのキー(32 bytes)。Cookieヘッダの組み立てと解析。 |
 | | | `Request::access` | `crate::{credential, server::{self, event, meet, sync}}` | セッションの要るリクエストと、その`Action`と`Resource`。 |
-| server/account.rs | `server::account` | `Account<S>, Record, Wrapper, AccountError` | `crate::{credential, file_store, server::{self, event}}` | feature `server`. `Record`(`email, wrappers, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root`)と、有効化、ログイン、パスワード変更、wrapperの追加。 |
+| server/account.rs | `server::account` | `Account<S>, Record, Wrapper, AccountError` | `crate::{credential, file_store, server::{self, event}}` | feature `server`. `Record`(`email, wrappers, created, modified, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root, created`)と、有効化、ログイン、パスワード変更、wrapperの追加。 |
 | | | `parse_allowlist` | `crate::credential` | 有効化を許可するemailの一覧の読み取り。 |
 | server/handler.rs | `server::handler` | `Handler<S: Open>::{admit, process_*}, Config` | `crate::{bit, credential, event, file_store, server::{self, account, event, host, meet, session, sync}}` | feature `server`. pepper、allowlist、各ストア、`Board`を持つ。`admit`と、`event::Request` / `session::Request`の各variantに対応する`process_*`。`Command::Response`(`status`は`event::STATUS_*`)を返す。 |
 | server/queue.rs | `server::queue` | `Queue<S: Open>::{process, run, take_commands}` | `crate::server::{self, event, handler, host, session}` | feature `server`. eventsとcommandsの2つのキューを持つ。`process`が1フレームを`Event::Request`にdecodeし(失敗は`Command::reject`)、`run`がeventsを消費するまで`dispatch`を繰り返す。`Request::Session`は`Handler::admit`(認証と認可)が`Event::Session`(`session`を持つ)として積み直し、`dispatch`が`Handler::process_*`へ移譲する。`process_*`はclientと同じ`(Vec<Event>, Vec<Command>)`を返す。 |

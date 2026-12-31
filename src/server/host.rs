@@ -109,6 +109,7 @@ fn status(error: &Error) -> u16 {
         Error::Session(_) => STATUS_INTERNAL_SERVER_ERROR,
         Error::Meet(MeetError::Full(_)) => STATUS_CONFLICT,
         Error::Sync(SyncError::Record(_) | SyncError::Store(_)) => STATUS_INTERNAL_SERVER_ERROR,
+        Error::FileStore(_) => STATUS_INTERNAL_SERVER_ERROR,
         _ => STATUS_BAD_REQUEST,
     }
 }
@@ -275,7 +276,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        file_store::MemoryStore,
+        file_store::{FileStoreError, MemoryStore},
         server::handler::{self, Handler},
     };
 
@@ -307,6 +308,15 @@ mod tests {
 
     fn statuses(received: &str) -> Vec<&str> {
         received.match_indices("HTTP/1.1 ").map(|(at, _)| &received[at + 9..at + 12]).collect()
+    }
+
+    #[test]
+    fn a_store_failure_is_rejected_as_an_internal_server_error() {
+        let error = Error::FileStore(FileStoreError::Unknown(String::new()));
+        assert!(matches!(
+            Command::reject(error),
+            Command::Response { status: STATUS_INTERNAL_SERVER_ERROR, .. }
+        ));
     }
 
     #[test]

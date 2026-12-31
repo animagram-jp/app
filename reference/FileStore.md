@@ -134,10 +134,10 @@ pub struct MemoryHandles {
 | 実装 | 条件 | ハンドルの取得 | 使う場所 |
 |-|-|-|-|
 | `OpfsStore` | feature `file_store` | `Mount::open`(非同期) | ブラウザのdedicated worker agent。`app::Store`は、feature `file_store`が有効でテストでないとき`OpfsStore` |
-| `FsStore` | `cfg(unix)` | 同期の固有メソッド`FsStore::open(root, identifier, create)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー(`server::Open`経由) |
+| `FsStore` | `cfg(unix)` | 同期の固有メソッド`FsStore::open(root, identifier, create)`と`FsStore::versions(root, identifier)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー(`server::Open`経由) |
 | `MemoryStore` | 常に | `MemoryStore::handles(identifier, create)`と、それを包む`Mount::open` | `app::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
 
-`Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`(テスト)はrootの`read_dir`、`MemoryStore`はテストで保持している名前(テスト以外は空)。`Mount::versions(name)`は、その名前から`Identifier::version_in`で`<name>.<version>.<拡張子>`の`<version>`を`Version`として読み、読めない名前を除いたうえで、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。どの版を開くかは`event::Handler::find`が決める。`Mount::versions`のうちmajorとminorが`identifier`と同じ版の最大のものを`identifier`の版と入れ替えて返し、無ければ`identifier`をそのまま返す。各handlerは`ready`でこれを呼び、返った`Identifier`を保持して`store::open`、`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。
+`Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`(テスト)はrootの`read_dir`、`MemoryStore`はテストで保持している名前(テスト以外は空)。`Mount::versions(name)`は、その名前から`Identifier::version_in`で`<name>.<version>.<拡張子>`の`<version>`を`Version`として読み、読めない名前を除いたうえで、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。どの版を開くかは`Identifier::find`が決める。渡された版のうちmajorとminorが`identifier`と同じ版の最大のものを`identifier`の版と入れ替えて返し、無ければ`identifier`をそのまま返す。`event::Handler::find`は`Mount::versions`を渡す。serverは`handler.rs`の`mount`が`server::Open::versions`を渡し、`FsStore::versions`が`identifier`の名前のあるディレクトリから版を読む。各handlerは`ready`で`event::Handler::find`を呼び、返った`Identifier`を保持して`store::open`、`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。
 
 `MemoryStore::handles`は、テストでは`Identifier`ごとのバイト列をスレッドローカルに保持して共有する。テスト以外では毎回新しい空のハンドルを返し、`create: false`は常に`NotFound`になる。
 
@@ -329,6 +329,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 |-|-|-|-|-|
 | - | `fletcher32` | `&[u8]` | `u32` | チェックサム関数 |
 | `Identifier` | `file` | `&self, extension: &str` | `String` | `{name}.{version}.{extension}`を作る。`{version}`は`stringify(&version)` |
+| | `find` | `self, versions: &[Version]` | `Identifier` | `versions`のうちmajorとminorが同じ版の最大のものに版を入れ替える。無ければそのまま返す |
 | `IdSet` | `insert` / `remove` | `id` | `bool` | 昇順を保って挿入、削除する。変化があれば`true` |
 | `Index` | `confirmed` | `&self, log_bytes: &[u8]` | `Result<&[u8], FileStoreError>` | 読み直したlogのうち`log_end`までを返す。長さが`log_end`未満なら`Unknown` |
 | `LogRecord` | `set` | `id: u32, data: Vec<u8>` | `Self` | Setレコードを構築する |
@@ -346,6 +347,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | - | `classify_io` | `context: &str, error: io::Error` | `FileStoreError` | `io::ErrorKind`をFileStoreErrorに分類する(Fs実装のみ) |
 | - | `locate` | `root: &Path, identifier: Identifier, extension: &str` | `Result<PathBuf, FileStoreError>` | 名前を検査し、ファイルのパスを作る(Fs実装のみ) |
 | `FsStore` | `open_file` | `path: &Path, create: bool` | `Result<std::fs::File, FileStoreError>` | `create`なら親ディレクトリを作り、読み書き用に開く(Fs実装のみ) |
+| | `versions` | `root: &Path, identifier: Identifier` | `Result<Vec<Version>, FileStoreError>` | `locate`で名前を検査し、その名前のあるディレクトリのファイル名から版を読んで、重複を除いて昇順で返す。ディレクトリが無ければ空(Fs実装のみ) |
 | `MemoryStore` | `handles` | `identifier: Identifier, create: bool` | `Result<MemoryHandles, FileStoreError>` | ハンドルを返す。テストでは`Identifier`ごとに共有する |
 | | `ensure_open` | `&self, file: File` | `Result<(), FileStoreError>` | `close`済みなら`InvalidState` |
 
@@ -385,7 +387,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | `discard` | 空欄(全探索とシナリオで足りる) | ○(`discard`へのsweep) | ○ | |
 | `compact` | 空欄 | ○(`compact`へのsweep) | ○(snapshotのwrite失敗を含む) | compactが触れていないsnapshotを書き直すこと(pin) |
 | `close` | 閉じたhandleの操作と、再オープンしたstoreへの差分の引き継ぎ(OPFS) | 空欄(use-after-closeを全メソッドで確認していない) | ○(close→reopen) | |
-| `names` / `versions` / `version_in` | 開いたままのstoreを含む版の列挙(host、OPFS、Fs)、ファイル名から版を読む条件(host) | 対象外(diskを変えない) | | |
+| `names` / `versions` / `version_in` / `find` | 開いたままのstoreを含む版の列挙(host、OPFS、Fs)、ファイル名から版を読む条件(host)、開く版の選択(host) | 対象外(diskを変えない) | | |
 
 空欄は未検査であることを意味する。埋めるかどうかは、そのメソッドがdiskを変えるかで決める。
 
@@ -470,6 +472,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | `versions_of_a_store_do_not_share_data` | 同名でversionが違うstoreは別ファイル |
 | `the_versions_of_a_store_are_listed_while_one_is_open` | 同名で版の違うstoreを2つ作り、片方を開いたまま`Mount::versions`が両方の版を返す。名前の違うstoreの版は返さない |
 | `a_file_name_gives_the_version_only_for_its_own_store` | `Identifier::version_in`は`Identifier::file`の逆で、別のstoreの名前、版の無い名前、16進6桁でない版からは`None` |
+| `find_selects_the_greatest_version_of_the_same_major_and_minor` | `Identifier::find`は、majorとminorが同じ版の最大のものを選び、無ければ自分の版を保つ |
 | `a_reopened_store_replays_the_pending_diff_exactly` | 再オープンしたstoreに未保存の差分を`replay`すると、元の現在値と未保存の差分が一致し、次の`issue_id`が差分のどのidよりも大きい |
 | `short_reads_and_writes_are_looped_to_completion` | `read_all` / `append`のループ。1回のread / writeを3バイトまでに制限しても、`save` / `compact` / `discard`とreopenの結果が変わらない |
 | `stalled_io_fails_as_unknown_instead_of_looping` | 進捗0を返し続けるread / writeで、`save` / `discard` / `compact`が`Unknown`で失敗し(ループしない)、RAMと未保存の差分が変わらない |
@@ -502,10 +505,11 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 
 ## Fs integration tests
 
-`cases`の本体を`FsStore`で実行する。`fs_tests`の関数は`memory_tests`と同じ名前で、`cases`の同じ本体を呼ぶ。各テストは一時ディレクトリをrootにして、終わると消す。`cases`を通らないテストは次の3つ。
+`cases`の本体を`FsStore`で実行する。`fs_tests`の関数は`memory_tests`と同じ名前で、`cases`の同じ本体を呼ぶ。各テストは一時ディレクトリをrootにして、終わると消す。`cases`を通らないテストは次の4つ。
 
 | Test | Target |
 |-|-|
 | `open_creates_a_missing_store_only_when_asked` | `create = false`で存在しないstoreは`NotFound`で、`create = true`で`<name>.<version>.snap` / `.log`が作られる |
 | `open_accepts_nested_names_and_rejects_invalid_ones` | `user/42/calendar`のような入れ子の名前は下位ディレクトリに保存して読み戻せる。空文字、絶対パス、`..`、`./`、空の区間、空白、`.`、非ASCIIを含む名前は`InvalidName` |
+| `versions_list_the_files_beside_a_nested_name` | `FsStore::versions`は、入れ子の名前のあるディレクトリから、その名前の版だけを昇順で返す。ディレクトリが無ければ空で、不正な名前は`InvalidName` |
 | `a_reopened_store_replays_the_log_and_cuts_a_torn_tail` | compactとsaveを経たstoreのlog末尾にtorn断片を足して開き直すと、確定済みのレコードが読め、次のsaveがtorn断片を切ってから追記する |

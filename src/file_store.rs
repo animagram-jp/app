@@ -397,6 +397,16 @@ impl Identifier {
         let (version, _) = file.strip_prefix(name)?.strip_prefix('.')?.rsplit_once('.')?;
         parse(version.as_bytes())
     }
+
+    pub fn find(self, versions: &[Version]) -> Self {
+        let version = versions
+            .iter()
+            .copied()
+            .filter(|version| version.0[1..] == self.version.0[1..])
+            .max()
+            .unwrap_or(self.version);
+        Self { version, ..self }
+    }
 }
 
 pub trait FileStore: Sized {
@@ -1022,6 +1032,25 @@ impl FsStore {
         let snapshot = Self::open_file(&locate(root, identifier, "snap")?, create)?;
         let log = Self::open_file(&locate(root, identifier, "log")?, create)?;
         Ok(FsHandles { snapshot, log })
+    }
+
+    pub fn versions(root: &Path, identifier: Identifier) -> Result<Vec<Version>, FileStoreError> {
+        let path = locate(root, identifier, "snap")?;
+        let directory = path.parent().unwrap_or(root);
+        let name = identifier.name.rsplit_once('/').map_or(identifier.name, |(_, name)| name);
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(classify_io(&format!("read_dir {}", directory.display()), error));
+            }
+        };
+        let mut versions: Vec<Version> = entries
+            .filter_map(|entry| Identifier::version_in(name, entry.ok()?.file_name().to_str()?))
+            .collect();
+        versions.sort();
+        versions.dedup();
+        Ok(versions)
     }
 
     fn select(&self, file: File) -> &OsFile {
@@ -2193,6 +2222,16 @@ mod memory_tests {
         assert_eq!(block_on(store::open::<MemoryStore>(first)).unwrap().get(1), Some(&b"v1"[..]));
     }
 
+    #[test]
+    fn find_selects_the_greatest_version_of_the_same_major_and_minor() {
+        let identifier = Identifier { name: "find", version: Version([5, 2, 1]) };
+        let versions =
+            [Version([9, 1, 1]), Version([3, 2, 1]), Version([7, 2, 1]), Version([8, 2, 2])];
+        assert_eq!(identifier.find(&versions).version, Version([7, 2, 1]));
+        assert_eq!(identifier.find(&versions[..1]).version, Version([5, 2, 1]));
+        assert_eq!(identifier.find(&[]).version, Version([5, 2, 1]));
+    }
+
     /// # new / pending diff
     #[test]
     fn a_reopened_store_replays_the_pending_diff_exactly() {
@@ -2446,6 +2485,30 @@ mod fs_tests {
         assert!(FsStore::open(&root.0, identifier, false).is_ok());
         assert!(root.0.join("never_created.000009.snap").is_file());
         assert!(root.0.join("never_created.000009.log").is_file());
+    }
+
+    #[test]
+    fn versions_list_the_files_beside_a_nested_name() {
+        let root = Root::new("versions");
+        let nested = |version| Identifier { name: "user/42/calendar", version };
+        assert_eq!(FsStore::versions(&root.0, nested(Version([1, 0, 0]))), Ok(Vec::new()));
+        for version in [Version([3, 0, 0]), Version([1, 0, 0]), Version([0, 1, 0])] {
+            FsStore::open(&root.0, nested(version), true).unwrap();
+        }
+        FsStore::open(
+            &root.0,
+            Identifier { name: "user/42/calendar-old", version: Version([9, 0, 0]) },
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            FsStore::versions(&root.0, nested(Version([1, 0, 0]))),
+            Ok(vec![Version([1, 0, 0]), Version([3, 0, 0]), Version([0, 1, 0])])
+        );
+        assert!(matches!(
+            FsStore::versions(&root.0, Identifier { name: "a/../b", version: Version([1, 0, 0]) }),
+            Err(FileStoreError::InvalidName(_))
+        ));
     }
 
     #[test]

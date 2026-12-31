@@ -256,11 +256,7 @@ pub trait Handler: Sized {
     {
         async move {
             let versions = <Self::Store as Mount>::versions(identifier.name).await?;
-            let version = versions
-                .into_iter()
-                .rfind(|version| version.0[1..] == identifier.version.0[1..])
-                .unwrap_or(identifier.version);
-            Ok(file_store::Identifier { version, ..identifier })
+            Ok(identifier.find(&versions))
         }
     }
     fn set<B: Body + PartialEq>(store: &mut Self::Store, records: &mut [Record<B>]) -> bool {

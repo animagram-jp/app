@@ -19,16 +19,20 @@ pub mod queue;
 pub mod session;
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 #[cfg(all(feature = "server", unix))]
 use std::path::PathBuf;
 
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+use crate::Version;
+#[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
+use crate::block_on;
 #[cfg(all(feature = "server", unix))]
 use crate::file_store::FsStore;
-#[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
-use crate::file_store::MemoryStore;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 use crate::file_store::{self, FileStore, FileStoreError};
+#[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
+use crate::file_store::{MemoryStore, Mount};
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +69,11 @@ pub trait Open: FileStore {
         identifier: file_store::Identifier,
         create: bool,
     ) -> Result<Self::Handle, FileStoreError>;
+
+    fn versions(
+        root: &Self::Root,
+        identifier: file_store::Identifier,
+    ) -> Result<Vec<Version>, FileStoreError>;
 }
 
 #[cfg(all(feature = "server", unix))]
@@ -78,6 +87,13 @@ impl Open for FsStore {
     ) -> Result<Self::Handle, FileStoreError> {
         Self::open(root, identifier, create)
     }
+
+    fn versions(
+        root: &Self::Root,
+        identifier: file_store::Identifier,
+    ) -> Result<Vec<Version>, FileStoreError> {
+        Self::versions(root, identifier)
+    }
 }
 
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
@@ -90,5 +106,12 @@ impl Open for MemoryStore {
         create: bool,
     ) -> Result<Self::Handle, FileStoreError> {
         Self::handles(identifier, create)
+    }
+
+    fn versions(
+        _: &Self::Root,
+        identifier: file_store::Identifier,
+    ) -> Result<Vec<Version>, FileStoreError> {
+        block_on(<Self as Mount>::versions(identifier.name))
     }
 }

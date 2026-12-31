@@ -22,7 +22,7 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 |-|-|-|
 | `sync` | off | 同期レコードのワイヤ(`sync::Record` / `Entry` / `Status` / `Outcome` と encode)。端末側とサーバー側が共有する。`coc7th` と `calendar` が含む。`vault`も含む。 |
 | `meet` | off | シグナリングのワイヤ(`meet::Kind` / `Signal` と encode)。同上。 |
-| `server` | off | `sync`、`meet`、`credential` を含む。`account` / `session` / `http` / `event` / `app` / `handler` / `host` と、`sync::Collection`、`meet::Board`。wasm32 では常にコンパイル対象外。bin `server` はこの feature を要求する。 |
+| `server` | off | `sync`、`meet`、`credential` を含む。`account` / `session` / `http` / `event` / `queue` / `handler` / `host` と、`sync::Collection`、`meet::Board`。wasm32 では常にコンパイル対象外。bin `server` はこの feature を要求する。 |
 
 ```
 ┌──────────────────────────────────────────────────────┐
@@ -53,7 +53,7 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 | server | client |
 |-|-|
 | `host.rs`(`serve`、`http::frame`、`process_event`、`flush`、`emit`、`report_error`) | `host.rs`(`serve`、`process_event`、`flush`、`emit`、`report_error`)、`arena.rs`(リングの長さprefix) |
-| `http.rs`(`Message`、`Response`) | `host.rs`(`Command`、`Event` のフレーム形式) |
+| `http.rs`(`Message`、`Response`) | `host.rs`(`Event`、`Command` のフレーム形式) |
 | `queue.rs`(`Queue::process`、`run`、`dispatch`) | `queue.rs`(`Queue::process`、`run`、`dispatch`) |
 | `event.rs`(`Event::{Request, Session, Maintain}`) | `event.rs`(`Event`) |
 | `handler.rs`(`Handler::process_*`) | `Handler::process_*` |
@@ -66,7 +66,7 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 | httparse | 前段が正規化した HTTP/1.1 の狭い部分集合しか受けないので、`http.rs` の厳格なパーサで足りる |
 | serde, serde_json | 内部向けバイナリフレームプロトコルで十分 |
 | rusqlite | C 言語の SQLite を抱える。`file_store.rs`(snapshot / log、単一 writer)で要件を満たす |
-| opaque-ke, srp | PAKE は TLS 終端点に対して `authentication_key` を隠せるが、セッション Cookie は同じ終端点を通るので守れる範囲が小さい。依存木(楕円曲線、VOPRF)に見合わない。`credential::PROTOCOL` を版管理しているので、後から OPAQUE を v2 として追加できる |
+| opaque-ke, srp | PAKE は TLS 終端点に対して `authentication_key` を隠せるが、セッション Cookie は同じ終端点を通るので守れる範囲が小さい。依存木(楕円曲線、VOPRF)に見合わない。`credential::PROTOCOL` を版管理しているので、後から OPAQUE を新しいprotocol番号として追加できる |
 | rustls, ureq | サーバーから外へ出る HTTPS は TURN 資格情報の取得だけで、前段の proxy で代替する |
 | base64 | バイナリワイヤなので不要。Cookie 値は16進法(`credential::to_hexadecimal`) |
 
@@ -164,7 +164,40 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | POST | `/v1/sync/{store}/pull` | `[since: u64]` | `[head: u64][more: u8][count: u16]([identifier: 16][version: u64][flags: u8][ciphertext: bytes])*` | |
 | POST | `/v1/sync/{store}/push` | `[count: u16]([identifier: 16][base: u64][flags: u8][ciphertext: bytes])*` | `[head: u64][count: u16]([status: u8][version: u64][flags: u8][ciphertext: bytes])*`。`status` は 1 受理 / 2 競合(サーバーの現在値を伴う)。`count`は要求の`count`以下で、要求の先頭からの結果 | |
 
-`{store}` は英数字と `_` `-` の 32 文字以内。メソッドとパスの組が上表に無いもの、本文が上表の形式に合わないものは、いずれも `Request` の decode 失敗として 400 を返す。認証の要るリクエストで Cookie が無いものは、`Cookie::ZERO` として扱い 401 を返す。
+`{store}` は英数字と `_` `-` の 32 文字以内。メソッドとパスの組が上表に無いもの、本文が上表の形式に合わないものは、いずれも `Event::decode` の失敗(`FrameError::Decode`)として 400 を返す。認証の要るリクエストで Cookie が無いものは、`Cookie::ZERO` として扱い 401 を返す。
+
+# Wire format
+
+[CONTRIBUTING.mdのWire format](../CONTRIBUTING.md#wire-format)に無い、feature `server`の形式を示す。`http::Message`、`http::Response`、Cookie、allowlistはテキストで、それ以外は同節の規約で並べる。リクエストと応答の本文は[API](#api)の表にある。
+
+| 型 | 用途 | 表現 |
+|-|-|-|
+| `http::Message` | 受信 | `{method} {target} HTTP/1.{0,1}\r\n({name}: {value}\r\n)*\r\n[body: u8; Content-Length]`。`target`は`{path}`または`{path}?{query}`。ヘッダ名は小文字に揃え、値は前後の空白を除く。`Content-Length`が無ければ本文は空。範囲は[HTTP の受理範囲](#http-の受理範囲) |
+| `http::Response` | 送信 | `HTTP/1.1 {status} {reason}\r\nContent-Length: {bytes}\r\n(Content-Type: application/octet-stream\r\n)?Cache-Control: no-store\r\n({name}: {value}\r\n)*\r\n[body: u8; bytes]`。`Content-Type`は本文が空でないときだけ付く。追加のヘッダは`Set-Cookie`(`host::Command::response`)、`Connection: keep-alive`または`Connection: close`(`host::flush`)の順 |
+| `session::cookie_from_header` | 受信 | `Cookie`ヘッダの`;`区切りの`{name}={value}`のうち、`name`が`SERVER_SESSION_COOKIE_NAME`で、`value`が16進64桁(32 B)の最初のもの。無ければ0...0 |
+| `session::set_cookie` | 送信 | `{name}={hex}; Max-Age={SERVER_SESSION_LIFETIME_SECONDS}; Path={SERVER_SESSION_COOKIE_PATH}; Secure; HttpOnly; SameSite=Strict`。`hex`は小文字の16進64桁 |
+| `session::clear_cookie` | 送信 | `{name}=; Max-Age=0; Path={SERVER_SESSION_COOKIE_PATH}; Secure; HttpOnly; SameSite=Strict` |
+| `event::Credential` | 受信 | `[protocol: u8][identity: bytes][authentication_key: 32]` |
+| `host::Command::reject` | 送信 | 本文は`[lib.rs::Error]`。statusは下表 |
+| `account::Wrapper` | 保存 | `[protocol: u8][identity: bytes][verifier: 32][wrapped_root: bytes][created: u64]` |
+| `account::Record` | 保存 | `[email: str][wrappers: [Wrapper; count]][created: u64][modified: u64][last_device: u16]`。FileStoreのidが`user` |
+| `session::Record` | 保存 | `[digest: 32][user: u32][device: u16][peer: u64][created: u64][seen: u64]` |
+| `sync::Record` | 保存 | `[version: u64][flags: u8][identifier: 16][ciphertext: bytes]` |
+| `account::parse_allowlist` | 設定 | 1行に1件のemail。各行を`credential::normalize`に通し、通らない行は読み飛ばす |
+
+`handler.rs`の`the_stored_layout_is_frozen_for_the_store_version`が、保存の3つの`Record`のバイト列を`VERSION`のmajorとminorに対して固定している。
+
+| status | `lib.rs::Error` |
+|-|-|
+| 400 | 下記以外 |
+| 401 | `Account(Unauthorized)` |
+| 403 | `Account(NotAllowed)` |
+| 409 | `Account(AlreadyRegistered)`, `Account(Full)`, `Meet(Full)` |
+| 411 | `Http(TransferEncoding)` |
+| 413 | `Http(BodyTooLarge)` |
+| 431 | `Http(HeaderTooLarge)` |
+| 500 | `FileStore(*)`, `Account(Record)`, `Account(Store)`, `Session(*)`, `Sync(Record)`, `Sync(Store)` |
+| 505 | `Http(Version)` |
 
 # Meet
 
@@ -229,15 +262,16 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | `FileSystemSyncAccessHandle.read / write` | `FileExt::read_at / write_at` |
 | `flush` | `File::sync_data` |
 | `truncate` | `File::set_len` |
-| `Mount::open`(非同期) | `FsStore::open(root, id, create)`(同期の固有メソッド) |
+| `Mount::open`(非同期) | `FsStore::open(root, identifier, create)`(同期の固有メソッド) |
 | `DOMException` 名による分類 | `io::ErrorKind` による分類(`QuotaExceeded` は `StorageFull`) |
 
 | Path | Content |
 |-|-|
-| `{SERVER_DATA_PATH}/account.1.{snap,log}` | ユーザー、wrapper(検証子、`wrapped_root`)、端末 |
-| `{SERVER_DATA_PATH}/session.1.{snap,log}` | セッション(ハッシュ、期限) |
-| `{SERVER_DATA_PATH}/user/{user}/{store}.1.{snap,log}` | 同期レコード |
+| `{SERVER_DATA_PATH}/account.{version}.{snap,log}` | ユーザー、wrapper(検証子、`wrapped_root`)、端末 |
+| `{SERVER_DATA_PATH}/session.{version}.{snap,log}` | セッション(ハッシュ、期限) |
+| `{SERVER_DATA_PATH}/user/{user}/{store}.{version}.{snap,log}` | 同期レコード |
 
+- `{version}`は16進6桁(major、minor、patchの順)で、`file_store::Identifier::file`が組む。`handler.rs`の`mount`は、majorとminorが`lib.rs::VERSION`と同じ版のファイルがあればその最大の版を開き、無ければ`VERSION`で作る(`Identifier::find`)。
 - 変更を伴うリクエストの応答前に `save` する。`compact` は起動時と`SERVER_COMPACT_INTERVAL_SECONDS`ごと。
 - 単一 writer なので、バックアップは `compact` 直後の snapshot を別ホストへ複製する。
 - OPFS の `SyncAccessHandle` が持つ排他ロックに相当するものは置いていない。単一プロセスで、`Handler` が同じ store を 1 度しか mount しないことで単一 writer を守る。

@@ -73,7 +73,10 @@ pub struct Handler<S: Open> {
 }
 
 fn mount<S: Open>(root: &S::Root, identifier: file_store::Identifier) -> Result<S, Error> {
-    S::open(root, identifier, true).and_then(S::new).map_err(Error::FileStore)
+    S::versions(root, identifier)
+        .and_then(|versions| S::open(root, identifier.find(&versions), true))
+        .and_then(S::new)
+        .map_err(Error::FileStore)
 }
 
 fn respond(status: u16, cookie: Option<Cookie>, body: Vec<u8>) -> (Vec<Event>, Vec<Command>) {
@@ -358,9 +361,10 @@ impl<S: Open> Handler<S> {
 mod tests {
     use super::*;
     use crate::{
+        Version,
         credential::{self, PASSKEY_PROTOCOL, PROTOCOL},
         event::{STATUS_CONFLICT, STATUS_UNAUTHORIZED},
-        file_store::{File, MemoryStore},
+        file_store::{File, FileStore, MemoryStore},
         object::Identifier,
         server::account::{self, parse_allowlist},
     };
@@ -426,6 +430,32 @@ mod tests {
             ([major, minor], bytes.len(), crate::digest(&bytes)),
             ([0, 0], 258, 13_477_596_258_019_808_708)
         );
+    }
+
+    #[test]
+    fn open_reads_a_store_saved_by_another_patch_of_the_same_minor() {
+        let [patch, minor, major] = VERSION.0;
+        let activate = |version, email: &str| {
+            let identifier = file_store::Identifier { name: ACCOUNT_STORE_NAME, version };
+            let store = MemoryStore::handles(identifier, true).and_then(MemoryStore::new).unwrap();
+            let mut account = Account::new(store, PEPPER).unwrap();
+            account
+                .activate(
+                    &parse_allowlist(email),
+                    PEPPER,
+                    100,
+                    email,
+                    &credential(PROTOCOL, b""),
+                    &ROOT,
+                )
+                .unwrap();
+            account.save().unwrap();
+        };
+        activate(Version([patch, minor ^ 1, major]), "bob@example.jp");
+        activate(Version([patch ^ 1, minor, major]), "alice@example.jp");
+        let handler = open(100);
+        assert!(handler.account.find("alice@example.jp").is_some());
+        assert!(handler.account.find("bob@example.jp").is_none());
     }
 
     #[test]
