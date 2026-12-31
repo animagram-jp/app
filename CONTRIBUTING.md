@@ -195,8 +195,8 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `enumerate!` | `crate::bit` | `LIST`を持ち、`Bits`と`Zero`を実装するenumを定義する。 |
 | | | `Version, VERSION, Language, En, ColorScheme` | - | アプリの版、言語、配色。 |
 | | | `ALLOCATOR, panic` | `crate::{arena, host}` | wasm32だけ。`panic`は`Error::Panic`と`Command::Reload`を書き出す。 |
-| bit.rs | `bit` | `Unit::{Bit, Byte}, Bits, Field, Composite, Zero, field!, composite!` | - | Building types with fixed memory layouts. |
-| | | `bits, bytes, Unit::boundary, fill, read, write, read_bytes, write_bytes` | - | bit位置の計算と、バイト列上の読み書き。 |
+| bit.rs | `bit` | `Unit::{Bit, Byte, boundary, valid}, bits, fill, read, write, read_bytes, write_bytes` | - | `Field`の実装と、`field!` / `composite!`の展開が使う部品。 |
+| | | `Bits, Field, Composite, Zero, field!, composite!, bytes` | - | Building types with fixed memory layouts. |
 | time.rs | `time` | `Stamp, Centisecond, Second, Minute, Hour, Day, Month, Year, IsUtc, Zone, pack, unpack, from_unix_timestamp_in_ms` | `crate::bit` | タイムゾーンとセンチ秒に対応したu64の時刻。 |
 | | | `Length, Unit, YEARS, add, sub, shift, diff, days_in_month` | - | カレンダー加減算。 |
 | | | `Youbi, youbi, Format, display` | - | 曜日と、言語別の表示。 |
