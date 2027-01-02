@@ -113,12 +113,14 @@ impl Event {
             (Method::Post, [API_VERSION, "sync", store, "pull"]) if is_store_name(store) => {
                 Request::Session(session::Request::Pull {
                     store: String::from(*store),
+                    epoch: Input::decode(body)?,
                     since: Input::decode(body)?,
                 })
             }
             (Method::Post, [API_VERSION, "sync", store, "push"]) if is_store_name(store) => {
                 Request::Session(session::Request::Push {
                     store:   String::from(*store),
+                    epoch:   Input::decode(body)?,
                     entries: Input::decode(body)?,
                 })
             }
@@ -169,8 +171,8 @@ mod tests {
         assert_eq!(decode("POST", "/v1/health", &[]), None);
         assert_eq!(decode("GET", "/v0/health", &[]), None);
         assert_eq!(decode("GET", "/v1/nothing", &[]), None);
-        assert_eq!(decode("POST", "/v1/sync/mismatched.name/pull", &0u64.to_le_bytes()), None);
-        assert_eq!(decode("GET", "/v1/sync/calendar/pull", &0u64.to_le_bytes()), None);
+        assert_eq!(decode("POST", "/v1/sync/mismatched.name/pull", &[0; 16]), None);
+        assert_eq!(decode("GET", "/v1/sync/calendar/pull", &[0; 16]), None);
     }
 
     #[test]
@@ -192,10 +194,10 @@ mod tests {
         assert_eq!(decode("PUT", "/v1/session", &body), None);
 
         assert_eq!(
-            decode("POST", "/v1/sync/calendar/pull", &9u64.to_le_bytes()),
-            session(session::Request::Pull { store: String::from("calendar"), since: 9 })
+            decode("POST", "/v1/sync/calendar/pull", &[8u64, 9].map(u64::to_le_bytes).concat()),
+            session(session::Request::Pull { store: String::from("calendar"), epoch: 8, since: 9 })
         );
-        assert_eq!(decode("POST", "/v1/sync/calendar/pull", &[0; 9]), None);
+        assert_eq!(decode("POST", "/v1/sync/calendar/pull", &[0; 17]), None);
     }
 
     #[test]
@@ -285,6 +287,7 @@ mod tests {
             identifier
         };
         let mut body = Vec::new();
+        5u64.encode(&mut body);
         2u16.encode(&mut body);
         identifier(1).encode(&mut body);
         0u64.encode(&mut body);
@@ -298,6 +301,7 @@ mod tests {
             decode("POST", "/v1/sync/calendar/push", &body),
             session(session::Request::Push {
                 store:   String::from("calendar"),
+                epoch:   5,
                 entries: vec![
                     Entry {
                         identifier: identifier(1),
@@ -316,6 +320,7 @@ mod tests {
         );
 
         let mut unknown_flags = Vec::new();
+        5u64.encode(&mut unknown_flags);
         1u16.encode(&mut unknown_flags);
         identifier(1).encode(&mut unknown_flags);
         0u64.encode(&mut unknown_flags);

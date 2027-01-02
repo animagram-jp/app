@@ -30,7 +30,11 @@ use crate::{
         dom::{self, Id},
         parse_url_search_params,
     },
-    object::{Body, Identifier, Record},
+    object::{
+        Body, Identifier, Merge, Record, Side,
+        conflict::{self, Choice},
+        select,
+    },
     time::{Format, Length, Stamp, Unit, add, diff, display, shift},
 };
 
@@ -40,6 +44,18 @@ crate::enumerate! {
         Location,
         Status,
         Type,
+    }
+}
+
+impl Parent {
+    pub fn display(self, language: Language) -> &'static str {
+        match self {
+            Self::Other => Field::Other,
+            Self::Location => Field::Spatial,
+            Self::Status => Field::Status,
+            Self::Type => Field::Type,
+        }
+        .display(language)
     }
 }
 
@@ -85,6 +101,32 @@ impl Field {
         }
     }
 
+    /// ```
+    /// # use app::{Language, calendar::appointment::Field};
+    /// assert_eq!(Field::Spatial.display(Language::Ja), "場所");
+    /// ```
+    pub fn display(self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Other, _) => "",
+            (Self::Title, Language::En(_)) => "Title",
+            (Self::Title, Language::Ja) => "タイトル",
+            (Self::Type, Language::En(_)) => "Type",
+            (Self::Type, Language::Ja) => "種別",
+            (Self::Status, Language::En(_)) => "Status",
+            (Self::Status, Language::Ja) => "状態",
+            (Self::Date, Language::En(_)) => "Date",
+            (Self::Date, Language::Ja) => "日付",
+            (Self::Spatial, Language::En(_)) => "Location",
+            (Self::Spatial, Language::Ja) => "場所",
+            (Self::Start, Language::En(_)) => "Start",
+            (Self::Start, Language::Ja) => "開始",
+            (Self::End, Language::En(_)) => "End",
+            (Self::End, Language::Ja) => "終了",
+            (Self::Note, Language::En(_)) => "Note",
+            (Self::Note, Language::Ja) => "メモ",
+        }
+    }
+
     pub fn separator(self) -> Option<char> {
         match self {
             Self::Date => Some('-'),
@@ -96,15 +138,15 @@ impl Field {
     /// ```
     /// # use app::calendar::appointment::Field;
     /// # use app::host::dom::{Id, Tag};
-    /// let field = |n, tag, k| Id::new(&[(Tag::Dialog, 0), (Tag::Dl, 5), (Tag::Dd, n), (tag, k)]);
-    /// assert_eq!(Field::Status.to_dom::<5>(), [field(3, Tag::Select, 0)]);
-    /// assert_eq!(Field::Start.to_dom::<5>(), [field(6, Tag::Input, 1), field(6, Tag::Input, 2)]);
+    /// let field = |n, tag, k| Id::new(&[(Tag::Dialog, 0), (Tag::Dl, 0), (Tag::Dd, n), (tag, k)]);
+    /// assert_eq!(Field::Status.to_dom(), [field(3, Tag::Select, 0)]);
+    /// assert_eq!(Field::Start.to_dom(), [field(6, Tag::Input, 1), field(6, Tag::Input, 2)]);
     /// ```
-    pub fn to_dom<const DL_NUMBER: u16>(self) -> Vec<Id> {
+    pub fn to_dom(self) -> Vec<Id> {
         let control = |tag: dom::Tag, n: u16| {
             Id::new(&[
                 (dom::Tag::Dialog, 0),
-                (dom::Tag::Dl, DL_NUMBER),
+                (dom::Tag::Dl, 0),
                 (dom::Tag::Dd, self.number()),
                 (tag, n),
             ])
@@ -119,12 +161,12 @@ impl Field {
         }
     }
 
-    fn draw<const DL_NUMBER: u16>(self, value: &str) -> Vec<Command> {
+    fn draw(self, value: &str) -> Vec<Command> {
         let texts: Vec<&str> = match self.separator() {
             None => vec![value],
             Some(separator) => value.split(separator).collect(),
         };
-        self.to_dom::<DL_NUMBER>()
+        self.to_dom()
             .into_iter()
             .zip(texts)
             .map(|(id, text)| Command::SetValue { id, value: String::from(text) })
@@ -205,6 +247,28 @@ fn item<const OL_NUMBER: u16>(n: u16, tail: &[(dom::Tag, u16)]) -> Id {
     Id::new(&path)
 }
 
+crate::enumerate! {
+    pub TagItem(u8) {
+        Other,
+        Parent,
+        Position,
+        Title,
+    }
+}
+
+impl TagItem {
+    pub fn display(self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Other, _) => "",
+            (Self::Parent, Language::En(_)) => "Category",
+            (Self::Parent, Language::Ja) => "分類",
+            (Self::Position, Language::En(_)) => "Position",
+            (Self::Position, Language::Ja) => "並び順",
+            (Self::Title, _) => Field::Title.display(language),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
     pub parent:   Parent,
@@ -226,14 +290,14 @@ impl Tag {
     /// # use app::host::dom::{self, Id};
     /// let option = [
     ///     (dom::Tag::Dialog, 0),
-    ///     (dom::Tag::Dl, 5),
+    ///     (dom::Tag::Dl, 0),
     ///     (dom::Tag::Dd, 3),
     ///     (dom::Tag::Select, 0),
     ///     (dom::Tag::Option, 2),
     /// ];
-    /// assert_eq!(Tag::to_option::<5>(Parent::Status, 2), Id::new(&option));
+    /// assert_eq!(Tag::to_option(Parent::Status, 2), Id::new(&option));
     /// ```
-    pub fn to_option<const DL_NUMBER: u16>(parent: Parent, n: u16) -> Id {
+    pub fn to_option(parent: Parent, n: u16) -> Id {
         let field = match parent {
             Parent::Location => Field::Spatial,
             Parent::Status => Field::Status,
@@ -242,7 +306,7 @@ impl Tag {
         };
         Id::new(&[
             (dom::Tag::Dialog, 0),
-            (dom::Tag::Dl, DL_NUMBER),
+            (dom::Tag::Dl, 0),
             (dom::Tag::Dd, field.number()),
             (dom::Tag::Select, 0),
             (dom::Tag::Option, n),
@@ -253,14 +317,23 @@ impl Tag {
         (record.head.get(), &record.title)
     }
 
+    pub fn describe(&self, item: TagItem, language: Language) -> String {
+        match item {
+            TagItem::Other => String::new(),
+            TagItem::Parent => String::from(self.parent.display(language)),
+            TagItem::Position => self.position.to_string(),
+            TagItem::Title => self.title.clone(),
+        }
+    }
+
     pub fn draw_name<const OL_NUMBER: u16>(n: u16, record: Option<&Record<Self>>) -> Command {
         let title = record.map_or("", |record| Self::project(record).1);
         Command::SetText { id: Self::to_name::<OL_NUMBER>(n), value: String::from(title) }
     }
 
-    pub fn draw_option<const DL_NUMBER: u16>(n: u16, record: &Record<Self>) -> [Command; 2] {
+    pub fn draw_option(n: u16, record: &Record<Self>) -> [Command; 2] {
         let (_, title) = Self::project(record);
-        let id = Self::to_option::<DL_NUMBER>(record.parent, n);
+        let id = Self::to_option(record.parent, n);
         [
             Command::SetText { id: id.clone(), value: String::from(title) },
             Command::RemoveAttribute { id, attribute: Attribute::Hidden },
@@ -271,6 +344,31 @@ impl Tag {
 impl Body for Tag {
     type Kind = Kind;
     const KIND: Kind = Kind::Tag;
+}
+
+impl Merge for Tag {
+    type Item = TagItem;
+    const CONFLICT: Kind = Kind::TagConflict;
+
+    fn merge(
+        ancestor: Option<&Self>,
+        local: &Self,
+        remote: &Self,
+        mut choose: impl FnMut(Self::Item) -> Side,
+    ) -> Self {
+        Self {
+            parent:   select(ancestor.map(|a| a.parent), local.parent, remote.parent, || {
+                choose(Self::Item::Parent)
+            }),
+            position: select(ancestor.map(|a| a.position), local.position, remote.position, || {
+                choose(Self::Item::Position)
+            }),
+            title:    select(ancestor.map(|a| &a.title), &local.title, &remote.title, || {
+                choose(Self::Item::Title)
+            })
+            .clone(),
+        }
+    }
 }
 
 impl Input<'_> for Tag {
@@ -339,6 +437,31 @@ impl Output for Cell {
     }
 }
 
+crate::enumerate! {
+    pub AppointmentItem(u8) {
+        Other,
+        Coverage,
+        Title,
+        Types,
+        Status,
+        Note,
+    }
+}
+
+impl AppointmentItem {
+    pub fn display(self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Other, _) => "",
+            (Self::Coverage, Language::En(_)) => "Time and location",
+            (Self::Coverage, Language::Ja) => "日時と場所",
+            (Self::Title, _) => Field::Title.display(language),
+            (Self::Types, _) => Field::Type.display(language),
+            (Self::Status, _) => Field::Status.display(language),
+            (Self::Note, _) => Field::Note.display(language),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Appointment {
     pub cells:  Vec<Cell>,
@@ -396,12 +519,46 @@ impl Appointment {
         })
     }
 
+    pub fn describe(
+        &self,
+        item: AppointmentItem,
+        tags: &[Record<Tag>],
+        language: Language,
+    ) -> String {
+        let titles = |parent: Parent| -> Vec<&str> {
+            self.derive(parent, tags)
+                .into_iter()
+                .map(|position| position.map_or("", |position| Tag::project(&tags[position]).1))
+                .collect()
+        };
+        match item {
+            AppointmentItem::Other => String::new(),
+            AppointmentItem::Coverage => {
+                let mut lines: Vec<String> = self
+                    .cells
+                    .iter()
+                    .zip(titles(Parent::Location))
+                    .map(|(cell, title)| {
+                        format!("{} {title}", display(cell.day, language, YEAR_DAY, Format::Iso))
+                    })
+                    .collect();
+                lines.push(self.format_times(language).join("–"));
+                lines.join("\n")
+            }
+            AppointmentItem::Title => self.title.clone(),
+            AppointmentItem::Types => titles(Parent::Type).join(", "),
+            AppointmentItem::Status => titles(Parent::Status).join(", "),
+            AppointmentItem::Note => self.note.clone(),
+        }
+    }
+
     pub fn draw_card<const OL_NUMBER: u16>(
         &self,
         n: u16,
         (base, size): ([f64; 2], [f64; 2]),
         statuses: &[Record<Tag>],
         types: &[Record<Tag>],
+        conflicted: bool,
         language: Language,
     ) -> Vec<Command> {
         let title = |parent: Parent, tags: &[Record<Tag>]| {
@@ -417,7 +574,9 @@ impl Appointment {
         commands.extend(CardPart::list().iter().map(|part| Command::SetText {
             id:    part.to_dom::<OL_NUMBER>(n),
             value: match part {
-                CardPart::Status => title(Parent::Status, statuses),
+                CardPart::Status => {
+                    conflict::mark(&title(Parent::Status, statuses), conflicted, language)
+                }
                 CardPart::Time => self.format_times(language).join("–"),
                 CardPart::Title => self.title.clone(),
                 CardPart::Type => title(Parent::Type, types),
@@ -427,7 +586,7 @@ impl Appointment {
         commands
     }
 
-    pub fn draw_form<const DL_NUMBER: u16>(
+    pub fn draw_form(
         &self,
         cell: usize,
         locations: &[Record<Tag>],
@@ -455,38 +614,40 @@ impl Appointment {
             (Field::Note, self.note.clone()),
         ]
         .into_iter()
-        .flat_map(|(field, value)| field.draw::<DL_NUMBER>(&value))
+        .flat_map(|(field, value)| field.draw(&value))
         .collect()
     }
 
-    pub fn reveal<const DL_NUMBER: u16>() -> Vec<Command> {
-        once(Command::RemoveAttribute {
-            id:        Self::to_form::<DL_NUMBER>(),
-            attribute: Attribute::Hidden,
-        })
-        .chain(
-            Field::list()
-                .iter()
-                .flat_map(|field| field.to_dom::<DL_NUMBER>())
-                .map(|id| Command::RemoveAttribute { id, attribute: Attribute::Disabled }),
-        )
-        .collect()
-    }
-
-    pub fn conceal<const DL_NUMBER: u16>() -> Vec<Command> {
-        once((Self::to_form::<DL_NUMBER>(), Attribute::Hidden))
+    pub fn reveal(language: Language) -> Vec<Command> {
+        let names = Field::list().iter().map(|field| Command::SetText {
+            id:    Choice::to_name(field.number()),
+            value: String::from(field.display(language)),
+        });
+        once(Command::RemoveAttribute { id: Self::to_form(), attribute: Attribute::Hidden })
             .chain(
                 Field::list()
                     .iter()
-                    .flat_map(|field| field.to_dom::<DL_NUMBER>())
+                    .flat_map(|field| field.to_dom())
+                    .map(|id| Command::RemoveAttribute { id, attribute: Attribute::Disabled }),
+            )
+            .chain(names)
+            .collect()
+    }
+
+    pub fn conceal() -> Vec<Command> {
+        once((Self::to_form(), Attribute::Hidden))
+            .chain(
+                Field::list()
+                    .iter()
+                    .flat_map(|field| field.to_dom())
                     .map(|id| (id, Attribute::Disabled)),
             )
             .map(|(id, attribute)| Command::SetAttribute { id, attribute, value: String::new() })
             .collect()
     }
 
-    pub fn to_form<const DL_NUMBER: u16>() -> Id {
-        Id::new(&[(dom::Tag::Dialog, 0), (dom::Tag::Dl, DL_NUMBER)])
+    pub fn to_form() -> Id {
+        Id::new(&[(dom::Tag::Dialog, 0), (dom::Tag::Dl, 0)])
     }
 
     pub fn decode_form(
@@ -670,6 +831,46 @@ impl Body for Appointment {
     const KIND: Kind = Kind::Appointment;
 }
 
+impl Merge for Appointment {
+    type Item = AppointmentItem;
+    const CONFLICT: Kind = Kind::AppointmentConflict;
+
+    fn merge(
+        ancestor: Option<&Self>,
+        local: &Self,
+        remote: &Self,
+        mut choose: impl FnMut(Self::Item) -> Side,
+    ) -> Self {
+        fn coverage(appointment: &Appointment) -> (&[Cell], Length, Length) {
+            (&appointment.cells, appointment.start, appointment.end)
+        }
+        let (cells, start, end) =
+            select(ancestor.map(coverage), coverage(local), coverage(remote), || {
+                choose(Self::Item::Coverage)
+            });
+        Self {
+            cells: cells.to_vec(),
+            start,
+            end,
+            title: select(ancestor.map(|a| &a.title), &local.title, &remote.title, || {
+                choose(Self::Item::Title)
+            })
+            .clone(),
+            types: select(ancestor.map(|a| &a.types), &local.types, &remote.types, || {
+                choose(Self::Item::Types)
+            })
+            .clone(),
+            status: select(ancestor.map(|a| a.status), local.status, remote.status, || {
+                choose(Self::Item::Status)
+            }),
+            note: select(ancestor.map(|a| &a.note), &local.note, &remote.note, || {
+                choose(Self::Item::Note)
+            })
+            .clone(),
+        }
+    }
+}
+
 impl Input<'_> for Appointment {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         let minutes =
@@ -751,30 +952,31 @@ mod tests {
         id.clone()
     }
 
-    fn drawn<const LOCATION: u16, const CARD: u16, const DL: u16>() -> Vec<Command> {
+    fn drawn<const LOCATION: u16, const CARD: u16>() -> Vec<Command> {
         let (locations, entry) = (locations(), appointment(&[(0, 1)]));
         let statuses = [record(Parent::Status, 5, "s")];
         let types = [record(Parent::Type, 6, "k")];
         let mut commands = Vec::from([Tag::draw_name::<LOCATION>(1, locations.first())]);
         for tag in [&locations[0], &statuses[0], &types[0]] {
-            commands.extend(Tag::draw_option::<DL>(1, tag));
+            commands.extend(Tag::draw_option(1, tag));
         }
         commands.extend(entry.draw_card::<CARD>(
             1,
             ([0.0; 2], [1.0; 2]),
             &statuses,
             &types,
+            false,
             Language::Ja,
         ));
-        commands.extend(entry.draw_form::<DL>(0, &locations, &statuses, &types, Language::Ja));
-        commands.extend(Appointment::reveal::<DL>());
-        commands.extend(Appointment::conceal::<DL>());
+        commands.extend(entry.draw_form(0, &locations, &statuses, &types, Language::Ja));
+        commands.extend(Appointment::reveal(Language::Ja));
+        commands.extend(Appointment::conceal());
         commands
     }
 
     #[test]
     fn every_drawn_element_is_placed_by_the_given_numbers() {
-        for command in drawn::<7, 8, 9>() {
+        for command in drawn::<7, 8>() {
             let id = id_of(&command);
             let path: Vec<_> = id.0.iter().map(|segment| (&segment.tag, segment.n)).collect();
             assert!(
@@ -792,7 +994,7 @@ mod tests {
                         (dom::Tag::Ol, 8),
                         (dom::Tag::Li, 1),
                         ..
-                    ] | [(dom::Tag::Dialog, 0), (dom::Tag::Dl, 9), ..]
+                    ] | [(dom::Tag::Dialog, 0), (dom::Tag::Dl, 0), ..]
                 ),
                 "{path:?}"
             );
@@ -806,7 +1008,7 @@ mod tests {
             "/distribution/calendar/index.html"
         ))
         .unwrap();
-        for command in drawn::<2, 4, 0>() {
+        for command in drawn::<2, 4>() {
             let id = id_of(&command);
             let pooled = id.0.get(2).is_some_and(|s| s.tag == dom::Tag::Ol && s.n == 4);
             let id = html_id(&id);

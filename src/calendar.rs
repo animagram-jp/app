@@ -4,27 +4,26 @@ pub mod handler;
 pub mod import;
 pub mod page;
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
     fmt::Debug,
     iter::Iterator,
     marker::Copy,
-    option::Option::{None, Some},
+    option::Option::{self, None, Some},
     primitive::{i64, str, u8, u32, u64},
-    result::Result::{self, Err, Ok},
 };
 
 use arbitrary_int::{traits::Integer, u4, u5, u13};
 
 use crate::{
+    Language,
     bit::Zero,
-    calendar::appointment::{Appointment, Cell, Parent, Tag},
+    calendar::appointment::{Appointment, AppointmentItem, Cell, Parent, Tag, TagItem},
     event::store,
     file_store::FileStore,
-    object::{ObjectError, Record},
-    parse,
+    object::{Kinds, Record, Rule, conflict::Describe},
     time::{Day, Length, Month, Stamp, Unit, YEARS, Year, days_in_month},
 };
 
@@ -32,17 +31,25 @@ pub const YEAR_DAY: (Unit, Unit) = (Unit::Year, Unit::Day);
 pub const MONTH_DAY: (Unit, Unit) = (Unit::Month, Unit::Day);
 pub const HOUR_MINUTE: (Unit, Unit) = (Unit::Hour, Unit::Minute);
 
-#[derive(Debug)]
-pub enum CalendarError {
-    Kind(u8),
-    Object(ObjectError),
-}
-
 crate::enumerate! {
     pub Kind(u8) {
         Other,
         Tag,
         Appointment,
+        TagConflict,
+        AppointmentConflict,
+    }
+}
+
+impl Kinds for Kind {
+    fn rule<S: FileStore>(self) -> Option<Rule<S>> {
+        Some(match self {
+            Self::Tag => Rule::record::<Tag>(),
+            Self::Appointment => Rule::record::<Appointment>(),
+            Self::TagConflict => Rule::conflict::<Tag>(),
+            Self::AppointmentConflict => Rule::conflict::<Appointment>(),
+            Self::Other => return None,
+        })
     }
 }
 
@@ -52,26 +59,45 @@ pub enum Entry {
     New(Vec<Cell>),
 }
 
+impl Describe for Tag {
+    fn name(&self) -> &str {
+        &self.title
+    }
+
+    fn display(item: TagItem, language: Language) -> &'static str {
+        item.display(language)
+    }
+
+    fn describe(&self, item: TagItem, _: &impl FileStore, language: Language) -> String {
+        Tag::describe(self, item, language)
+    }
+}
+
+impl Describe for Appointment {
+    fn name(&self) -> &str {
+        &self.title
+    }
+
+    fn display(item: AppointmentItem, language: Language) -> &'static str {
+        item.display(language)
+    }
+
+    fn describe(
+        &self,
+        item: AppointmentItem,
+        store: &impl FileStore,
+        language: Language,
+    ) -> String {
+        let tags = store::list(store).unwrap_or_default();
+        Appointment::describe(self, item, &tags, language)
+    }
+}
+
 pub fn tags(store: &impl FileStore, parent: Parent) -> Vec<Record<Tag>> {
     let mut tags = store::list::<Tag>(store).unwrap_or_default();
     tags.retain(|tag| tag.parent == parent);
     tags.sort_by_key(|tag| tag.position.wrapping_sub(1));
     tags
-}
-
-pub fn check(store: &impl FileStore) -> Result<(), CalendarError> {
-    for (id, bytes) in store.range(0, u32::MAX) {
-        let decoded = match bytes.first().map(|&kind| Kind::from(kind)) {
-            Some(Kind::Tag) => parse::<Record<Tag>>(bytes).is_some(),
-            Some(Kind::Appointment) => parse::<Record<Appointment>>(bytes).is_some(),
-            Some(Kind::Other) => return Err(CalendarError::Kind(bytes[0])),
-            None => false,
-        };
-        if !decoded {
-            return Err(CalendarError::Object(ObjectError::Decode(id)));
-        }
-    }
-    Ok(())
 }
 
 /// ```
@@ -127,7 +153,7 @@ pub fn parse_date(text: &str) -> Option<Stamp> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::String, vec};
+    use alloc::{format, string::String, vec};
     use std::fs;
 
     use super::*;
@@ -136,7 +162,8 @@ mod tests {
         calendar::{appointment::Spatial, handler::Handler, import::import},
         event::store::list,
         file_store::{MemoryFile, MemoryStore},
-        object::Identifier,
+        object::{Conflict, Identifier, Merged, ObjectError, conflict},
+        parse,
         time::pack,
     };
 
@@ -152,6 +179,47 @@ mod tests {
 
     pub(super) fn sample() -> Vec<u8> {
         fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap()
+    }
+
+    #[test]
+    fn every_item_has_its_own_name_and_shows_its_edits() {
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
+        let parents = [Parent::Location, Parent::Status, Parent::Type];
+        for (value, parent) in (1..).zip(parents) {
+            let mut tag = Record::new(Tag::new(parent, 0, parent.display(crate::Language::Ja)));
+            tag.head.set(Identifier([value; 16]));
+            store.encode(value.into(), &tag);
+        }
+        conflict::tests::every_item_has_its_own_name_and_shows_its_edits(
+            &store,
+            &Tag::new(Parent::Location, 0, "a"),
+            &TagItem::LIST[1..],
+            |tag, item| match item {
+                TagItem::Other => {}
+                TagItem::Parent => tag.parent = Parent::Type,
+                TagItem::Position => tag.position = 1,
+                TagItem::Title => tag.title = String::from("b"),
+            },
+        );
+        let cell = |spatial| Cell {
+            day:     pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+            spatial: Spatial(Identifier([spatial; 16])),
+        };
+        let appointment =
+            Appointment::new(&[cell(9)], at(9, 0), at(10, 0), "a", &[], Identifier::ZERO, "a");
+        conflict::tests::every_item_has_its_own_name_and_shows_its_edits(
+            &store,
+            &appointment,
+            &AppointmentItem::LIST[1..],
+            |appointment, item| match item {
+                AppointmentItem::Other => {}
+                AppointmentItem::Coverage => appointment.cells = vec![cell(1)],
+                AppointmentItem::Title => appointment.title = String::from("b"),
+                AppointmentItem::Types => appointment.types = vec![Identifier([3; 16])],
+                AppointmentItem::Status => appointment.status = Identifier([2; 16]),
+                AppointmentItem::Note => appointment.note = String::from("b"),
+            },
+        );
     }
 
     #[test]
@@ -176,7 +244,22 @@ mod tests {
         let [_, minor, major] = handler::STORE_IDENTIFIER.version.0;
         assert_eq!(
             ([major, minor], bytes.len(), crate::digest(&bytes)),
-            ([0, 0], 172, 15_730_566_782_265_727_145)
+            ([0, 1], 172, 15_730_566_782_265_727_145)
+        );
+        let chosen = Conflict {
+            subject:     Identifier(5u128.to_le_bytes()),
+            items:       AppointmentItem::LIST[1..].to_vec(),
+            alternative: Some(appointment),
+        };
+        let deleted = Conflict::<Tag> {
+            subject:     Identifier(1u128.to_le_bytes()),
+            items:       TagItem::LIST[1..].to_vec(),
+            alternative: None,
+        };
+        let bytes = [Record::new(chosen).to_bytes(), Record::new(deleted).to_bytes()].concat();
+        assert_eq!(
+            ([major, minor], bytes.len(), crate::digest(&bytes)),
+            ([0, 1], 244, 979_536_995_741_491_616)
         );
     }
 
@@ -229,24 +312,26 @@ mod tests {
     #[test]
     fn check_rejects_unknown_kinds_and_corrupt_records() {
         let mut store = imported();
-        assert!(check(&store).is_ok());
+        assert!(Kind::check(&store).is_ok());
+        store.set(1_000, vec![u8::MAX]);
+        assert!(Kind::check(&store).is_ok());
         let unknown = store.issue_id();
         store.set(unknown, vec![9]);
-        assert!(matches!(check(&store), Err(CalendarError::Kind(9))));
+        assert!(matches!(Kind::check(&store), Err(ObjectError::Kind(9))));
         assert!(store.decode::<Record<Tag>>(unknown).is_none());
         for (bytes, kind) in [(Vec::from(*b"{"), Some(b'{')), (Vec::new(), None)] {
             let mut store = imported();
             store.set(1, bytes);
-            match (check(&store), kind) {
-                (Err(CalendarError::Kind(got)), Some(want)) => assert_eq!(got, want),
-                (Err(CalendarError::Object(ObjectError::Decode(1))), None) => {}
+            match (Kind::check(&store), kind) {
+                (Err(ObjectError::Kind(got)), Some(want)) => assert_eq!(got, want),
+                (Err(ObjectError::Decode(1)), None) => {}
                 (other, _) => panic!("{other:?}"),
             }
         }
         let mut store = imported();
         let truncated = store.get(1).unwrap()[..20].to_vec();
         store.set(1, truncated);
-        assert!(matches!(check(&store), Err(CalendarError::Object(ObjectError::Decode(1)))));
+        assert!(matches!(Kind::check(&store), Err(ObjectError::Decode(1))));
         assert!(matches!(list::<Tag>(&store), Err(ObjectError::Decode(1))));
         assert!(
             MemoryStore::new((MemoryFile::new(), MemoryFile::new()))
@@ -255,7 +340,9 @@ mod tests {
                 .next()
                 .is_none()
         );
-        assert!(check(&MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap()).is_ok());
+        assert!(
+            Kind::check(&MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap()).is_ok()
+        );
     }
 
     #[test]
@@ -289,9 +376,7 @@ mod tests {
             Appointment::new(&[valid, broken], at(9, 0), at(10, 0), "", &[], Identifier::ZERO, "");
         store.encode(id, &Record::new(appointment));
         assert!(store.decode::<Record<Appointment>>(id).is_none());
-        assert!(
-            matches!(check(&store), Err(CalendarError::Object(ObjectError::Decode(k))) if k == id)
-        );
+        assert!(matches!(Kind::check(&store), Err(ObjectError::Decode(k)) if k == id));
     }
 
     #[test]
@@ -328,5 +413,277 @@ mod tests {
         assert_eq!(locations.len(), 1);
         assert!(locations.iter().all(|r| r.head.get::<Identifier>() != cell.spatial.0));
         assert_eq!(reopened.decode(booked), Some(booking));
+    }
+
+    fn booking() -> Record<Appointment> {
+        let mut record = Record::new(Appointment::new(
+            &[Cell {
+                day:     pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+                spatial: Spatial(Identifier([1; 16])),
+            }],
+            at(9, 30),
+            at(10, 0),
+            "title",
+            &[Identifier([3; 16])],
+            Identifier([4; 16]),
+            "note",
+        ));
+        record.head.stamp(946684800000);
+        parse(&record.to_bytes()).unwrap()
+    }
+
+    fn edit(
+        record: &Record<Appointment>,
+        now_in_ms: u64,
+        change: impl FnOnce(&mut Appointment),
+    ) -> Record<Appointment> {
+        let mut record = record.clone();
+        change(&mut record);
+        record.head.touch(now_in_ms);
+        parse(&record.to_bytes()).unwrap()
+    }
+
+    fn meet(
+        ancestor: Option<&Record<Appointment>>,
+        local: Option<&Record<Appointment>>,
+        remote: Option<&Record<Appointment>>,
+    ) -> (Option<Record<Appointment>>, Option<Conflict<Appointment>>) {
+        let [ancestor, local, remote] =
+            [ancestor, local, remote].map(|record| record.map(Output::to_bytes));
+        let merged = Kind::merge::<MemoryStore>(
+            ancestor.as_deref(),
+            local.as_deref(),
+            remote.as_deref(),
+            LATER,
+        )
+        .unwrap();
+        (
+            merged.record.map(|bytes| parse(&bytes).unwrap()),
+            merged
+                .conflict
+                .map(|bytes| parse::<Record<Conflict<Appointment>>>(&bytes).unwrap().body),
+        )
+    }
+
+    fn merged(
+        ancestor: Option<&Record<Appointment>>,
+        local: Option<&Record<Appointment>>,
+        remote: Option<&Record<Appointment>>,
+    ) -> Option<Record<Appointment>> {
+        meet(ancestor, local, remote).0
+    }
+
+    const EARLIER: u64 = 946684860000;
+    const LATER: u64 = 946684920000;
+
+    #[test]
+    fn merge_keeps_the_edits_of_both_sides_to_different_items() {
+        let ancestor = booking();
+        let local = edit(&ancestor, EARLIER, |a| {
+            a.title = String::from("local");
+            a.status = Identifier([5; 16]);
+        });
+        let remote = edit(&ancestor, LATER, |a| {
+            a.note = String::from("remote");
+            a.types = vec![Identifier([6; 16]), Identifier([3; 16])];
+        });
+        let expected = edit(&ancestor, LATER, |a| {
+            a.title = String::from("local");
+            a.status = Identifier([5; 16]);
+            a.note = String::from("remote");
+            a.types = vec![Identifier([6; 16]), Identifier([3; 16])];
+        });
+        assert_eq!(merged(Some(&ancestor), Some(&local), Some(&remote)), Some(expected.clone()));
+        assert_eq!(merged(Some(&ancestor), Some(&remote), Some(&local)), Some(expected));
+    }
+
+    #[test]
+    fn merge_takes_the_side_modified_later_for_an_item_both_sides_edited() {
+        let ancestor = booking();
+        let earlier = edit(&ancestor, EARLIER, |a| a.title = String::from("earlier"));
+        let later = edit(&ancestor, LATER, |a| a.title = String::from("later"));
+        for ancestor in [Some(&ancestor), None] {
+            assert_eq!(merged(ancestor, Some(&earlier), Some(&later)), Some(later.clone()));
+            assert_eq!(merged(ancestor, Some(&later), Some(&earlier)), Some(later.clone()));
+        }
+        let other = edit(&ancestor, LATER, |a| a.title = String::from("other"));
+        assert_eq!(merged(Some(&ancestor), Some(&later), Some(&other)), Some(other));
+    }
+
+    #[test]
+    fn merge_takes_the_day_the_place_and_the_time_from_one_side() {
+        let ancestor = booking();
+        let moved = edit(&ancestor, EARLIER, |a| a.cells[0].spatial = Spatial(Identifier([2; 16])));
+        let delayed = edit(&ancestor, LATER, |a| (a.start, a.end) = (at(14, 0), at(15, 0)));
+        assert_eq!(merged(Some(&ancestor), Some(&moved), Some(&delayed)), Some(delayed.clone()));
+        assert_eq!(merged(Some(&ancestor), Some(&delayed), Some(&moved)), Some(delayed));
+    }
+
+    #[test]
+    fn merge_deletes_a_record_only_when_the_other_side_did_not_edit_it() {
+        let ancestor = booking();
+        let touched = edit(&ancestor, LATER, |_| {});
+        let edited = edit(&ancestor, EARLIER, |a| a.note = String::from("edited"));
+        for (kept, expected) in [(&ancestor, None), (&touched, None), (&edited, Some(&edited))] {
+            assert_eq!(merged(Some(&ancestor), Some(kept), None), expected.cloned());
+            assert_eq!(merged(Some(&ancestor), None, Some(kept)), expected.cloned());
+        }
+        assert_eq!(merged(Some(&ancestor), None, None), None);
+    }
+
+    #[test]
+    fn merge_returns_the_remote_bytes_when_the_local_edit_adds_nothing() {
+        let ancestor = booking();
+        let remote = edit(&ancestor, EARLIER, |a| a.title = String::from("same"));
+        let local = edit(&ancestor, LATER, |a| a.title = String::from("same"));
+        assert_eq!(merged(Some(&ancestor), Some(&local), Some(&remote)), Some(remote));
+    }
+
+    #[test]
+    fn merge_combines_the_items_of_a_tag() {
+        let tag = |position, title| {
+            let mut record = Record::new(Tag::new(Parent::Status, position, title));
+            record.head.set(Identifier([1; 16]));
+            record.to_bytes()
+        };
+        assert_eq!(
+            Kind::merge::<MemoryStore>(
+                Some(&tag(1, "a")),
+                Some(&tag(2, "a")),
+                Some(&tag(1, "b")),
+                LATER
+            )
+            .unwrap(),
+            Merged { record: Some(tag(2, "b")), conflict: None }
+        );
+    }
+
+    #[test]
+    fn merge_refuses_bytes_that_are_not_records_of_one_kind() {
+        let appointment = booking().to_bytes();
+        let tag = location(1, "a").to_bytes();
+        let cut = &appointment[..appointment.len() - 1];
+        for remote in [&tag[..], cut, &[]] {
+            assert!(matches!(
+                Kind::merge::<MemoryStore>(None, Some(&appointment), Some(remote), LATER),
+                Err(ObjectError::Merge)
+            ));
+        }
+        assert!(matches!(
+            Kind::merge::<MemoryStore>(None, Some(&[9]), None, LATER),
+            Err(ObjectError::Kind(9))
+        ));
+        assert!(matches!(
+            Kind::merge::<MemoryStore>(None, Some(&[]), None, LATER),
+            Err(ObjectError::Merge)
+        ));
+    }
+
+    fn rewrite(record: &Record<Appointment>, now_in_ms: u64, day: i64) -> Record<Appointment> {
+        edit(record, now_in_ms, |a| {
+            a.cells[0].day = pack(0, 0, 0, 0, day, 10, 2026, 0, 0);
+            a.title = format!("title {day}");
+            a.types = vec![Identifier([day as u8; 16])];
+            a.status = Identifier([day as u8; 16]);
+            a.note = format!("note {day}");
+        })
+    }
+
+    #[test]
+    fn a_conflict_holds_the_side_not_taken_for_every_item_both_sides_edited() {
+        let ancestor = booking();
+        let (earlier, later) = (rewrite(&ancestor, EARLIER, 13), rewrite(&ancestor, LATER, 14));
+        for (local, remote) in [(&earlier, &later), (&later, &earlier)] {
+            let (record, conflict) = meet(Some(&ancestor), Some(local), Some(remote));
+            let conflict = conflict.unwrap();
+            assert_eq!(record.as_ref(), Some(&later));
+            assert_eq!(conflict.subject, ancestor.head.get());
+            assert_eq!(conflict.items, AppointmentItem::LIST[1..]);
+            assert_eq!(conflict.alternative.as_ref(), Some(&earlier));
+            assert_eq!(conflict.differences(&later), AppointmentItem::LIST[1..]);
+            assert_eq!(conflict.adopt(&later, AppointmentItem::LIST), Some(earlier.body.clone()));
+        }
+    }
+
+    #[test]
+    fn a_conflict_names_only_the_items_both_sides_edited() {
+        let ancestor = booking();
+        let local = edit(&ancestor, EARLIER, |a| {
+            a.title = String::from("local");
+            a.note = String::from("local");
+        });
+        let remote = edit(&ancestor, LATER, |a| {
+            a.title = String::from("remote");
+            a.status = Identifier([5; 16]);
+        });
+        let (record, conflict) = meet(Some(&ancestor), Some(&local), Some(&remote));
+        let (record, conflict) = (record.unwrap(), conflict.unwrap());
+        assert_eq!(conflict.items, [AppointmentItem::Title]);
+        assert_eq!(conflict.differences(&record), [AppointmentItem::Title]);
+        let adopted = conflict.adopt(&record, &[AppointmentItem::Title]).unwrap();
+        assert_eq!((&adopted.title[..], &adopted.note[..]), ("local", "local"));
+        assert_eq!(adopted.status, Identifier([5; 16]));
+        assert!(conflict.differences(&adopted).is_empty());
+        assert_eq!(meet(Some(&ancestor), Some(&local), Some(&ancestor)).1, None);
+    }
+
+    #[test]
+    fn adopting_an_item_keeps_what_was_edited_after_the_merge() {
+        let ancestor = booking();
+        let (earlier, later) = (rewrite(&ancestor, EARLIER, 13), rewrite(&ancestor, LATER, 14));
+        let (record, conflict) = meet(Some(&ancestor), Some(&earlier), Some(&later));
+        let conflict = conflict.unwrap();
+        let mut current = record.unwrap().body;
+        current.note = String::from("after");
+        let adopted = conflict.adopt(&current, &[AppointmentItem::Status]).unwrap();
+        assert_eq!(adopted, Appointment { status: Identifier([13; 16]), ..current });
+    }
+
+    #[test]
+    fn a_deletion_not_taken_is_a_conflict_without_an_alternative() {
+        let ancestor = booking();
+        let edited = edit(&ancestor, EARLIER, |a| a.note = String::from("edited"));
+        for (local, remote) in [(Some(&edited), None), (None, Some(&edited))] {
+            let conflict = meet(Some(&ancestor), local, remote).1.unwrap();
+            assert_eq!(conflict.subject, ancestor.head.get());
+            assert_eq!((conflict.items.len(), conflict.alternative.is_none()), (0, true));
+            assert!(conflict.differences(&edited).is_empty());
+            assert_eq!(conflict.adopt(&edited, AppointmentItem::LIST), None);
+        }
+        assert_eq!(meet(Some(&ancestor), Some(&ancestor), None), (None, None));
+        assert_eq!(meet(None, Some(&edited), None), (Some(edited), None));
+    }
+
+    #[test]
+    fn a_conflict_is_a_record_of_the_store_that_a_deletion_ends() {
+        let ancestor = booking();
+        let (earlier, later) = (rewrite(&ancestor, EARLIER, 13), rewrite(&ancestor, LATER, 14));
+        let bytes = [&ancestor, &earlier, &later].map(Output::to_bytes);
+        let merged =
+            Kind::merge::<MemoryStore>(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER)
+                .unwrap();
+        let conflict = merged.conflict.unwrap();
+        let again =
+            Kind::merge::<MemoryStore>(Some(&bytes[0]), Some(&bytes[1]), Some(&bytes[2]), LATER)
+                .unwrap();
+        let identifier = |bytes: &[u8]| -> Identifier {
+            parse::<Record<Conflict<Appointment>>>(bytes).unwrap().head.get()
+        };
+        assert_ne!(identifier(&conflict), Identifier::ZERO);
+        assert_ne!(identifier(&conflict), identifier(&again.conflict.unwrap()));
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
+        let (subject, id) = (store.issue_id(), store.issue_id());
+        store.set(subject, merged.record.unwrap());
+        store.set(id, conflict.clone());
+        assert!(Kind::check(&store).is_ok());
+        assert_eq!(list::<Appointment>(&store).unwrap(), [later]);
+        assert_eq!(list::<Conflict<Appointment>>(&store).unwrap().len(), 1);
+        assert!(list::<Conflict<Tag>>(&store).unwrap().is_empty());
+        for (local, remote) in [(Some(&conflict[..]), None), (None, Some(&conflict[..]))] {
+            assert_eq!(
+                Kind::merge::<MemoryStore>(None, local, remote, LATER).unwrap(),
+                Merged { record: None, conflict: None }
+            );
+        }
     }
 }

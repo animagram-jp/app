@@ -23,17 +23,15 @@ use alloc::string::String;
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 use std::thread_local;
 
-#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-use crate::Version;
-#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-use crate::file_store::Opened;
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 use crate::file_store::{MemoryRoot, MemoryStore};
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
+use crate::{Version, file_store::Opened, object::Identifier};
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Principal {
-    pub user:   u32,
+    pub user:   crate::object::Identifier,
     pub device: u16,
 }
 
@@ -45,8 +43,8 @@ pub enum Action {
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub enum Resource {
-    Account(u32),
-    Store { user: u32, name: String },
+    Account(Identifier),
+    Store { user: Identifier, name: String },
     Peer(u64),
 }
 

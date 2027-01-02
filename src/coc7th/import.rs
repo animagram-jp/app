@@ -360,24 +360,24 @@ mod tests {
     #[test]
     fn skills_are_placed_by_name_and_specialization() {
         let sheet = imported().investigator;
-        let dodge = Skill::Dodge.project(&sheet);
+        let dodge = Skill::Dodge.project(&sheet, &[]);
         assert_eq!(dodge[0].1[1], 48);
-        let mythos = Skill::CthulhuMythos.project(&sheet);
+        let mythos = Skill::CthulhuMythos.project(&sheet, &[]);
         assert_eq!(mythos[0].1, [0, 0, 0, 24, 0]);
-        let fighting = Skill::Fighting.project(&sheet);
-        let sword = fighting[0].0.unwrap();
+        let fighting = Skill::Fighting.project(&sheet, &[]);
+        let sword = fighting[0].0.as_ref().unwrap();
         assert_eq!(sword.specialty, Specialty::Fighting(Fighting::Sword));
         assert_eq!(fighting[0].1, [20, 60, 0, 0, 0]);
         assert!(fighting[1].0.is_none());
-        let other = Skill::LanguageOther.project(&sheet);
-        let english = other[0].0.unwrap();
+        let other = Skill::LanguageOther.project(&sheet, &[]);
+        let english = other[0].0.as_ref().unwrap();
         assert_eq!((english.name.as_str(), other[0].1[1]), ("English", 29));
-        let own = Skill::LanguageOwn.project(&sheet);
+        let own = Skill::LanguageOwn.project(&sheet, &[]);
         assert!(own[0].0.is_none());
         assert_eq!(own[0].1[0], 80);
-        let art = Skill::ArtAndCraft.project(&sheet);
+        let art = Skill::ArtAndCraft.project(&sheet, &[]);
         assert!(art[0].0.is_none());
-        let origami = art[1].0.unwrap();
+        let origami = art[1].0.as_ref().unwrap();
         assert_eq!((origami.name.as_str(), art[1].1[2]), ("Origami", 10));
     }
 
@@ -440,7 +440,7 @@ mod tests {
         ] {
             assert_eq!(characteristic.project(&sheet), numbers);
         }
-        assert_eq!(Skill::Accounting.project(&sheet)[0].1, [5, 511, 511, -512, 511]);
+        assert_eq!(Skill::Accounting.project(&sheet, &[])[0].1, [5, 511, 511, -512, 511]);
         assert_eq!(parse::<Investigator>(&sheet.body.to_bytes()), Some(sheet.body));
     }
 

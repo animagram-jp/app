@@ -13,11 +13,11 @@
 }
 #header_div-1 { position-anchor: --header_button-1; }
 
-#header_button-3 { anchor-name: --header_button-3; }
-#header_div-2 { position-anchor: --header_button-3; }
+#header_button-5 { anchor-name: --header_button-5; }
+#header_div-2 { position-anchor: --header_button-5; }
 
-#header_button-4 { anchor-name: --header_button-4; }
-#header_div-3 { position-anchor: --header_button-4; }
+#header_button-6 { anchor-name: --header_button-6; }
+#header_div-3 { position-anchor: --header_button-6; }
 
 #main_section-1 dl {
     column-gap: 1rem;

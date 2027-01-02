@@ -59,11 +59,11 @@ impl<S: FileStore> Queue<S> {
                 session::Request::Signal { target, kind, payload } => {
                     handler.process_signal(now, session.peer, target, kind, payload)
                 }
-                session::Request::Pull { store, since } => {
-                    handler.process_pull(session.user, &store, since)
+                session::Request::Pull { store, epoch, since } => {
+                    handler.process_pull(session.user, &store, epoch, since)
                 }
-                session::Request::Push { store, entries } => {
-                    handler.process_push(session.user, &store, &entries)
+                session::Request::Push { store, epoch, entries } => {
+                    handler.process_push(session.user, &store, epoch, &entries)
                 }
             },
             Event::Maintain => match handler.maintain(now) {
@@ -108,6 +108,7 @@ mod tests {
         Input, Output,
         credential::{self, Key, PROTOCOL},
         file_store::MemoryStore,
+        object::Identifier,
         server::{
             account::parse_allowlist,
             handler::Config,
@@ -209,7 +210,8 @@ mod tests {
         let key = credential::authentication_key(&[1u8; 32]);
         let created = harness.activate("alice@example.jp", &key);
         assert_eq!(created.status, 201);
-        assert_eq!(u32::decode(&mut &created.body[..]), Some(1));
+        let user = Identifier::decode(&mut &created.body[..]);
+        assert!(user.is_some());
         assert_eq!(harness.activate("alice@example.jp", &key).status, 409);
         assert_eq!(harness.activate("carol@example.jp", &key).status, 403);
         assert_eq!(harness.activate("alice", &key).status, 400);
@@ -219,7 +221,7 @@ mod tests {
         assert_eq!(response.status, 200);
         assert!(cookie.starts_with("session="));
         let mut input = &response.body[..];
-        assert_eq!((u32::decode(&mut input), u16::decode(&mut input)), (Some(1), Some(1)));
+        assert_eq!((Identifier::decode(&mut input), u16::decode(&mut input)), (user, Some(1)));
         let peer = u64::decode(&mut input).unwrap();
         assert_ne!(peer, 0);
         assert_eq!(<&[u8]>::decode(&mut input), Some(&ROOT[..]));
@@ -287,7 +289,7 @@ mod tests {
         let (response, _) = harness.issue("bob@example.jp", &new);
         assert_eq!(response.status, 200);
         let mut input = &response.body[..];
-        u32::decode(&mut input).unwrap();
+        Identifier::decode(&mut input).unwrap();
         u16::decode(&mut input).unwrap();
         u64::decode(&mut input).unwrap();
         assert_eq!(<&[u8]>::decode(&mut input), Some(&[9u8; 72][..]));
@@ -303,7 +305,7 @@ mod tests {
         let (bob, bob_cookie) = harness.issue("bob@example.jp", &key);
         let peer = |response: &Response| {
             let mut input = &response.body[..];
-            u32::decode(&mut input).unwrap();
+            Identifier::decode(&mut input).unwrap();
             u16::decode(&mut input).unwrap();
             u64::decode(&mut input).unwrap()
         };
@@ -347,7 +349,11 @@ mod tests {
         let (_, alice) = harness.issue("alice@example.jp", &key);
         let (_, bob) = harness.issue("bob@example.jp", &key);
 
+        let opened =
+            harness.send("POST", "/v1/sync/calendar/pull", &[("Cookie", &alice)], &[0; 16]);
+        let epoch = u64::decode(&mut &opened.body[..]).unwrap();
         let mut output = Vec::new();
+        epoch.encode(&mut output);
         2u16.encode(&mut output);
         [1u8; 16].encode(&mut output);
         0u64.encode(&mut output);
@@ -360,6 +366,7 @@ mod tests {
         let pushed = harness.send("POST", "/v1/sync/calendar/push", &[("Cookie", &alice)], &output);
         assert_eq!(pushed.status, 200);
         let mut input = &pushed.body[..];
+        assert_eq!(u64::decode(&mut input), Some(epoch));
         assert_eq!((u64::decode(&mut input), u16::decode(&mut input)), (Some(2), Some(2)));
         assert_eq!(
             (u8::decode(&mut input), u64::decode(&mut input)),
@@ -367,6 +374,7 @@ mod tests {
         );
 
         let mut output = Vec::new();
+        epoch.encode(&mut output);
         1u16.encode(&mut output);
         [1u8; 16].encode(&mut output);
         0u64.encode(&mut output);
@@ -375,6 +383,7 @@ mod tests {
         let conflict =
             harness.send("POST", "/v1/sync/calendar/push", &[("Cookie", &alice)], &output);
         let mut input = &conflict.body[..];
+        u64::decode(&mut input).unwrap();
         u64::decode(&mut input).unwrap();
         u16::decode(&mut input).unwrap();
         assert_eq!(
@@ -391,10 +400,11 @@ mod tests {
             "POST",
             "/v1/sync/calendar/pull",
             &[("Cookie", &alice)],
-            &1u64.to_le_bytes(),
+            &[epoch, 1].map(u64::to_le_bytes).concat(),
         );
         assert_eq!(pulled.status, 200);
         let mut input = &pulled.body[..];
+        assert_eq!(u64::decode(&mut input), Some(epoch));
         assert_eq!(
             (u64::decode(&mut input), u8::decode(&mut input), u16::decode(&mut input)),
             (Some(2), Some(0), Some(1))
@@ -402,8 +412,9 @@ mod tests {
         assert_eq!(<[u8; 16]>::decode(&mut input), Some([2u8; 16]));
 
         for (cookie, path) in [(&alice, "/v1/sync/memo/pull"), (&bob, "/v1/sync/calendar/pull")] {
-            let pulled = harness.send("POST", path, &[("Cookie", cookie)], &0u64.to_le_bytes());
+            let pulled = harness.send("POST", path, &[("Cookie", cookie)], &[0; 16]);
             let mut input = &pulled.body[..];
+            assert_ne!(u64::decode(&mut input), Some(epoch));
             assert_eq!(
                 (u64::decode(&mut input), u8::decode(&mut input), u16::decode(&mut input)),
                 (Some(0), Some(0), Some(0))
@@ -414,9 +425,6 @@ mod tests {
             harness.send("POST", "/v1/sync/calendar/pull", &[("Cookie", &alice)], &[1]).status,
             400
         );
-        assert_eq!(
-            harness.send("POST", "/v1/sync/calendar/push", &[], &0u16.to_le_bytes()).status,
-            401
-        );
+        assert_eq!(harness.send("POST", "/v1/sync/calendar/push", &[], &[0; 10]).status, 401);
     }
 }

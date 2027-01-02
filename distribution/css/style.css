@@ -284,10 +284,35 @@ dialog > label:has(> input:is([name="email"], [name="password"])) {
     }
 }
 
-dialog > dl > dd:has(> :is(input, select, textarea):only-child) {
+dialog > dl > dd:has(> :is(input, select, textarea):first-child + fieldset) {
     align-items:    stretch;
     display:        flex;
     flex-direction: column;
+}
+
+#dialog_dl > dd:has(> fieldset:not([hidden])) > :not(fieldset) {
+    display: none;
+}
+
+#dialog_dl > dd > fieldset > label {
+    align-items:     baseline;
+    display:         flex;
+    gap:             var(--border-radius);
+    justify-content: flex-start;
+
+    & > span {
+        min-inline-size: 0;
+        overflow-wrap:   anywhere;
+        white-space:     pre-wrap;
+    }
+}
+
+#dialog_output:empty {
+    display: none;
+}
+
+#dialog_dl:has(> dd > fieldset:not([hidden])) ~ #dialog_output {
+    border-color: var(--color-ink-mix);
 }
 
 textarea {

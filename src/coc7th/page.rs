@@ -9,12 +9,12 @@ use core::{
 
 use crate::{
     ColorScheme, Language,
-    coc7th::Entry,
+    handler::Layout,
     host::{
-        Attribute, Command,
+        Command,
         dom::{Id, Tag},
     },
-    object::{self, Authentication, Content, Submit, Toast, ToastPart},
+    object::{self, Authentication, Submit, Toast, ToastPart},
 };
 
 pub const INVESTIGATOR_OPTIONS: u16 = 4;
@@ -25,7 +25,9 @@ crate::enumerate! {
         Unlock,
         Investigator,
         Dice,
+        Reload,
         Preservation,
+        Conflict,
         Appearance,
         Language,
     }
@@ -38,8 +40,10 @@ impl Header {
             Self::Unlock => [1, 0],
             Self::Investigator => [1, 1],
             Self::Dice | Self::Preservation => [2, 0],
-            Self::Appearance => [3, 2],
-            Self::Language => [4, 3],
+            Self::Reload => [3, 0],
+            Self::Conflict => [4, 0],
+            Self::Appearance => [5, 2],
+            Self::Language => [6, 3],
         }
     }
 }
@@ -47,21 +51,18 @@ impl Header {
 crate::enumerate! {
     pub Dialog(u8) {
         Other,
-        Authentication,
         Heading,
+        List,
         Options,
         Number,
-        Submit,
-        Cancel,
+        Message,
     }
 }
 
 impl Dialog {
     pub const fn number(self) -> [u16; 1] {
         match self {
-            Self::Other | Self::Heading | Self::Options => [0],
-            Self::Authentication | Self::Submit => [1],
-            Self::Cancel => [2],
+            Self::Other | Self::Heading | Self::List | Self::Options | Self::Message => [0],
             Self::Number => [4],
         }
     }
@@ -89,6 +90,7 @@ impl MainSection {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Label {
+    New,
     ChatLog,
     ChatBox,
 }
@@ -96,6 +98,8 @@ pub enum Label {
 impl Label {
     pub fn display(&self, language: Language) -> &'static str {
         match (self, language) {
+            (Self::New, Language::En(_)) => "New",
+            (Self::New, Language::Ja) => "新規",
             (Self::ChatLog, Language::En(_)) => "Chat Log",
             (Self::ChatLog, Language::Ja) => "チャットログ",
             (Self::ChatBox, Language::En(_)) => "Chat Box",
@@ -105,6 +109,7 @@ impl Label {
 
     pub fn dom(&self) -> Id {
         let section = match self {
+            Self::New => return Page::InvestigatorOption(0).to_dom(),
             Self::ChatLog => MainSection::ChatLog,
             Self::ChatBox => MainSection::ChatBox,
         };
@@ -112,38 +117,19 @@ impl Label {
     }
 
     pub fn list() -> &'static [Label] {
-        &[Self::ChatLog, Self::ChatBox]
+        &[Self::New, Self::ChatLog, Self::ChatBox]
     }
 }
 
-impl Content for Entry {
-    fn display(&self, _: Language) -> &'static str {
-        ""
-    }
+impl Layout for Page {
+    const CONFLICT: Self = Self::Conflict;
+    const IMPORT: Self = Self::Import;
+    const PRESERVATION: Self = Self::Preservation;
+    const RELOAD: Self = Self::Reload;
+    const UNLOCK: Self = Self::Unlock;
 
-    fn reveal(&self) -> Vec<Command> {
-        Vec::new()
-    }
-
-    fn conceal() -> Vec<Command> {
-        Vec::from([
-            Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
-            Command::SetAttribute {
-                id:        Page::Options.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            },
-            Command::SetAttribute {
-                id:        Page::Number.to_dom(),
-                attribute: Attribute::Hidden,
-                value:     String::new(),
-            },
-            Command::SetAttribute {
-                id:        Page::NumberInput.to_dom(),
-                attribute: Attribute::Disabled,
-                value:     String::new(),
-            },
-        ])
+    fn to_dom(self) -> Id {
+        Self::to_dom(self)
     }
 }
 
@@ -155,6 +141,9 @@ pub enum Page {
     InvestigatorOption(u16),
     Dice,
     Import,
+    Reload,
+    Preservation,
+    Conflict,
     Appearance,
     AppearanceOption(ColorScheme),
     LanguageOption(Language),
@@ -165,9 +154,11 @@ pub enum Page {
     ChatSend,
     Dialog,
     Heading,
+    List,
     Options,
     Number,
     NumberInput,
+    Message,
     Submit,
     Form,
     Toast(ToastPart),
@@ -201,6 +192,9 @@ impl Page {
             Self::Import => {
                 header(&[(Tag::Div, Header::Investigator.number()[1]), (Tag::Input, 0)])
             }
+            Self::Reload => header(&[(Tag::Button, Header::Reload.number()[0])]),
+            Self::Preservation => header(&[(Tag::Input, Header::Preservation.number()[0])]),
+            Self::Conflict => header(&[(Tag::Button, Header::Conflict.number()[0])]),
             Self::Appearance => object::Appearance::<
                 { Header::Appearance.number()[0] },
                 { Header::Appearance.number()[1] },
@@ -223,13 +217,15 @@ impl Page {
                 main(&[(Tag::Section, MainSection::ChatBox.number()[0]), (Tag::Button, 0)])
             }
             Self::Dialog => dialog(&[]),
-            Self::Heading => dialog(&[(Tag::H3, Dialog::Heading.number()[0])]),
+            Self::Heading => dialog(&[(Tag::Header, Dialog::Heading.number()[0]), (Tag::H3, 0)]),
+            Self::List => dialog(&[(Tag::Dl, Dialog::List.number()[0])]),
             Self::Options => dialog(&[(Tag::Div, Dialog::Options.number()[0])]),
             Self::Number => dialog(&[(Tag::Label, Dialog::Number.number()[0])]),
             Self::NumberInput => {
                 dialog(&[(Tag::Label, Dialog::Number.number()[0]), (Tag::Input, 0)])
             }
-            Self::Submit => Submit::<{ Dialog::Submit.number()[0] }>::to_dom(),
+            Self::Message => dialog(&[(Tag::Output, Dialog::Message.number()[0])]),
+            Self::Submit => Submit::to_dom(),
             Self::Form => Id::new(&[(Tag::Form, 0)]),
             Self::Toast(part) => Toast::to_dom(part),
         }
@@ -237,12 +233,9 @@ impl Page {
 
     pub fn draw_label(language: Language) -> Vec<Command> {
         let labels = Label::list().iter().map(|label| (label.dom(), label.display(language)));
-        let authentications = Authentication::list().iter().map(|&authentication| {
-            (
-                authentication.to_name::<{ Dialog::Authentication.number()[0] }>(),
-                authentication.display(language),
-            )
-        });
+        let authentications = Authentication::list()
+            .iter()
+            .map(|&authentication| (authentication.to_name(), authentication.display(language)));
         labels
             .chain(authentications)
             .map(|(id, label)| Command::SetText { id, value: String::from(label) })
@@ -272,18 +265,26 @@ impl Page {
                 Self::Investigator
             }
             [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Dice.number()[0] => Self::Dice,
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Reload.number()[0] => {
+                Self::Reload
+            }
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Conflict.number()[0] => {
+                Self::Conflict
+            }
             [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Appearance.number()[0] => {
                 Self::Appearance
             }
             [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Unlock.number()[0] => Self::Unlock,
+            [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Preservation.number()[0] => {
+                Self::Preservation
+            }
             [(Tag::Header, 0), (Tag::Div, list), (Tag::Input, 0)]
                 if *list == Header::Investigator.number()[1] =>
             {
                 Self::Import
             }
-            [(Tag::Header, 0), (Tag::Div, list), (Tag::Button, n @ 1..)]
-                if *list == Header::Investigator.number()[1]
-                    && (1..=INVESTIGATOR_OPTIONS).contains(n) =>
+            [(Tag::Header, 0), (Tag::Div, list), (Tag::Button, n @ ..=INVESTIGATOR_OPTIONS)]
+                if *list == Header::Investigator.number()[1] =>
             {
                 Self::InvestigatorOption(*n)
             }
@@ -303,11 +304,17 @@ impl Page {
             {
                 Self::ChatSend
             }
-            [(Tag::Dialog, 0), (Tag::H3, n)] if *n == Dialog::Heading.number()[0] => Self::Heading,
-            [(Tag::Dialog, 0), (Tag::Div, n)] if *n == Dialog::Options.number()[0] => Self::Options,
-            [(Tag::Dialog, 0), (Tag::Button, n)] if *n == Dialog::Submit.number()[0] => {
-                Self::Submit
+            [(Tag::Dialog, 0), (Tag::Header, n), (Tag::H3, 0)]
+                if *n == Dialog::Heading.number()[0] =>
+            {
+                Self::Heading
             }
+            [(Tag::Dialog, 0), (Tag::Dl, n), ..] if *n == Dialog::List.number()[0] => Self::List,
+            [(Tag::Dialog, 0), (Tag::Output, n)] if *n == Dialog::Message.number()[0] => {
+                Self::Message
+            }
+            [(Tag::Dialog, 0), (Tag::Div, n)] if *n == Dialog::Options.number()[0] => Self::Options,
+            [(Tag::Dialog, 0), (Tag::Button, _)] if Submit::from_dom(id).is_some() => Self::Submit,
             [(Tag::Dialog, 0), (Tag::Label, n)] if *n == Dialog::Number.number()[0] => Self::Number,
             [(Tag::Dialog, 0), (Tag::Label, n), (Tag::Input, 0)]
                 if *n == Dialog::Number.number()[0] =>
@@ -337,6 +344,9 @@ mod tests {
             Page::Investigator,
             Page::Dice,
             Page::Import,
+            Page::Reload,
+            Page::Preservation,
+            Page::Conflict,
             Page::Appearance,
             Page::Unlock,
             Page::Sheet,
@@ -345,13 +355,15 @@ mod tests {
             Page::ChatSend,
             Page::Dialog,
             Page::Heading,
+            Page::List,
             Page::Options,
             Page::Number,
             Page::NumberInput,
+            Page::Message,
             Page::Submit,
             Page::Form,
         ]);
-        pages.extend((1..=INVESTIGATOR_OPTIONS).map(Page::InvestigatorOption));
+        pages.extend((0..=INVESTIGATOR_OPTIONS).map(Page::InvestigatorOption));
         pages.extend(Toast::parts().map(Page::Toast));
         pages.extend(Language::list().iter().map(|&l| Page::LanguageOption(l)));
         pages.extend(ColorScheme::list().iter().map(|&c| Page::AppearanceOption(c)));
@@ -368,6 +380,9 @@ mod tests {
         for (page, attribute) in [
             (Page::Investigator, "aria-haspopup=\"listbox\""),
             (Page::Dice, "aria-label=\"Dice\""),
+            (Page::Reload, "data-facet=\"reload\""),
+            (Page::Preservation, "data-facet=\"sync\""),
+            (Page::Conflict, " hidden "),
             (Page::Appearance, "aria-label=\"Appearance\""),
             (Page::Import, "type=\"file\""),
             (Page::Sheet, "aria-label=\"Character Sheet\""),
@@ -402,7 +417,7 @@ mod tests {
         match header {
             Header::Other => Vec::new(),
             Header::Unlock | Header::Preservation => Vec::from([at(Tag::Input, first)]),
-            Header::Dice => Vec::from([at(Tag::Button, first)]),
+            Header::Dice | Header::Reload | Header::Conflict => Vec::from([at(Tag::Button, first)]),
             Header::Investigator | Header::Appearance | Header::Language => {
                 Vec::from([at(Tag::Button, first), at(Tag::Div, second)])
             }
@@ -414,14 +429,11 @@ mod tests {
         let at = |tag: Tag, n: u16| Id::new(&[(Tag::Dialog, 0), (tag, n)]);
         match dialog {
             Dialog::Other => Vec::new(),
-            Dialog::Authentication => (first..)
-                .take(object::Authentication::list().len())
-                .map(|n| at(Tag::Label, n))
-                .collect(),
-            Dialog::Heading => Vec::from([at(Tag::H3, first)]),
+            Dialog::Heading => Vec::from([at(Tag::Header, first)]),
+            Dialog::List => Vec::from([at(Tag::Dl, first)]),
+            Dialog::Message => Vec::from([at(Tag::Output, first)]),
             Dialog::Options => Vec::from([at(Tag::Div, first)]),
             Dialog::Number => Vec::from([at(Tag::Label, first)]),
-            Dialog::Submit | Dialog::Cancel => Vec::from([at(Tag::Button, first)]),
         }
     }
 
@@ -507,7 +519,7 @@ mod tests {
     fn unknown_ids_resolve_to_nothing() {
         let unknown = [
             Id::new(&[(Tag::Footer, 0)]),
-            Id::new(&[(Tag::Header, 0), (Tag::Button, 5)]),
+            Id::new(&[(Tag::Header, 0), (Tag::Button, 7)]),
             Id::new(&[(Tag::Header, 0), (Tag::Div, 1), (Tag::Button, 5)]),
             Id::new(&[(Tag::Header, 0), (Tag::Div, 3), (Tag::Button, 3)]),
             Id::new(&[(Tag::Main, 0), (Tag::Section, 4)]),

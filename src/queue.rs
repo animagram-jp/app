@@ -19,11 +19,12 @@ use crate::event::{
 use crate::{
     ColorScheme, Error, FrameError, Input,
     event::{
-        Event, Handler as _, WindowEvent,
+        Event, WindowEvent,
         gesture::{Pointer, Thresholds, detect_device},
         store,
     },
     file_store::{self, FileStoreError, Opened},
+    handler::Handler as _,
     host::{Command, EventType, PointerButton, QUEUE, RUNNING, Store, VisibilityState},
 };
 
@@ -41,7 +42,7 @@ pub struct Queue {
 
 impl Queue {
     pub(crate) const IDENTIFIER: file_store::Identifier =
-        <Handler<Store> as crate::event::Handler>::IDENTIFIER;
+        <Handler<Store> as crate::handler::Handler>::IDENTIFIER;
 
     pub(crate) fn new(pointer_coarse: bool, handler: Handler<Store>) -> Self {
         Self {
@@ -85,10 +86,13 @@ impl Queue {
 
         queue.visibility = VisibilityState::from(visibility_state);
 
-        let (events, commands) = queue.handler.initial_draw();
-        queue.commands.extend(commands);
-        for event in events {
-            queue.run(now_in_ms, event);
+        for (events, commands) in
+            [queue.handler.process_visibility(queue.visibility), queue.handler.initial_draw()]
+        {
+            queue.commands.extend(commands);
+            for event in events {
+                queue.run(now_in_ms, event);
+            }
         }
 
         RUNNING.store(true, Ordering::Relaxed);
@@ -182,13 +186,15 @@ impl Queue {
     }
 
     pub(crate) fn run(&mut self, now_in_ms: u64, event: Event) {
-        self.handler.now_in_ms = now_in_ms;
+        self.handler.state.now_in_ms = now_in_ms;
         self.events.push_back(event);
 
         while let Some(event) = self.events.pop_front() {
-            let (new_events, new_commands) = self.dispatch(event);
-            self.events.extend(new_events);
-            self.commands.extend(new_commands);
+            let dispatched = self.dispatch(event);
+            for (events, commands) in [dispatched, self.handler.resume()] {
+                self.events.extend(events);
+                self.commands.extend(commands);
+            }
         }
     }
 
@@ -221,7 +227,7 @@ impl Queue {
             }
             Err(_) => {}
         }
-        self.handler.now_in_ms = now_in_ms;
+        self.handler.state.now_in_ms = now_in_ms;
         let (events, commands) = self.handler.process_opened(opened);
         self.commands.extend(commands);
         for event in events {
@@ -393,7 +399,7 @@ mod tests {
     fn the_time_given_with_an_event_reaches_the_handler() {
         let mut queue = new_queue();
         queue.run(1_050, Event::Timeout(0));
-        assert_eq!(queue.handler.now_in_ms, 1_050);
+        assert_eq!(queue.handler.state.now_in_ms, 1_050);
     }
 
     #[cfg(all(feature = "coc7th", not(feature = "calendar")))]

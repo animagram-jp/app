@@ -24,6 +24,13 @@ Call of Cthulhu 7th edition(以下、CoC7th)のプレイングツールソフト
 - 既存のキャラクターシートサービスくらいには良い感じの表示になるようにする。
 - スマートフォンでも表示(・編集)に支障が無いようにUIを精査する。
 - リアルタイム計算、ロール
+- 欄の値は、欄を離れるか確定した時に端末のstoreへ書く。空のシートに書くと、新しい探索者になる。
+- 「新規」は空のシートを表示し、名前の欄にfocusする。探索者を選ぶ操作と同じく表示するシートを替えるだけで、未保存の変更はstoreに残るので、確認は求めない。保存は、すべての探索者の未保存の変更をまとめて確定する。
+- 「新規」は、探索者の数が一覧の上限に達したら不活性にする。
+- 欄に入らない値は、書かずに通知し、元の値に戻す。数値の欄を空にすると0になる。
+- 能力値か年齢を変えると、そこから導く値(HP、MP、ビルド、移動率、母国語の基本値)を求め直す。正気度は、導いた値のままなら追従し、変えてあれば保つ。
+- 専門分野のある技能の1行目は、選んだ専門分野の技能ポイントを示す。一覧に無い名前は自由記入の行に入る。
+- キーコネクションは、背景の項目から1つだけ選べる。
 
 ## チャットボックスでのコマンド実行・保持
 
@@ -112,7 +119,7 @@ Calculate {count: i8} *Rand(1..{side: u8}) + {count: i8} *Rand(1..{side: u8}) + 
 | content script | 拡張のURLからworkerを作れない。`runtime.sendMessage`、ページの`textarea`への値の設定、`input`イベントの発火はできる | 同左 |
 
 - content scriptの中では、dedicated worker agentで動くapp(feature `file_store`)は動かない。content scriptはチャットボックスの指定と読み書き、拡張のページとの中継を受け持ち、app本体は拡張のページに置く。
-- host.jsは、wasmがmemoryをimportするビルド(feature `file_store`)を、`SharedArrayBuffer`が定義されているときに起動する。Chromium 158では、拡張のページを最上位で開いた場合も、既存サービスのページにiframeで埋め込んだ場合も、coc7thのビルドが起動し、OPFSに`investigators.<version>.snap`と`investigators.<version>.log`ができる。Firefoxのiframeでは`SharedArrayBuffer`が無いので、feature `file_store`を外したビルド(window agent、保存なし)になる。
+- host.jsは、wasmがmemoryをimportするビルド(feature `file_store`)を、`SharedArrayBuffer`が定義されているときに起動する。Chromium 158では、拡張のページを最上位で開いた場合も、既存サービスのページにiframeで埋め込んだ場合も、coc7thのビルドが起動し、OPFSに`coc7th.<version>.snap`と`coc7th.<version>.log`ができる。Firefoxのiframeでは`SharedArrayBuffer`が無いので、feature `file_store`を外したビルド(window agent、保存なし)になる。
 - 拡張のルートには拡張の`manifest.json`が要る。`distribution/manifest.json`(Web App Manifest)と同名なので、配信物は拡張のルートの下のディレクトリに置く。Chromium 158で起動を確かめたmanifestの項目は、`manifest_version: 3`、`cross_origin_embedder_policy: { value: "require-corp" }`、`cross_origin_opener_policy: { value: "same-origin" }`、`content_security_policy.extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"`、iframeで埋め込む場合の`web_accessible_resources`。拡張のページでは`sw.js`は登録されない。
 - manifestはブラウザで異なる。Chromiumは`background.service_worker`、Firefoxは`background.scripts`と`browser_specific_settings.gecko.id`が要る。ruffle-rs/ruffleの`web/packages/extension/build.ts`は、1つの`manifest.json5`から両方を作り分けている。
 - スマートフォンでソフトウェアキーボードが出たときの表示領域は`window.innerHeight`に反映されないことがある。`window`の`resize`による`Event::Window(WindowEvent::Resize)`とは別に、`window.visualViewport`の`resize`と`scroll`が`Event::VisualViewport(VisualViewportEvent::{Resize, Scroll})`として届く。`Resize`は`width`、`height`、`scale`、`Scroll`は`offsetLeft`、`offsetTop`をそのまま運び、キーボードか拡大かの判定はhandlerが`process_visual_viewport`で行う。

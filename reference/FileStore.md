@@ -12,6 +12,7 @@ translations: none
 | handles | name: &str, version: Version(実装ごとの固有関数。OPFSとメモリはルートを先頭に受け取る) | 選んだ版と`Result<(Self::Handle, Self::Handle), FileStoreError>`の組(OPFSは非同期) | 開く版を選び、永続化先からsnapshotとlogの`Handle`を取得する(OPFSの取得はPromise)。無ければ作る。snapshotだけ開けてlogが失敗したときは、snapshotを閉じてから返す。ファイルは`FilePath`で指し、`<name>.<version>.snap` / `<name>.<version>.log`になる(`FilePath::new`)。traitには無く、実装ごとに書く |
 | new | handle: Self::Handle | `Result<Self, FileStoreError>` | ハンドルからsnapshot / logを読み、RAM index(`Index`)を復元する(同期)。デフォルト実装 |
 | issue_id | &mut self | `u32` | 新規idを発行する。デフォルト実装 |
+| is_saved | &self | `bool` | 未保存の差分が無いことを返す。デフォルト実装 |
 | pending | &self | `Vec<(u32, Option<Vec<u8>>)>` | 未保存の差分(`Some`はset、`None`はdelete)を取り出す。ハンドルの失効で開き直すとき、旧ストアから差分を持ち出すために使う。デフォルト実装 |
 | replay | &mut self, diff: Vec<(u32, Option<Vec<u8>>)> | | 差分を`set` / `delete`として積み直し、`next_id`を差分のid以上にする。デフォルト実装 |
 | get | &self, id: u32 | `Option<&[u8]>` | idに対応する現在値を返す(memory参照のみ)。デフォルト実装 |
@@ -72,6 +73,7 @@ pub trait FileStore: Sized {
 
     fn new(handles: (Self::Handle, Self::Handle)) -> Result<Self, FileStoreError> { /* デフォルト実装 */ }
     fn issue_id(&mut self) -> u32 { /* 同上 */ }
+    fn is_saved(&self) -> bool { /* 同上 */ }
     fn pending(&self) -> Vec<(u32, Option<Vec<u8>>)> { /* 同上 */ }
     fn replay(&mut self, diff: Vec<(u32, Option<Vec<u8>>)>) { /* 同上 */ }
     fn get(&self, id: u32) -> Option<&[u8]> { /* 同上 */ }
@@ -121,7 +123,7 @@ pub struct MemoryStore {
 | `OpfsStore` | OPFSのルート直下のファイル`user.42.calendar.000001.log`(`join('.')`) |
 | `MemoryStore` | `MemoryRoot`のキー`user.42.calendar.000001.log`(`join('.')`) |
 
-`list`は、保存先にあるエントリを`FilePath`として読み、`FilePath::versions`で名前と`File`が同じものの版を、重複を除いて昇順で返す。`OpfsStore`はOPFSのルートの`keys()`を`split('.')`で、`FsStore`はそのファイルのあるディレクトリの`read_dir`を`ROOT`からの相対パスにして`parse`で、`MemoryStore`は`MemoryRoot`のキーを`split('.')`で読む。前の版のファイルが残っているかは、これで分かる。clientは`host::serve`(window agentでは`host::start`)が`event::Handler::IDENTIFIER`の`handles`を呼び、選ばれた`Identifier`と結果を`Handler::ready`に渡す。各handlerはその`Identifier`を保持して`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。serverは`handler.rs`の`open`が`server::Handles`を`VERSION`で呼ぶ。
+`list`は、保存先にあるエントリを`FilePath`として読み、`FilePath::versions`で名前と`File`が同じものの版を、重複を除いて昇順で返す。`OpfsStore`はOPFSのルートの`keys()`を`split('.')`で、`FsStore`はそのファイルのあるディレクトリの`read_dir`を`ROOT`からの相対パスにして`parse`で、`MemoryStore`は`MemoryRoot`のキーを`split('.')`で読む。前の版のファイルが残っているかは、これで分かる。clientは`host::serve`(window agentでは`host::start`)が`handler::Handler::IDENTIFIER`の`handles`を呼び、選ばれた`Identifier`と結果を`Handler::ready`に渡す。各handlerはその`Identifier`を保持して`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。serverは`handler.rs`の`open`が`server::Handles`を`VERSION`で呼ぶ。
 
 # Specification
 
@@ -143,8 +145,8 @@ pub struct MemoryStore {
     順序の条件が2つある。(1)相手のファイルに未flushの書き込みがある間はtruncateしない(snapshotのflush前にlogを空にしない)。(2)手順3で`log_end = 0`をtruncateの前に置く。truncateは「効いたのにエラーを返す」ことがあり(`InvalidStateError`は「変更に失敗」も含む)、そのとき`log_end`が空のファイルの先を指したままだと、以後の呼び出しが「logが縮んだ」で恒久的に失敗する。この時点でsnapshotだけが確定状態の全体を持つので、`log_end`を先に0にしても失うものはない。
 
     コストは、書き込みが全件コピー分だけ増えること。手順2以降で失敗して再試行を繰り返すと、成功するまでコピーがlogに1回ずつ追記される。
-- logレコードのopは1 = set / 2 = deleteで、0は意図的な欠番。`fletcher32`はゼロ列に対し0を返すため、op 0を割り当てるとゼロ埋め領域が正当なレコード(`set(0, [])`)として解釈されてしまう。0を欠番にすることでゼロ埋めは必ずreplayを停止させる。
-- saveの原子性はレコード粒度(仕様)。クラッシュ時、未確認batchのうち完全に永続化されたレコードまでが次回openで可視になりうる(部分バッチ可視)。`save()`がOkを返していない以上caller視点で未コミットであり、バッチ単位の原子性が必要ならトランザクション境界を握るcaller側で扱う。
+- logレコードのopは1 = set / 2 = delete / 3 = commitで、0は意図的な欠番。commitのidとdataの長さは0。`fletcher32`はゼロ列に対し0を返すため、op 0を割り当てるとゼロ埋め領域が正当なレコード(`set(0, [])`)として解釈されてしまう。0を欠番にすることでゼロ埋めは必ずreplayを停止させる。
+- saveは全部か無しかで確定する(仕様)。`save()`のbatchと`compact()`のsnapshotは、末尾にcommitを1つ持つ。`apply_log`はcommitに達したところまでをまとめて適用し、commitの無い末尾は読み飛ばす。クラッシュ時、次回のopenで見えるのは、未確認batchの全部か、確定済みの状態のどちらかである。空のbatchとsnapshotにはcommitを書かない。
 - `issue_id()`はプロセスの実行中の単調増加のみを保証する(削除済みidの再発行を許容): `new()`は`memory.keys().max()`から`next_id`を復元するため、削除済みのidは反映されず、再起動を挟むと過去に削除済みのidを再び払い出しうる。これは次の前提により仕様とする: 要素のidを独立した外部参照として保持することは無い(idはstore内部で閉じ、他ストアや外部に耐久的な参照として保存されない)。この前提の下では:
     - 再発行されるidは必ず削除済みで、`memory`にそのidの値が無いので、衝突する相手が存在しない。log上に残る旧set / deleteは`build_memory`が順に適用するため、復元結果も正しい。
     - 削除済み最大idのwatermark永続化は不要で、再利用禁止に伴うu32発行回数の生涯上限(2^32-1)も生じない。
@@ -395,7 +397,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 
 | 続き | 確認すること |
 |-|-|
-| クラッシュ(何もしない) | reopenした状態が許容集合に入る。`save`は「確定済み+バッチの先頭kレコード」のどれか。`discard` / `compact`は確定済みと完全一致。未確認の尾(失敗したsaveが残したバッチ)がある場合は、その先頭kレコードが見えていてもよい |
+| クラッシュ(何もしない) | reopenした状態が許容集合に入る。`save`は「確定済み」か「確定済み+バッチの全部」のどちらか。`discard` / `compact`は確定済みと完全一致。未確認の尾(失敗したsaveが残したバッチ)がある場合は、その全部が見えていてもよい |
 | 同じ呼び出しを再試行 | 成功し、reopenした状態が期待値と一致する |
 | `discard`してから続行 | RAMが確定済みに戻り、続行後のreopenも確定済みと一致する |
 
@@ -419,9 +421,9 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 |-|-|
 | `fletcher32_matches_known_checksums` | 空入力→0、偶数長(`abcdef`)→`0x56502D2A`、奇数長(`abcde`)→`0xF04FC729`。ディスク上のchecksumを固定する |
 | `records_match_the_handcrafted_layout` | `to_bytes`が`[op][id][len][data][checksum]`の仕様どおりのバイト列になる(テストが独立に組み立てたバイト列と一致) |
-| `records_with_unassigned_operations_are_rejected` | op 0と3以上は、checksumが正しくても`None`(op 0を欠番にする根拠:ゼロ埋め領域がレコードとして読めてしまう) |
+| `records_with_unassigned_operations_are_rejected` | op 0と4以上は、checksumが正しくても`None`(op 0を欠番にする根拠:ゼロ埋め領域がレコードとして読めてしまう) |
 | `records_with_oversized_lengths_are_rejected` | 長さ欄が`u32::MAX`付近や`1 << 31`のレコードは、op 1 / 2とも`None` |
-| `replay_keeps_every_record_before_the_first_damage` | ランダムなset / delete列をsnapshotとlogとして組み、logのあらゆる切り詰め位置と、ランダムな1バイト破損で、`build_memory`の結果と消費バイト数が「完全なレコードの接頭辞」を適用したoracleと一致する |
+| `replay_keeps_every_batch_before_the_first_damage` | ランダムなsnapshotとbatchの列について、logを任意のバイト位置で切っても、任意の1バイトを壊しても、損傷より前にcommitまで揃ったbatchだけが全部適用され、戻り値はその最後のcommitの末尾になる |
 | `versions_of_a_store_do_not_share_data` | 同名でversionが違うstoreは別ファイル |
 | `the_versions_of_a_store_are_listed_while_one_is_open` | 同名で版の違うstoreを2つ作り、片方を開いたまま`list`が両方の版を返す。名前の違うstoreの版は返さない |
 | `a_file_name_gives_the_version_only_for_its_own_store` | `FilePath::versions`は、別のstoreの名前、別の`File`、版の無い名前、16進6桁でない版、知らない拡張子のファイル名から版を返さない |

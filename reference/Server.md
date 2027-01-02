@@ -147,13 +147,27 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | 有効化 | 公開の登録機能は持たない([Calendar.md](./Calendar.md) の方針)。`SERVER_ALLOWLIST_PATH` に書かれた email だけが初回の `PUT /v1/account` で有効化できる。allowlist は起動時に 1 度だけ読む |
 | 再認証 | パスワード変更は現在の `authentication_key` と新しい `authentication_key`、新しい `wrapped_root` を一度に受け取る |
 
+# User
+
+`server/account.rs`の`User`は、`object::Record`の本文である。`Head`の`identifier`が利用者を表す唯一の値で、セッション、`Principal`、同期データの保存パス、ログインの応答のすべてがこれを使う。`account`の`FileStore`のid(u32)は索引の中だけで使い、外に出さない。
+
+| 項目 | 内容 |
+|-|-|
+| `identifier` | 有効化したときにサーバーが作る。以後変わらない |
+| `created`、`modified` | 有効化、パスワード変更、wrapper追加の時刻。ログインでは変えない |
+| `email` | ログインで引く値。正規化済み |
+| `wrappers` | [認証とE2EE](#認証とe2ee)のwrapper |
+| `last_device` | 最後に発行した端末番号 |
+
+同じ`identifier`のレコードが2件あれば、壊れたレコードとしてopenを拒む。
+
 # API
 
 | Method | Path | Body | Response | 前段 |
 |-|-|-|-|-|
 | GET | `/v1/health` | - | `[1: u8][uptime: u64]` | ループバックのみ許可 |
-| PUT | `/v1/account` | `[protocol: u8][email: str][authentication_key: 32][wrapped_root: bytes]` | 201 `[user: u32]`。400 protocol 1以外、403 未許可、409 有効化済み | lockout、form 制限 |
-| PUT | `/v1/session` | `[protocol: u8][identity: bytes][authentication_key: 32]`。`identity`はprotocol 1でemail、2でcredential ID | 200, `Set-Cookie`, `[user: u32][device: u16][peer: u64][wrapped_root: bytes]`。401 は不在と不一致で同一 | lockout、form 制限 |
+| PUT | `/v1/account` | `[protocol: u8][email: str][authentication_key: 32][wrapped_root: bytes]` | 201 `[user: 16]`。400 protocol 1以外、403 未許可、409 有効化済み | lockout、form 制限 |
+| PUT | `/v1/session` | `[protocol: u8][identity: bytes][authentication_key: 32]`。`identity`はprotocol 1でemail、2でcredential ID | 200, `Set-Cookie`, `[user: 16][device: u16][peer: u64][wrapped_root: bytes]`。401 は不在と不一致で同一 | lockout、form 制限 |
 | GET | `/v1/session` | - | 204 / 401 | `auth_request` 用 |
 | DELETE | `/v1/session` | - | 204 と Cookie 消去 / 401 | |
 | PUT | `/v1/account/password` | `[current: 32][next: 32][wrapped_root: bytes]` | 204 と Cookie 消去(全端末のセッションを失効) | lockout |
@@ -161,8 +175,8 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | POST | `/v1/meet/poll` | - | `[count: u16]([from: u64][kind: u8][payload: bytes])*`。待ち行列の先頭から、本文が`BODY_SIZE_MAX`に収まる分 | |
 | POST | `/v1/meet/signal` | `[target: u64][kind: u8][payload: bytes]` | 204。409 は相手の待ち行列が満杯 | |
 | GET | `/v1/meet/ice` | - | TURN 提供元の `iceServers` JSON | `auth_request` の後に提供元へ proxy。server は関与しない |
-| POST | `/v1/sync/{store}/pull` | `[since: u64]` | `[head: u64][more: u8][count: u16]([identifier: 16][version: u64][flags: u8][ciphertext: bytes])*` | |
-| POST | `/v1/sync/{store}/push` | `[count: u16]([identifier: 16][base: u64][flags: u8][ciphertext: bytes])*` | `[head: u64][count: u16]([status: u8][version: u64][flags: u8][ciphertext: bytes])*`。`status` は 1 受理 / 2 競合(サーバーの現在値を伴う)。`count`は要求の`count`以下で、要求の先頭からの結果 | |
+| POST | `/v1/sync/{store}/pull` | `[epoch: u64][since: u64]` | `[epoch: u64][head: u64][more: u8][count: u16]([identifier: 16][version: u64][flags: u8][ciphertext: bytes])*` | |
+| POST | `/v1/sync/{store}/push` | `[epoch: u64][count: u16]([identifier: 16][base: u64][flags: u8][ciphertext: bytes])*` | `[epoch: u64][head: u64][count: u16]([status: u8][version: u64][flags: u8][ciphertext: bytes])*`。`status` は 1 受理 / 2 競合(サーバーの現在値を伴う)。`count`は要求の`count`以下で、要求の先頭からの結果。`epoch`が違えば0件 | |
 
 `{store}` は英数字と `_` `-` の 32 文字以内。メソッドとパスの組が上表に無いもの、本文が上表の形式に合わないものは、いずれも `Event::decode` の失敗(`FrameError::Decode`)として 400 を返す。認証の要るリクエストで Cookie が無いものは、`Cookie::ZERO` として扱い 401 を返す。
 
@@ -180,8 +194,8 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | `event::Credential` | 受信 | `[protocol: u8][identity: bytes][authentication_key: 32]` |
 | `host::Command::reject` | 送信 | 本文は`[lib.rs::Error]`。statusは下表 |
 | `account::Wrapper` | 保存 | `[protocol: u8][identity: bytes][verifier: 32][wrapped_root: bytes][created: u64]` |
-| `account::Record` | 保存 | `[email: str][wrappers: [Wrapper; count]][created: u64][modified: u64][last_device: u16]`。FileStoreのidが`user` |
-| `session::Record` | 保存 | `[digest: 32][user: u32][device: u16][peer: u64][created: u64][seen: u64]` |
+| `account::User` | 保存 | `object::Record<User>`の`[kind: u8][Head][email: str][wrappers: [Wrapper; count]][last_device: u16]`。`Head`の`identifier`が`user` |
+| `session::Record` | 保存 | `[digest: 32][user: 16][device: u16][peer: u64][created: u64][seen: u64]` |
 | `sync::Record` | 保存 | `[version: u64][flags: u8][identifier: 16][ciphertext: bytes]` |
 | `account::parse_allowlist` | 設定 | 1行に1件のemail。各行を`credential::normalize`に通し、通らない行は読み飛ばす |
 
@@ -196,7 +210,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | 411 | `Http(TransferEncoding)` |
 | 413 | `Http(BodyTooLarge)` |
 | 431 | `Http(HeaderTooLarge)` |
-| 500 | `FileStore(*)`, `Account(Record)`, `Account(Store)`, `Session(*)`, `Sync(Record)`, `Sync(Store)` |
+| 500 | `FileStore(*)`, `Account(Record)`, `Account(Store)`, `Session(*)`, `Sync(Record)`, `Sync(Store)`, `Sync(Random)` |
 | 505 | `Http(Version)` |
 
 # Meet
@@ -225,6 +239,8 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - レコードは `identifier: [u8; 16]`(端末が生成する乱数。複数端末で衝突しない)、`version: u64`(サーバーが store ごとに単調に振る)、`flags`(bit 0 が削除)、`ciphertext: bytes`(端末が `store_key` で暗号化)。
 - app の FileStore の id(u32)はプロセス内で閉じた値なので同期の識別子には使わず、app 側は `identifier` を持たせる。
 - サーバーは `(user, store)` ごとに 1 つの FileStore を持ち、値に `[version][flags][identifier][ciphertext]` を入れる。`identifier → id` と `version → id` の索引は open 時にメモリ上で組み、`version` の重複や 0 は壊れたレコードとして open を拒む(`sync::Collection`)。
+- `Collection`はopenのたびに乱数の`epoch`(0以外)を作り、保存しない。サーバーのデータを古い複製に戻すにも、空にするにもプロセスの再起動が要るので、`epoch`が変わっていないあいだ、`head`と`version`が戻ることはない。
+- pullの要求の`epoch`が違えば、`since`を0とみなして先頭から返す。pushの要求の`epoch`が違えば、何も適用せず0件の結果を返す。
 - 往復は状態を持たない。`pull` は `since` より大きい `version` を昇順に、レコードの合計が`sync::PULL_SIZE_MAX`(応答の本文が`BODY_SIZE_MAX`に収まる大きさ)になるまで返し、続きがあれば `more` を立てる。端末は最後の `version` を次の `since` にする。
 - `push` は各レコードの `base`(端末が最後に見た `version`、未知なら 0)を持ち、サーバーの現在値と一致すれば `head + 1` を振る。不一致はサーバーの現在値を競合として返し、マージは暗号文を復号できる端末側で行う。応答の本文が`BODY_SIZE_MAX`を超える手前で処理を止め、要求の先頭からそこまでの結果だけを返す。処理しなかったレコードは変更しない。`ciphertext`は`sync::CIPHERTEXT_SIZE_MAX`まで(平文は`vault::PLAINTEXT_SIZE_MAX`まで)。`CIPHERTEXT_SIZE_MAX`は、最大のレコード1件がpullの応答、pushの要求、pushの応答のどの本文にも収まる大きさである。
 - 削除は `flags` の bit 0 を立てた tombstone で、`ciphertext` は空にして保持する。compact 方針は運用で決める。
@@ -232,25 +248,303 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 ## 端末側
 
-`src/sync.rs`の`Replica`が、store1つ分の端末側の状態(`since`と、`identifier`ごとの`base`、内容、未送信の印)を持つ。I/Oと暗号は持たず、内容は不透明なバイト列(`None`は削除)。calendarとcoc7thのhandlerはまだ`Replica`を使っていない。
+`src/sync.rs`の`Replica`が、store1つ分の同期を行う。`FileStore`とアプリの型に依存しない部分だけを持ち、calendarとcoc7thで共通に使う。handlerとの間は`Link`が受け持つ([画面への接続](#画面への接続))。
 
-- `set`は内容を置き換えて未送信にする。`CIPHERTEXT_SIZE_MAX`を超える内容は受け取らない。
-- `request`は、未送信があれば`identifier`順に、本文が`BODY_SIZE_MAX`に収まるだけ(`PUSH_SIZE_MAX`)の`Request::Push`、無ければ`Request::Pull { since }`を返す。`Request::body`がAPI表の本文になる。
-- `respond`は、応答の本文を全て復号できたときだけ状態を変える。戻り値は、pullの最後のページを受け取り、未送信が無いときに`Standing::Settled`。pushの後は必ず`Unsettled`で、次のpullで他の端末の変更を受け取る。
+### 保存先
+
+同期の状態は、アプリのレコードと同じ`FileStore`に置く。`save`は全部か無しかで確定するので、レコードと状態が食い違わない。別のファイルに置くと、片方だけが古く戻ったときに、利用者が編集や削除をした場合と区別できない。
+
+| 先頭の`u8` | 本体 | 件数 |
+|-|-|-|
+| 255(`State`) | `[identifier: 16][base: u64][held: u8][祖先: option][送信済みの内容: option option]` | レコードごとに1件 |
+| 254(`Cursor`) | `[user: 16][epoch: u64][since: u64]` | storeに1件 |
+| 0〜253 | アプリのレコード(`object::Record`) | - |
+
+- `option`は`[0: u8]`または`[1: u8][値]`で、内容は`bytes`。内容の`None`は削除を表す。
+- `sync::is_state`が、同期の状態とアプリのレコードを見分ける。storeの全レコードを扱う処理は、同期の状態を除く。
+- 内容は平文で持ち、送るときに暗号化し、受け取ったときに復号する。鍵はログイン中のメモリにしか無いので、暗号文で持つとログイン前の編集を扱えない。
+- 手元の変更は、祖先と今のレコードを比べて求める。画面側はレコードを保存するだけで、変更を通知しない。
+- 祖先を持つので、保存量はレコードだけの場合の約2倍になる。
+- 手元に無く、祖先も送信済みの内容も無いレコードの`State`は消す。
+
+### 往復
+
+暗号は`sync::Codec`(`seal`、`open`)として、マージは関数`merge`として、呼び出し側が渡す。
+
+- `request`は、変更があれば`identifier`順に、本文が`BODY_SIZE_MAX`に収まるだけ(`PUSH_SIZE_MAX`)の`Request::Push`、無ければ`Request::Pull`を返す。pushする内容は、返す前に送信済みの内容として`save`する。`Request::body`がAPI表の本文になる。
+- 未保存の編集があるあいだ、`request`は`Dispatch::Unsaved`を返し、`respond`は応答を捨てる。同期の`save`が利用者の未保存の編集を確定することも、`discard`が同期の結果を失うこともない。捨てた応答は、失われた応答と同じ扱いになる。
+- pushの結果が分からない間、`request`は後の編集ではなく、送信済みの内容を送る。端末を開き直しても同じである。サーバーに届いた可能性のある内容は、`identifier`ごとに1つに限られる。
+- `respond`は、応答の本文を全て復号できたときだけ状態を変え、1回の`save`で確定する。`save`が失敗したら`discard`で戻し、エラーを返す。
 - pullしたレコードの`version`が`base`以下なら読み飛ばす。自分のpushが受理された版を、後のpullで受け取り直す場合がこれに当たる。
-- pushの応答の件数が要求より少ないときは、結果の無いレコードを未送信のまま残す。件数が0の応答は復号の失敗として扱う。
-- pushが受理されると`base`をその版にする。送った後に内容が変わっていれば未送信のままにする。
-- 競合(pushの`status`2、または未送信の内容があるところへpullで新しい版が届く)では、サーバーの内容と手元の内容が同じなら未送信を解くだけにする。pushの応答が失われて同じ内容を送り直した場合がこれに当たる。違えば、呼び出し側の`merge(identifier, 手元, サーバー)`の結果を手元の内容にし、`base`をサーバーの版にして、結果がサーバーの内容と違うときだけ未送信にする。
-- 競合の`version`が0(サーバーにレコードが無い)なら`base`を0に戻し、次のpushで作り直す。
+- pushの応答の件数が要求より少ないときは、結果の無いレコードを送信済みのまま残す。`epoch`が同じで件数が0の応答は、復号の失敗として扱う。
+- pushが受理されると、`base`をその版に、祖先を送った内容にする。送った後の編集は変更として残る。
+- 競合(pushの`status`2、または変更があるところへpullで新しい版が届く)は、下の規則を2回使って解く。1回目は祖先、送信済みの内容(無ければ手元の内容)、サーバーの内容から求める。2回目は送信済みの内容を祖先とし、手元の内容と1回目の結果から求める。2回目の結果を手元の内容に、サーバーの内容を祖先に、サーバーの版を`base`にする。
+
+| 祖先、手元、サーバーの関係 | 結果 |
+|-|-|
+| 手元とサーバーが同じ、または手元が祖先と同じ | サーバー |
+| サーバーが祖先と同じ | 手元 |
+| 上記以外 | `merge(祖先, 手元, サーバー)`の戻り値。`Conflict`があれば同じ`save`で保存する |
+
+- pushが受理されて応答だけが失われた場合、サーバーの内容は送信済みの内容と同じなので、`merge`を呼ばずに解ける。
+- 競合の`version`が0(サーバーにレコードが無い)なら`base`と祖先を消し、次のpushで作り直す。
 - `Replica`と`Collection`の間を行き来するのは`Request::body`と応答の本文だけで、HTTPのメソッド、パス、ヘッダには依存しない。
-- `sync::simulation`の3つのテストは、端末、実物の`Collection`、ワイヤの符号化を通し、seed固定の乱数で編集、往復、要求と応答の欠落、応答の遅着、サーバーの開き直しを流す。静止後に、未送信が残らないこと、全端末の`since`が`head`に等しいこと、全端末の内容と`base`がサーバーと一致することを別々に検査する。両側を残すマージでは`set`した内容が1つも失われないこと、欠落の無い単独の端末では`merge`が呼ばれずサーバーが最後の内容を持つことも検査する。`SEED=<n>`で1件だけ再現できる。
+
+`respond`は`Answer`を返す。`changed`は、アプリのレコードが変わったかを表す。`standing`は次のとおり。
+
+| `Standing` | 意味 |
+|-|-|
+| `Unsettled` | 続けて`request`を呼ぶ。pushの後は必ずこれになり、次のpullで他の端末の変更を受け取る |
+| `Settled` | 最後のページまで受け取り、変更も無い |
+| `Blocked` | 進められるものは終わったが、`Replica::blocked`の返すレコードが残っている |
+
+### 全件の確認
+
+応答の`epoch`が`Cursor`と違えば、サーバーが持つ全レコードを先頭から受け取って突き合わせる。初回の同期も`epoch`0として同じ経路を通る。サーバーを再起動するたびに、各端末は次の同期で全件を受け取る。
+
+| サーバーのレコード | 処理 |
+|-|-|
+| 祖先と同じ内容 | `version`が`base`以下なら`base`を合わせる |
+| `version`が`base`より大きい | 通常の競合の規則で解く |
+| `version`が`base`以下で、内容が祖先と違う | 祖先は無いものとして解く。値の違う項目は`Modified`が大きい側になり、もう一方は`Conflict`に残る |
+| `base`があるのに、最後まで現れない | `base`と祖先を消し、手元にあれば次のpushで作り直す |
+
+- `head`が`Cursor`の`since`より小さければ巻き戻りが確実なので、すべてのレコードを祖先が無いものとして解く。
+- 途中の進み具合はメモリだけに持ち、最後のページを終えたときに`Cursor`を進める。途中で落ちたら最初からやり直す。
+- 確認が終わるまでpushしない。
+- サーバーが巻き戻ると、失われた削除は取り消される。端末は削除したレコードの`State`を残さないためである。
+
+### 保留
+
+- 開けない、マージできない、`identifier`が合わない、または先頭が254以上のレコードは、`State`に`held`を立てて保留する。手元の内容は変えず、サーバーへも送らない。`since`は進め、他のレコードの同期は続ける。
+- 保留したレコードは、新しい版が届いたとき、全件を確認したとき、`Replica`を作り直した最初の`request`で、もう一度開く。アプリを新しい版にして開き直せば解ける。
+- 暗号化できない、または`CIPHERTEXT_SIZE_MAX`を超えるレコードは送らずに飛ばし、`request`のたびに確かめ直す。
+
+### 利用者
+
+- 最初の応答を受け取ったとき、`Cursor`に`User`の`identifier`を記録する。以後、違う利用者の`request`には`Dispatch::Stranger(記録した利用者)`を返し、応答は捨てる。別のアカウントのデータが混ざることはない。
+- `Replica::reset`は同期の状態を消し、指定した利用者に結び直す。レコードは残り、次の同期でその利用者のデータと合わせる。利用者が選んだときだけ呼ぶ。サーバーのアカウントを作り直したときも`identifier`が変わるので、この操作が要る。
+
+### 検証
+
+`sync::simulation`の5つのテストは、端末、実物の`Collection`、ワイヤの符号化を通し、seed固定の乱数で編集、往復、要求と応答の欠落、応答の遅着、端末の保存中のクラッシュ、サーバーの開き直しを流す。静止後に、変更が残らないこと、全端末の`since`が`head`に等しいこと、全端末の内容がサーバーと一致することを検査する。`SEED=<n>`で1件だけ再現できる。
+
+| 条件 | 検査 |
+|-|-|
+| サーバーを古い複製に戻す | 全端末とサーバーが一致する |
+| 両側を残すマージ | 保存した内容が1つも失われない |
+| 単独の端末 | `merge`が呼ばれず、サーバーが最後の内容を持つ |
+| 端末ごとに別の項目だけを編集する | 各項目の最後の編集が残る |
+| 同じ項目を編集し、削除もする | どの端末も置き換えていない値が、サーバーか`Conflict`のどちらかに残る |
+
+### レコードのマージ
+
+`object::merge`は、平文のレコード3つ(祖先、手元、サーバー)から1つを求める。項目の分け方は`object::Merge`を実装する型が決める。レコードの種別と型の対応は、アプリの`Kind`が`object::Kinds`で定める。calendarは`Tag`と`Appointment`を、coc7thは`Investigator`を扱う。
+
+| 型 | `Merge::Item` | 1つの単位として選ぶ項目 |
+|-|-|-|
+| `Tag` | `Parent` | `parent` |
+| | `Position` | `position` |
+| | `Title` | `title` |
+| `Appointment` | `Coverage` | `cells`、`start`、`end` |
+| | `Title` | `title` |
+| | `Types` | `types` |
+| | `Status` | `status` |
+| | `Note` | `note` |
+| `Investigator` | `Occupation` | `occupation`、`occupation_name`、`occupation_skill_points` |
+| | `Strength`などの能力値8つ | 能力値ごとの3つの数値 |
+| | `Accounting`などの技能47個 | 技能ごとの`SkillValue`と、その技能の`specializations`の全件 |
+| | `PersonalDescription`などの背景10個 | 項目ごとの本文 |
+| | `Weapon`、`Armor`、`Equipment` | `weapons`、`armors`、`equipment`それぞれの全件 |
+| | `SpendingLevel`、`Cash`、`Assets` | `wealth`の1つ |
+| | `KeyConnection` | `key_connection` |
+| | `Memos` | `memos`の全件 |
+| | 上記以外 | 同名のフィールド1つ |
+
+- `Item`は、利用者が1つの入力として編集する単位にする。別々に選ぶと誰も入力していない値になるものは、まとめて1つにする。
+- `Item`の名前は、フィールド名をそのまま使う。複数のフィールドをまとめた項目は、それらが成す値の名前にする。
+- `Merge::merge`は、両側が違う値に変えた項目でだけ、その`Item`を引数にして`choose`を呼ぶ。マージでの選択、選ばれなかった項目の記録、一覧、採用は、すべてこの1つの関数で行う。
+- 片側だけが祖先から変えた項目は、変えた側の値にする。両側が違う値に変えた項目は、`Modified`が大きい側の値にする。同じ時刻ならサーバーの値にする。祖先が無いときは、値の違う項目をすべて両側が変えたものとして扱う。
+- 日と場所と時刻は1つの単位にする。別々に選ぶと、どちらの端末も入力していない日時や場所の予約ができる。
+- 職業の名前と、職業技能ポイントを求める能力値は、職業で決まるので1つの単位にする。
+- `specializations`は技能ごとに分けて選ぶ。技能の間の並びは意味を持たない。片側と同じ内容になればその側の並びを保ち、どちらとも違えば技能の順に並べる。
+- `weapons`、`armors`、`equipment`、`memos`の各件には識別子が無く、増減すると位置がずれて対応が付かないので、それぞれ全件を1つの単位にする。
+- `types`は先頭が主となる種別で、並びに意味があるため、要素ごとには合わせない。
+- 削除と編集が競合したときは、編集を残す。本文が祖先と同じなら`Modified`だけが違っていても削除する。
+- `Head`はサーバーのものを使い、`Modified`は大きい方にする。本文がサーバーと同じになったときは、サーバーのレコードをそのまま返す。
+- `Modified`は端末の時計による。時計のずれた端末では、両側が変えた項目の選び方が実際の順と逆になる。
+- 復号できないレコード、種類の違うレコードは`ObjectError::Merge`にする。`Replica`はそのレコードを保留する。
+
+### 選ばれなかった値
+
+両側が変えた項目があると、`object::merge`は結果のレコードと一緒に`Conflict<B>`のレコードを返す。どの型のどの項目でも同じ形で、項目ごとの処理は要らない。
+
+| 項目 | 内容 |
+|-|-|
+| `subject` | 対象のレコードの`identifier` |
+| `items` | 両側が違う値に変えた`Item` |
+| `alternative` | 選ばれなかった側のレコード全体。有効なのは`items`の項目だけで、`Modified`はその編集の時刻を示す。編集が削除に優先されたときは`None`で、`items`は空 |
+
+- 対象と同じstoreに、独立した`identifier`のレコードとして保存し、同期する。マージしなかった端末でも同じ値を示せる。
+- `kind`は`Merge::CONFLICT`で、対象の型ごとに1つ持つ(`TagConflict`、`AppointmentConflict`、`InvestigatorConflict`)。`alternative`は対象と同じ形のレコードで、`None`は0の1バイトで表す。
+- 作った後は書き換えない。解決は削除で表す。どの端末で解決しても、tombstoneで全端末から消える。
+- マージの結果、`Conflict`、同期の状態は、1回の`save`で保存する。別々に保存すると、途中で止まったときに選ばれなかった値を失う。
+
+画面が行うこと。
+
+| 操作 | 処理 |
+|-|-|
+| 競合のあるレコードに印を付ける | `Conflict`を`subject`で引く |
+| 項目と値を並べる | `Conflict::differences(現在の本文)`が返す`Item`ごとに、項目名、現在の値、`alternative`の値、それぞれの`Modified`を示す。マージの後の編集で両者が同じ値になった項目は返らない |
+| 項目を採用する | `Conflict::adopt(現在の本文, 選んだItem)`の戻り値を保存し、`Modified`を更新する。選んでいない項目と、マージの後に編集した他の項目は変わらない |
+| 削除を採用する | `alternative`が`None`のとき`adopt`は`None`を返すので、対象と`Conflict`を削除する |
+| 今の値のままにする | `Conflict`を削除する |
+| `alternative`が`Some`で`differences`が空、または対象のレコードが無い | 示すものが無いので、`Conflict`を削除する |
+
+- 項目名と値の表示は、`Item`の全variantを`_`無しの`match`で書く。項目を足したときに表示が無ければコンパイルが失敗する。
+- 応答が失われたpushの後に編集を続け、送信済みの内容が競合で選ばれなかったときは、自分の古い値も`Conflict`に残る。
+
+### 画面への接続
+
+`Replica`と両アプリのhandlerの間に`sync::link::Link`を置く。`Meet`と同じく、`Fetch`と`SetTimeout`の番号、応答の対応付け、次に送る時機を持ち、`Notice`と`Command`を返す。
+
+`Link`、`Keyring`、store、ダイアログ、トースト、保存の表示は`handler::State`が持ち、両アプリの`Handler`は`State`を1つ持つ。この節でhandlerが行うと書いた処理は、`State`と、`handler::Handler`の既定の実装が行う。アプリごとに書くのは次だけである。
+
+| アプリごとの定義 | 内容 |
+|-|-|
+| `Kind`の`object::Kinds` | レコードの種別と型の対応 |
+| 各レコードの`conflict::Describe` | 競合の画面に出す、レコードの名前、項目名、値 |
+| `Page`の`handler::Layout` | 競合のボタン、再読み込みのボタンなどのidの対応 |
+| `Handler::redraw` | storeの内容からの描き直し |
+| `Handler::import` | 読み終えたファイルの取り込み |
+| `Handler::editing` | ダイアログの外での編集中か |
+
+- `State::mark_unsaved`はstoreを変えたときに呼び、描き直しの印を立てる。`Handler::resume`が、編集中でなければ`redraw`と競合の件数の描画をまとめて行う。
+- storeが無い間に読み終えたファイルは`State`が持ち、storeが付いたときに`import`へ渡す。
+
+```
+handler ─ 契機 ─▶ Link ─ request ─▶ Replica ─▶ FileStore
+   ▲               │ ▲
+   │ Notice        │ └─ Response / Timeout (queue.rs)
+   └───────────────┘
+                   └─ Command::{Fetch, SetTimeout} ─▶ host
+```
+
+| `Link`が持つ値 | 内容 |
+|-|-|
+| `replica` | `Replica`。storeを開き直したら作り直す |
+| `flight` | 応答を待っている`Request`と、送った時刻。同時に1つだけ |
+| `current` | 今の番号。送るたび、待つたびに進め、`Fetch`とその`SetTimeout`で同じ番号を使う。違う番号の`Response`と`Timeout`は捨てる |
+| `deferred` | 編集中のために見送った同期があるか |
+| `standing` | 最後の`Standing`。失敗したら消す |
+| `blocked` | 最後に数えた、同期できない件数 |
+| `renewing` | 401を受けてから、200を受けるまで |
+| `visible` | ページが表示中か |
+
+- `Fetch`のパスは`/api/v1/sync/{store}/pull`と`push`で、`{store}`は`file_store::Identifier`の`name`(`calendar`、`coc7th`)。版は含めない。
+- `Codec`の実装は`sync::Cipher`で、`Session`の`Root`とstoreの名前から作る。鍵は`vault::store_key`で求める。マージには、アプリの`Kind`の`Kinds::merge`を渡す。
+
+handlerは、storeを開いていてログイン中なら`Context`(store、利用者、`Codec`、マージの関数、編集中か、現在時刻)を、そうでなければ`None`を渡す。
+
+| 関数 | 呼ぶとき |
+|-|-|
+| `start` | [契機](#契機)のうち、下の関数に当たらないもの |
+| `resume` | イベントを1つ処理し終えるたび。編集が終わり、`deferred`が立っているときだけ始める |
+| `process_attached` | `Event::StoreAttached`。待っていた応答を捨てて始める |
+| `process_visibility`、`process_timeout`、`process_response` | 同名のイベント。後の2つは、番号が`link::REQUESTS`の外なら`None`を返す |
+| `deferred` | イベントを1つ処理し終えたとき、`resume`を呼ぶかを決める |
+| `await_login` | ログインが、接続できずに失敗した。60秒後の契機を作る。既に待っていれば`None`を返す |
+| `reset` | 別の利用者のstoreを、今のアカウントに移すと選んだ |
+| `stop` | ログアウトした。待っていた応答を捨て、`visible`以外を最初の値に戻す |
+
+| `Notice` | handlerの処理 |
+|-|-|
+| `Changed` | レコードが変わったので描き直す |
+| `Settled` | `Persistence::Synced`にする |
+| `Blocked { count, grown }` | `Persistence::Stored`にする。`grown`なら件数を示す |
+| `Failed` | `Persistence::Stored`にする |
+| `Unauthorized` | `Session`を捨て、`Keyring`の`Unlocked`でログインする |
+| `Expired` | `Keyring::LOCKED`にして、ログインが必要と示す |
+| `Stranger(user)` | 移すか、やめるかを選ばせる |
+| `Store(error)` | `save`の失敗と同じく`store::failed`に渡す |
+
+#### 契機
+
+ログイン中に限り、次のときに同期を始める。送ってから30秒経たない応答待ちがあれば始めない。
+
+| 契機 | 理由 |
+|-|-|
+| ログインが成功した | 初回の受け取り |
+| `save`が成功した | 編集を送る |
+| 応答が`Unsettled`だった | 続きを送受信する。間を置かない |
+| ページが表示に戻った | 離れていた間の変更を受け取る |
+| 終わるか失敗してから60秒後、表示中だけ | 他の端末の変更を受け取る。変更が無い往復の本文は、要求16バイト、応答19バイト |
+| 再読み込みボタンを押した | `discard`の後に始める |
+| 編集が終わり、`deferred`が立っている | 見送った同期をやり直す |
+| storeを開き直した | 他のページが書いた内容から始める |
+
+#### 編集中
+
+予約のフォームなどのダイアログを開いている間、ドラッグの間、範囲を選んで予約を作っている間、探索者のシートの欄に入力してから離れるまでは、要求を送らず、届いた応答を捨てて`deferred`を立てる。
+
+- フォームは全項目を書き戻す。開いている間に他の端末の変更を適用すると、送信したときに古い値で上書きし、`Conflict`にも残らない。
+- 種別と状態の選択肢は並びの位置で送られるので、開いている間に`Tag`が増減すると別の値を指す。
+- 捨てた応答は失われた応答と同じ扱いになり、次の同期で取り戻せる。
+
+#### 応答
+
+| 結果 | 処理 |
+|-|-|
+| 200 | `Replica::respond`に渡す。`Answer::changed`なら、`Notice`を受けたhandlerが場所の数、表、カード、選択肢を描き直す |
+| 401 | `Keyring`の`Unlocked`でログインし直す。ログインの応答が失われたら、次の契機でまたログインする。ログインできた後の同期も401なら`Keyring::LOCKED`にして、ログインが必要と示す |
+| それ以外、30秒応答が無い、本文を復号できない | `standing`を消し、次の契機を待つ。続けて再送しない |
+| `FileStoreError` | `save`の失敗と同じく`store::failed`に渡す。60秒後の契機は作らない |
+
+ログインの失敗も同じ規則で扱う。401は`Keyring::LOCKED`にして、ログインの表示を外し、メールアドレスかパスワードが違うと示す。それ以外は接続できないと示し、次の契機でログインし直す。
+
+#### 表示
+
+保存のチェックボックスは`Persistence`の3つの値を示す。
+
+| 値 | 条件 | 表示 |
+|-|-|-|
+| `Unsaved` | 未保存の編集がある | 押せる |
+| `Stored` | 端末に保存した。ログインしていない、同期の途中、失敗した、`Blocked`のいずれか | 押せない、印なし |
+| `Synced` | 最後の応答が`Settled` | 押せない、印あり |
+
+- `Blocked`になり、`Replica::blocked`の件数が前より増えたら、同期できない件数をtoastで示す。
+- `Dispatch::Stranger`なら、`object::Dialog::Stranger`をログインと同じダイアログに出し、この端末のデータが別のアカウントのものであることを示し、選ばせる。
+
+| 選択 | 処理 |
+|-|-|
+| このアカウントに移す | `Replica::reset`。端末のレコードはすべて今のアカウントに送られる |
+| ログアウト、または閉じる | ログアウトする。端末のデータは変えない |
+
+#### 競合の表示
+
+ヘッダに競合の件数を示すボタンを置き、0件なら隠す。カードを持たない`Tag`、表示範囲の外の予約、`Investigator`の競合にも、同じ入口から着ける。対象のレコードを示すカードや選択肢にも、`conflict::mark`で同じ印を付ける。
+
+- ボタンは、ログインやフォームと同じ1つの`dialog`に`Conflict`を1件開く。決定すると、ダイアログを開いたまま次の1件に替わり、残りが無ければ閉じる。
+- `dl`の1行が1つの`Item`で、`dt`に項目名、`dd`に現在の値ともう一方の値の2択を出す。初めは現在の値を選んでおく。編集が削除に優先された`Conflict`では、行は`残す`と`削除する`の1つだけになる。
+- 2択の`fieldset`はフォームの`dd`の中に置き、行はフォームと共用する。`object::conflict::Choice`は、2択を出す行でその`fieldset`の`hidden`と`disabled`を外し、使わない行を隠す。フォームの入力は、`Content::reveal`と`conceal`が`disabled`で切り替える。
+- DOMは作れないので、行はHTMLに`Choice::COUNT`だけ用意しておく。項目がそれより多い`Conflict`は、決定すると残りの項目だけの`Conflict`になり、続けて示す。
+- 項目名と値の文字列は、`Item`を網羅する`match`からアプリが返す。項目名は、画面に既にある同じものの名前を使う。項目を足すと、表示を書くまでコンパイルできない。
+- 決定すると、選んだ項目を`Conflict::adopt`で採用し、`Conflict`を削除する。すべて現在の値なら今の値のままになる。閉じただけなら何も変えない。
+- 開いている間に、示している名前か値が変わっていたら、決定しても何も採用せず、今の内容で開き直す。
+- 決定は通常の編集と同じく未保存になり、`save`で確定し、再読み込みで取り消せる。
+- 示すものが無い`Conflict`は数えない。`save`のとき、`standing`が`Settled`なら一緒に削除する。それ以外では、対象のレコードがまだ届いていないことがあるので消さない。
+
+#### 検証
+
+`sync::link::simulation`は、`Command::Fetch`を`Collection`に渡し、仮想の時刻で複数の端末を動かす。編集、フォームを開いたままの受信、往復の欠落と30秒を超える遅れ、サーバーの失敗、401、storeの開き直し、画面の非表示を流し、静止後に、どの端末の内容と表示も、項目ごとの最後の編集になることを検査する。
+
+`handler::simulation`は、この端末を両アプリの実物のhandlerに置き換える。検査は1つで、アプリごとの操作と画面の読み取りだけを`Stage`で定義する。handlerが出した`Command`を`index.html`のidと初期の属性に当て、フォームの送信もその状態から作る。編集、削除、競合の解決、ログイン切れを加え、静止後に全端末のレコードが一致し、誰も置き換えていない値がレコードか`Conflict`に残ることと、途中のどの時点でも、カードや選択肢、競合の件数、保存とログインの表示がstoreと一致することを検査する。
 
 決めていないこと。
 
-- `Replica`の状態(`since`、`base`、未送信)の保存先。FileStoreのレコードは`base`を持たない。
-- objectごとの`merge`の中身。
-- サーバーの`head`が端末の`since`より小さいとき(サーバーのデータが巻き戻ったとき)の扱い。
-- 再送のたびに暗号化し直すと暗号文が変わり、応答が失われたpushの再送が「同じ内容」と判定されず`merge`に回る。`merge`は同じ平文に対して同じ結果を返す必要がある。
+- 対象のレコードが上限に近い大きさのとき、`Conflict`が`vault::PLAINTEXT_SIZE_MAX`を超えて同期できない場合の扱い。
+- 送信済みの内容がサーバーに届き、応答が失われ、別の端末がその項目を祖先の値に戻した場合の扱い。サーバーの値が祖先と同じなので、届かなかった場合と区別できず、送信済みの値に戻る。区別するには、反映済みの変更の識別子をレコードに持たせる。
+- サーバーが巻き戻り、端末が同期する前に、別の端末の書き込みで`head`がその端末の`since`を、レコードの`version`が`base`を超えた場合の扱い。巻き戻りを見分けられず、通常の競合として解くので、巻き戻りで失われた編集を手元の祖先とみなし、サーバーの値に置き換える。
 - 端末側のtombstoneを消す時期。
 
 # FileStore
@@ -267,11 +561,11 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 | Path | Content |
 |-|-|
-| `{SERVER_DATA_PATH}/account.{version}.{snap,log}` | ユーザー、wrapper(検証子、`wrapped_root`)、端末 |
+| `{SERVER_DATA_PATH}/account.{version}.{snap,log}` | `User` |
 | `{SERVER_DATA_PATH}/session.{version}.{snap,log}` | セッション(ハッシュ、期限) |
-| `{SERVER_DATA_PATH}/user/{user}/{store}.{version}.{snap,log}` | 同期レコード |
+| `{SERVER_DATA_PATH}/user/{Userのidentifier}/{store}.{version}.{snap,log}` | 同期レコード |
 
-- `{store}`は32バイトまで(`STORE_NAME_LENGTH_MAX`)で、`user/{user}/{store}`が`file_store::NAME_LENGTH_MAX`(52)バイトに収まることを`handler.rs`がコンパイル時に確かめる。
+- `{store}`は32バイトまで(`STORE_NAME_LENGTH_MAX`)で、`user/{Userのidentifier}/{store}`が`file_store::NAME_LENGTH_MAX`(116)バイトに収まることを`handler.rs`がコンパイル時に確かめる。
 - `{version}`は16進6桁(major、minor、patchの順)で、`file_store::FilePath`が組む。`handler.rs`の`open`が呼ぶ`FsStore::handles`は、majorとminorが`lib.rs::VERSION`と同じ版のファイルがあればその最大の版を開き、無ければ`VERSION`で作る(`Version::find`)。
 - 変更を伴うリクエストの応答前に `save` する。`compact` は起動時と`SERVER_COMPACT_INTERVAL_SECONDS`ごと。
 - 単一 writer なので、バックアップは `compact` 直後の snapshot を別ホストへ複製する。

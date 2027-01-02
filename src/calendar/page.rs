@@ -10,8 +10,9 @@ use core::{
 use crate::{
     ColorScheme, Language,
     calendar::grid::{AXES, Axis},
+    handler::Layout,
     host::dom::{Id, Tag},
-    object::{self, Toast, ToastPart},
+    object::{self, Submit, Toast, ToastPart},
 };
 
 crate::enumerate! {
@@ -23,6 +24,7 @@ crate::enumerate! {
         Zoom,
         Reload,
         Preservation,
+        Conflict,
         Appearance,
         Language,
         Import,
@@ -34,9 +36,9 @@ impl Header {
         match self {
             Self::Other | Self::Axis => [0, 0],
             Self::Unlock | Self::Step | Self::Zoom | Self::Reload => [1, 0],
-            Self::Preservation | Self::Import => [2, 0],
-            Self::Appearance => [2, 2],
-            Self::Language => [3, 3],
+            Self::Preservation | Self::Conflict | Self::Import => [2, 0],
+            Self::Appearance => [3, 2],
+            Self::Language => [4, 3],
         }
     }
 }
@@ -44,13 +46,10 @@ impl Header {
 crate::enumerate! {
     pub Dialog(u8) {
         Other,
-        Authentication,
         Heading,
         List,
         Message,
-        Submit,
         Delete,
-        Cancel,
     }
 }
 
@@ -58,9 +57,7 @@ impl Dialog {
     pub const fn number(self) -> [u16; 1] {
         match self {
             Self::Other | Self::Heading | Self::List | Self::Message => [0],
-            Self::Authentication | Self::Submit => [1],
-            Self::Delete => [2],
-            Self::Cancel => [3],
+            Self::Delete => [3],
         }
     }
 }
@@ -116,6 +113,8 @@ pub enum Page {
     Step(StepButton),
     Zoom,
     Reload,
+    Preservation,
+    Conflict,
     Import,
     LanguageOption(Language),
     AppearanceOption(ColorScheme),
@@ -140,6 +139,18 @@ pub enum Page {
     Submit,
     Delete,
     Toast(ToastPart),
+}
+
+impl Layout for Page {
+    const CONFLICT: Self = Self::Conflict;
+    const IMPORT: Self = Self::Import;
+    const PRESERVATION: Self = Self::Preservation;
+    const RELOAD: Self = Self::Reload;
+    const UNLOCK: Self = Self::Unlock;
+
+    fn to_dom(self) -> Id {
+        Self::to_dom(self)
+    }
 }
 
 impl Page {
@@ -182,6 +193,8 @@ impl Page {
             ),
             Self::Zoom => join(header(), &[(Tag::Input, Header::Zoom.number()[0])]),
             Self::Reload => join(header(), &[(Tag::Button, Header::Reload.number()[0])]),
+            Self::Preservation => join(header(), &[(Tag::Input, Header::Preservation.number()[0])]),
+            Self::Conflict => join(header(), &[(Tag::Button, Header::Conflict.number()[0])]),
             Self::Import => {
                 join(header(), &[(Tag::Label, Header::Import.number()[0]), (Tag::Input, 0)])
             }
@@ -217,7 +230,7 @@ impl Page {
                 join(dialog(), &[(Tag::Header, Dialog::Heading.number()[0]), (Tag::H3, 0)])
             }
             Self::Message => join(dialog(), &[(Tag::Output, Dialog::Message.number()[0])]),
-            Self::Submit => object::Submit::<{ Dialog::Submit.number()[0] }>::to_dom(),
+            Self::Submit => Submit::to_dom(),
             Self::Delete => join(dialog(), &[(Tag::Button, Dialog::Delete.number()[0])]),
             Self::Toast(part) => Toast::to_dom(part),
         }
@@ -266,6 +279,9 @@ impl Page {
                 }
             }
             [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Zoom.number()[0] => Self::Zoom,
+            [(Tag::Header, 0), (Tag::Input, n)] if *n == Header::Preservation.number()[0] => {
+                Self::Preservation
+            }
             [(Tag::Header, 0), (Tag::Label, n), (Tag::Input, 0)]
                 if *n == Header::Import.number()[0] =>
             {
@@ -278,6 +294,9 @@ impl Page {
             }
             [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Reload.number()[0] => {
                 Self::Reload
+            }
+            [(Tag::Header, 0), (Tag::Button, n)] if *n == Header::Conflict.number()[0] => {
+                Self::Conflict
             }
             [(Tag::Main, 0), (Tag::Ol, 0)] => Self::TimeAxis,
             [(Tag::Main, 0), (Tag::Ol, 0), (Tag::Li, row @ 1..), (Tag::Span, side @ 1..)] => {
@@ -311,7 +330,7 @@ impl Page {
                     Self::Heading
                 }
                 [(Tag::Output, n)] if *n == Dialog::Message.number()[0] => Self::Message,
-                [(Tag::Button, n)] if *n == Dialog::Submit.number()[0] => Self::Submit,
+                [(Tag::Button, _)] if Submit::from_dom(id).is_some() => Self::Submit,
                 [(Tag::Button, n)] if *n == Dialog::Delete.number()[0] => Self::Delete,
                 [(Tag::Dl, l), ..] if *l == Dialog::List.number()[0] => Self::List,
                 _ => return None,
@@ -339,6 +358,8 @@ mod tests {
             Page::Title,
             Page::Zoom,
             Page::Reload,
+            Page::Preservation,
+            Page::Conflict,
             Page::Import,
             Page::Unlock,
             Page::LanguageOption(Language::En(En::Gb)),
@@ -383,12 +404,13 @@ mod tests {
             (Page::Zoom, "type=\"range\""),
             (Page::Import, "type=\"file\""),
             (Page::Reload, "data-facet=\"reload\""),
+            (Page::Preservation, "data-facet=\"sync\""),
             (Page::Step(StepButton::PreviousPage), "aria-label=\"previous page\""),
             (Page::Step(StepButton::Previous), "aria-label=\"previous\""),
             (Page::Step(StepButton::Next), "aria-label=\"next\""),
             (Page::Step(StepButton::NextPage), "aria-label=\"next page\""),
             (Page::Submit, "type=\"submit\""),
-            (Page::Delete, "type=\"button\""),
+            (Page::Delete, "type=\"button\" hidden disabled "),
         ] {
             let tag = opening_tag(&html, &page.to_dom());
             assert!(tag.contains(attribute), "{page:?}: {tag}");
@@ -421,7 +443,7 @@ mod tests {
             Header::Axis => Vec::from([at(Tag::Fieldset, first)]),
             Header::Step => Vec::from([at(Tag::Div, first)]),
             Header::Zoom | Header::Preservation => Vec::from([at(Tag::Input, first)]),
-            Header::Reload => Vec::from([at(Tag::Button, first)]),
+            Header::Reload | Header::Conflict => Vec::from([at(Tag::Button, first)]),
             Header::Appearance | Header::Language => {
                 Vec::from([at(Tag::Button, first), at(Tag::Div, second)])
             }
@@ -433,14 +455,10 @@ mod tests {
         let at = |tag: Tag, n: u16| Id::new(&[(Tag::Dialog, 0), (tag, n)]);
         match dialog {
             Dialog::Other => Vec::new(),
-            Dialog::Authentication => (first..)
-                .take(object::Authentication::list().len())
-                .map(|n| at(Tag::Label, n))
-                .collect(),
             Dialog::Heading => Vec::from([at(Tag::Header, first)]),
             Dialog::List => Vec::from([at(Tag::Dl, first)]),
             Dialog::Message => Vec::from([at(Tag::Output, first)]),
-            Dialog::Submit | Dialog::Delete | Dialog::Cancel => Vec::from([at(Tag::Button, first)]),
+            Dialog::Delete => Vec::from([at(Tag::Button, first)]),
         }
     }
 

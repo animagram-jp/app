@@ -8,7 +8,7 @@ use alloc::{
 use core::{
     num::{NonZeroU16, NonZeroU64},
     option::Option::Some,
-    primitive::{u8, u32, u64},
+    primitive::{u8, u64},
     result::Result::{self, Err, Ok},
 };
 
@@ -18,6 +18,7 @@ use crate::{
     credential::Key,
     event::{STATUS_CREATED, STATUS_NO_CONTENT, STATUS_OK},
     file_store::{FileStore, NAME_LENGTH_MAX},
+    object::Identifier,
     server::{
         Handles,
         account::{Account, AccountError},
@@ -62,7 +63,7 @@ pub struct Handler<S: FileStore> {
     account:       Account<S>,
     allowlist:     BTreeSet<String>,
     board:         Board,
-    by_user_store: BTreeMap<(u32, String), Collection<S>>,
+    by_user_store: BTreeMap<(Identifier, String), Collection<S>>,
     compacted_at:  u64,
     pub config:    Config,
     handles:       Handles<S>,
@@ -137,9 +138,9 @@ impl<S: FileStore> Handler<S> {
         Ok(())
     }
 
-    fn collection(&mut self, user: u32, store: &str) -> Result<&mut Collection<S>, Error> {
+    fn collection(&mut self, user: Identifier, store: &str) -> Result<&mut Collection<S>, Error> {
         const _: () = assert!(
-            "user/".len() + u32::MAX.ilog10() as usize + 1 + "/".len() + STORE_NAME_LENGTH_MAX
+            "user/".len() + size_of::<Identifier>() * 2 + "/".len() + STORE_NAME_LENGTH_MAX
                 <= NAME_LENGTH_MAX
         );
         let key = (user, store.to_string());
@@ -245,7 +246,7 @@ impl<S: FileStore> Handler<S> {
     pub fn process_change_password(
         &mut self,
         now: u64,
-        user: u32,
+        user: Identifier,
         current_key: &Key,
         next_key: &Key,
         wrapped_root: &[u8],
@@ -253,14 +254,14 @@ impl<S: FileStore> Handler<S> {
         if let Err(error) = self.account.change_password(
             &self.pepper,
             now,
-            user,
+            &user,
             current_key,
             next_key,
             wrapped_root,
         ) {
             return reject(Error::Account(error));
         }
-        self.session.revoke_user(user);
+        self.session.revoke_user(&user);
         if let Err(error) = self.account.save() {
             return reject(Error::Account(error));
         }
@@ -273,11 +274,11 @@ impl<S: FileStore> Handler<S> {
     pub fn process_add_wrapper(
         &mut self,
         now: u64,
-        user: u32,
+        user: Identifier,
         credential: &Credential,
         wrapped_root: &[u8],
     ) -> (Vec<Event>, Vec<Command>) {
-        let result = self.account.add(&self.pepper, now, user, credential, wrapped_root);
+        let result = self.account.add(&self.pepper, now, &user, credential, wrapped_root);
         match result.and_then(|()| self.account.save()) {
             Ok(()) => respond(STATUS_NO_CONTENT, None, Vec::new()),
             Err(error) => reject(Error::Account(error)),
@@ -316,32 +317,31 @@ impl<S: FileStore> Handler<S> {
 
     pub fn process_pull(
         &mut self,
-        user: u32,
+        user: Identifier,
         store: &str,
+        epoch: u64,
         since: u64,
     ) -> (Vec<Event>, Vec<Command>) {
         let collection = match self.collection(user, store) {
             Ok(collection) => collection,
             Err(error) => return reject(error),
         };
-        let (records, more) = collection.pull(since, sync::PULL_SIZE_MAX);
-        respond(STATUS_OK, None, sync::encode_pull(collection.head(), &records, more))
+        respond(STATUS_OK, None, collection.answer_pull(epoch, since, sync::PULL_SIZE_MAX))
     }
 
     pub fn process_push(
         &mut self,
-        user: u32,
+        user: Identifier,
         store: &str,
+        epoch: u64,
         entries: &[Entry],
     ) -> (Vec<Event>, Vec<Command>) {
         let collection = match self.collection(user, store) {
             Ok(collection) => collection,
             Err(error) => return reject(error),
         };
-        match collection.push(entries).and_then(|outcomes| collection.save().map(|_| outcomes)) {
-            Ok(outcomes) => {
-                respond(STATUS_OK, None, sync::encode_push(collection.head(), &outcomes))
-            }
+        match collection.answer_push(epoch, entries) {
+            Ok(body) => respond(STATUS_OK, None, body),
             Err(error) => reject(Error::Sync(error)),
         }
     }
@@ -355,7 +355,7 @@ mod tests {
         credential::{self, PASSKEY_PROTOCOL, PROTOCOL},
         event::{STATUS_CONFLICT, STATUS_UNAUTHORIZED},
         file_store::{File, FileStore, MemoryStore},
-        object::Identifier,
+        object::{Head, Record},
         server::account::{self, parse_allowlist},
     };
 
@@ -387,7 +387,10 @@ mod tests {
 
     #[test]
     fn the_stored_layout_is_frozen_for_the_store_version() {
-        let account = account::Record {
+        let mut head = Head::ZERO;
+        head.set(Identifier::from(6u128.to_le_bytes()));
+        head.touch(3000);
+        let user = account::User {
             email:       String::from("alice@example.jp"),
             wrappers:    vec![account::Wrapper {
                 protocol:     PROTOCOL,
@@ -396,13 +399,12 @@ mod tests {
                 wrapped_root: ROOT.to_vec(),
                 created:      2,
             }],
-            created:     2,
-            modified:    3,
             last_device: 4,
         };
+        let account = Record { head, body: user };
         let session = session::Record {
             digest:  [5; 32],
-            user:    6,
+            user:    head.get(),
             device:  7,
             peer:    8,
             created: 9,
@@ -418,7 +420,7 @@ mod tests {
         let [_, minor, major] = VERSION.0;
         assert_eq!(
             ([major, minor], bytes.len(), crate::digest(&bytes)),
-            ([0, 0], 258, 13_477_596_258_019_808_708)
+            ([0, 1], 287, 13_128_464_549_389_473_397)
         );
     }
 
@@ -484,16 +486,17 @@ mod tests {
         let mut handler = open(100);
         handler.process_activate(100, "alice@example.jp", &credential(PROTOCOL, b""), &ROOT);
         let passkey = credential(PASSKEY_PROTOCOL, &[3u8; 16]);
+        let user = handler.account.find("alice@example.jp").unwrap().head.get();
         assert!(matches!(
             handler.process_issue(100, &passkey).1[..],
             [Command::Response { status: STATUS_UNAUTHORIZED, .. }]
         ));
         assert!(matches!(
-            handler.process_add_wrapper(100, 1, &passkey, &ROOT).1[..],
+            handler.process_add_wrapper(100, user, &passkey, &ROOT).1[..],
             [Command::Response { status: STATUS_NO_CONTENT, cookie: None, .. }]
         ));
         assert!(matches!(
-            handler.process_add_wrapper(100, 1, &passkey, &ROOT).1[..],
+            handler.process_add_wrapper(100, user, &passkey, &ROOT).1[..],
             [Command::Response { status: STATUS_CONFLICT, .. }]
         ));
         assert!(matches!(

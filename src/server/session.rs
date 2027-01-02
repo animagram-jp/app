@@ -16,6 +16,7 @@ use crate::{
     FrameError, Input, Output, WireError,
     credential::{self, Key, from_hexadecimal, to_hexadecimal},
     file_store::{FileStore, FileStoreError},
+    object::Identifier,
     server::{
         Action, Principal, Resource, event::Credential, http::is_token, meet::Kind, sync::Entry,
     },
@@ -23,7 +24,7 @@ use crate::{
 
 pub const COOKIE_LENGTH: usize = 32;
 #[cfg(test)]
-const RECORD_LENGTH: usize = 32 + 4 + 2 + 8 + 8 + 8;
+const RECORD_LENGTH: usize = 32 + 16 + 2 + 8 + 8 + 8;
 
 pub type Cookie = [u8; COOKIE_LENGTH];
 
@@ -34,8 +35,8 @@ pub enum Request {
     AddWrapper { credential: Credential, wrapped_root: Vec<u8> },
     Poll,
     Signal { target: u64, kind: Kind, payload: Vec<u8> },
-    Pull { store: String, since: u64 },
-    Push { store: String, entries: Vec<Entry> },
+    Pull { store: String, epoch: u64, since: u64 },
+    Push { store: String, epoch: u64, entries: Vec<Entry> },
 }
 
 impl Request {
@@ -128,7 +129,7 @@ impl WireError for SessionError {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Record {
     pub digest:  Key,
-    pub user:    u32,
+    pub user:    Identifier,
     pub device:  u16,
     pub peer:    u64,
     pub created: u64,
@@ -229,7 +230,7 @@ impl<S: FileStore> Session<S> {
     pub fn issue(
         &mut self,
         now: u64,
-        user: u32,
+        user: Identifier,
         device: u16,
     ) -> Result<(Cookie, Record), SessionError> {
         let mut cookie = [0u8; COOKIE_LENGTH];
@@ -285,13 +286,13 @@ impl<S: FileStore> Session<S> {
         }
     }
 
-    pub fn revoke_user(&mut self, user: u32) -> usize {
+    pub fn revoke_user(&mut self, user: &Identifier) -> usize {
         let found: Vec<(u32, Key)> = self
             .store
             .range(0, u32::MAX)
             .filter_map(|(id, bytes)| {
                 let session = Record::from_bytes(bytes).ok()?;
-                (session.user == user).then_some((id, session.digest))
+                (session.user == *user).then_some((id, session.digest))
             })
             .collect();
         for (id, digest) in &found {
@@ -347,11 +348,15 @@ mod tests {
     const INACTIVITY_SECONDS: NonZeroU64 = NonZeroU64::new(7 * 24 * 3600).unwrap();
     const LIFETIME_SECONDS: NonZeroU64 = NonZeroU64::new(30 * 24 * 3600).unwrap();
 
+    fn user(number: u8) -> Identifier {
+        Identifier([number; 16])
+    }
+
     #[test]
     fn a_record_round_trips_through_the_wire() {
         let session = Record {
             digest:  [9u8; 32],
-            user:    7,
+            user:    user(7),
             device:  3,
             peer:    u64::MAX - 1,
             created: 1_700_000_000,
@@ -367,7 +372,7 @@ mod tests {
     fn a_session_expires_at_the_inactivity_or_lifetime_limit() {
         let session = Record {
             digest:  [0; 32],
-            user:    1,
+            user:    user(1),
             device:  1,
             peer:    1,
             created: 1000,
@@ -449,14 +454,14 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        let (cookie, issued) = sessions.issue(100, 7, 1).unwrap();
-        let (other, _) = sessions.issue(100, 8, 1).unwrap();
+        let (cookie, issued) = sessions.issue(100, user(7), 1).unwrap();
+        let (other, _) = sessions.issue(100, user(8), 1).unwrap();
         assert_ne!(cookie, other);
         assert_eq!(sessions.by_digest.len(), 2);
 
         let seen =
             sessions.authenticate(150, &cookie, INACTIVITY_SECONDS, LIFETIME_SECONDS).unwrap();
-        assert_eq!((seen.user, seen.device, seen.peer, seen.seen), (7, 1, issued.peer, 150));
+        assert_eq!((seen.user, seen.device, seen.peer, seen.seen), (user(7), 1, issued.peer, 150));
         assert_eq!(
             sessions.authenticate(150, &[0u8; 32], INACTIVITY_SECONDS, LIFETIME_SECONDS),
             None
@@ -479,9 +484,9 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        let (fresh, _) = sessions.issue(1000, 1, 1).unwrap();
-        let (idle, _) = sessions.issue(1000, 1, 2).unwrap();
-        let (old, _) = sessions.issue(1000, 2, 1).unwrap();
+        let (fresh, _) = sessions.issue(1000, user(1), 1).unwrap();
+        let (idle, _) = sessions.issue(1000, user(1), 2).unwrap();
+        let (old, _) = sessions.issue(1000, user(2), 1).unwrap();
         sessions.save().unwrap();
 
         let mut reopened = Session::new(
@@ -544,10 +549,10 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        let (a, _) = sessions.issue(1, 5, 1).unwrap();
-        let (b, _) = sessions.issue(1, 5, 2).unwrap();
-        let (c, _) = sessions.issue(1, 6, 1).unwrap();
-        assert_eq!(sessions.revoke_user(5), 2);
+        let (a, _) = sessions.issue(1, user(5), 1).unwrap();
+        let (b, _) = sessions.issue(1, user(5), 2).unwrap();
+        let (c, _) = sessions.issue(1, user(6), 1).unwrap();
+        assert_eq!(sessions.revoke_user(&user(5)), 2);
         assert_eq!(sessions.authenticate(2, &a, INACTIVITY_SECONDS, LIFETIME_SECONDS), None);
         assert_eq!(sessions.authenticate(2, &b, INACTIVITY_SECONDS, LIFETIME_SECONDS), None);
         assert!(sessions.authenticate(2, &c, INACTIVITY_SECONDS, LIFETIME_SECONDS).is_some());

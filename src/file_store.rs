@@ -54,6 +54,7 @@ fn fletcher32(data: &[u8]) -> u32 {
 enum Operation {
     Set,
     Delete,
+    Commit,
 }
 
 /// One decoded record of the snapshot/log (layout in module docs).
@@ -70,6 +71,9 @@ impl LogRecord {
     fn delete(id: u32) -> Self {
         Self { operation: Operation::Delete, id, data: Vec::new() }
     }
+    pub(crate) fn commit() -> Self {
+        Self { operation: Operation::Commit, id: 0, data: Vec::new() }
+    }
 
     /// Serialize, trailing checksum included.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
@@ -78,6 +82,7 @@ impl LogRecord {
         header[0] = match self.operation {
             Operation::Set => 1,
             Operation::Delete => 2,
+            Operation::Commit => 3,
         };
         header[1..5].copy_from_slice(&self.id.to_le_bytes());
         header[5..9].copy_from_slice(&length.to_le_bytes());
@@ -100,6 +105,7 @@ impl LogRecord {
         let operation = match buffer[0] {
             1 => Operation::Set,
             2 => Operation::Delete,
+            3 => Operation::Commit,
             _ => return None,
         };
         let id = u32::from_le_bytes(buffer[1..5].try_into().unwrap());
@@ -119,29 +125,29 @@ impl LogRecord {
 }
 
 /// Replay `log` into `memory`, applying set/delete in order, and return the
-/// number of bytes consumed — the length of the maximal valid record prefix.
-/// Replay stops at the first undecodable record: a partially applied prefix
-/// is the accepted result, and everything past the returned offset is torn
-/// or corrupt garbage the caller may cut off.
+/// number of bytes consumed.
+/// Replay stops at the first undecodable record: everything past the
+/// returned offset is torn or corrupt garbage the caller may cut off.
 fn apply_log(memory: &mut BTreeMap<u32, Vec<u8>>, log: &[u8]) -> usize {
+    let mut committed = 0;
     let mut shift = 0;
-    while shift < log.len() {
-        match LogRecord::from_bytes(&log[shift..]) {
-            Some((record, consumed)) => {
-                match record.operation {
-                    Operation::Set => {
-                        memory.insert(record.id, record.data);
-                    }
-                    Operation::Delete => {
-                        memory.remove(&record.id);
-                    }
-                }
-                shift += consumed;
-            }
-            None => break, // torn or corrupt record — the valid log ends here
+    let mut batch = Vec::new();
+    while let Some((record, consumed)) = LogRecord::from_bytes(&log[shift..]) {
+        shift += consumed;
+        if record.operation != Operation::Commit {
+            batch.push(record);
+            continue;
         }
+        for LogRecord { operation, id, data } in batch.drain(..) {
+            if operation == Operation::Set {
+                memory.insert(id, data);
+            } else {
+                memory.remove(&id);
+            }
+        }
+        committed = shift;
     }
-    shift
+    committed
 }
 
 /// Rebuild the RAM index: replay the snapshot, then the log on top. Returns
@@ -255,7 +261,7 @@ impl File {
 /// assert_eq!(path.join('.').len(), PATH_LENGTH_MAX);
 /// assert_eq!(FilePath::split('.', &path.join('.')), Some(path));
 /// ```
-pub const PATH_LENGTH_MAX: usize = 64;
+pub const PATH_LENGTH_MAX: usize = 128;
 /// The longest name of a [`FilePath`], in bytes: [`PATH_LENGTH_MAX`] less
 /// the two `.`, the hexadecimal version and the longest extension.
 pub const NAME_LENGTH_MAX: usize = {
@@ -416,6 +422,9 @@ impl IdSet {
     fn clear(&mut self) {
         self.0.clear()
     }
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
     #[cfg(test)]
     fn len(&self) -> usize {
         self.0.len()
@@ -466,6 +475,10 @@ impl Index {
 
 #[cfg(test)]
 impl Index {
+    pub fn log_end(&self) -> usize {
+        self.log_end as usize
+    }
+
     pub fn count_pending(&self) -> usize {
         self.unsaved.len() + self.deleted.len()
     }
@@ -581,6 +594,22 @@ pub trait FileStore: Sized {
         let index = self.index_mut();
         index.next_id += 1;
         index.next_id
+    }
+
+    /// ```
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
+    /// store.set(1, b"v".to_vec());
+    /// assert!(!store.is_saved());
+    /// store.save()?;
+    /// assert!(store.is_saved());
+    /// store.delete(1);
+    /// assert!(!store.is_saved());
+    /// # Ok::<(), app::file_store::FileStoreError>(())
+    /// ```
+    fn is_saved(&self) -> bool {
+        let index = self.index();
+        index.unsaved.is_empty() && index.deleted.is_empty()
     }
 
     fn pending(&self) -> Vec<(u32, Option<Vec<u8>>)> {
@@ -701,6 +730,9 @@ pub trait FileStore: Sized {
         for &id in &deleted_ids {
             batch.extend_from_slice(&LogRecord::delete(id).to_bytes());
         }
+        if !batch.is_empty() {
+            batch.extend_from_slice(&LogRecord::commit().to_bytes());
+        }
         let log_end = index.log_end;
 
         // Precondition repair: anything past the flush-confirmed end is torn
@@ -807,10 +839,13 @@ pub trait FileStore: Sized {
         let log_end = self.index().log_end;
         let (committed, _) = build_memory(&snapshot_bytes, self.index().confirmed(&log_bytes)?);
 
-        let image: Vec<u8> = committed
+        let mut image: Vec<u8> = committed
             .iter()
             .flat_map(|(&id, data)| LogRecord::set(id, data.clone()).to_bytes())
             .collect();
+        if !image.is_empty() {
+            image.extend_from_slice(&LogRecord::commit().to_bytes());
+        }
 
         // 0. Precondition repair, as in `save`.
         if log_bytes.len() as u32 > log_end {
@@ -852,6 +887,26 @@ impl Clone for MemoryFile {
     fn clone(&self) -> Self {
         Self(self.0.clone(), Cell::new(false))
     }
+}
+
+#[cfg(test)]
+impl MemoryFile {
+    pub fn size(&self) -> usize {
+        self.0.borrow().bytes.len()
+    }
+
+    pub fn cut(&self, size: usize) {
+        self.0.borrow_mut().bytes.truncate(size);
+    }
+}
+
+#[cfg(test)]
+pub fn duplicate((snapshot, log): &(MemoryFile, MemoryFile)) -> (MemoryFile, MemoryFile) {
+    let copy = |file: &MemoryFile| {
+        let state = MemoryFileState { bytes: file.0.borrow().bytes.clone() };
+        MemoryFile(Rc::new(RefCell::new(state)), Cell::new(false))
+    };
+    (copy(snapshot), copy(log))
 }
 
 /// The files of `MemoryStore`, keyed by `FilePath::join('.')`. Stores opened
@@ -1040,6 +1095,7 @@ pub mod cases {
             match record.operation {
                 Operation::Set => state.insert(record.id, record.data.clone()),
                 Operation::Delete => state.remove(&record.id),
+                Operation::Commit => None,
             };
         }
     }
@@ -1049,6 +1105,7 @@ pub mod cases {
             match record.operation {
                 Operation::Set => store.set(record.id, record.data.clone()),
                 Operation::Delete => store.delete(record.id),
+                Operation::Commit => {}
             }
         }
     }
@@ -1340,20 +1397,15 @@ pub mod cases {
     impl Layout {
         /// States a reopen may legitimately show after a crash inside `method`.
         fn admit(&self, method: Method) -> Vec<BTreeMap<u32, Vec<u8>>> {
-            let prefixes = |records: &[LogRecord]| -> Vec<BTreeMap<u32, Vec<u8>>> {
-                (0..=records.len())
-                    .map(|keep| {
-                        let mut state = self.committed.clone();
-                        replay(&mut state, &records[..keep]);
-                        state
-                    })
-                    .collect()
+            let whole = |records: &[LogRecord]| {
+                let mut state = self.committed.clone();
+                replay(&mut state, records);
+                state
             };
-            // Atomicity is per record: any prefix of an unconfirmed batch may
-            // be visible, and the ghost may still be there if the cut never ran.
-            let mut allowed = prefixes(&self.ghost);
+            // The ghost may still be there if the cut never ran.
+            let mut allowed = vec![self.committed.clone(), whole(&self.ghost)];
             if matches!(method, Method::Save) {
-                allowed.extend(prefixes(&self.batch));
+                allowed.push(whole(&self.batch));
             }
             allowed
         }
@@ -1885,11 +1937,12 @@ mod memory_tests {
             handcraft_record(1, 42, b"hello")
         );
         assert_eq!(LogRecord::delete(7).to_bytes(), handcraft_record(2, 7, b""));
+        assert_eq!(LogRecord::commit().to_bytes(), handcraft_record(3, 0, b""));
     }
 
     #[test]
     fn records_with_unassigned_operations_are_rejected() {
-        for operation in [0u8, 3, 4, 0x80, 0xFF] {
+        for operation in [0u8, 4, 5, 0x80, 0xFF] {
             assert!(
                 LogRecord::from_bytes(&handcraft_record(operation, 0, b"")).is_none(),
                 "operation {operation}"
@@ -1919,31 +1972,32 @@ mod memory_tests {
 
     /// # replay
     #[test]
-    fn replay_keeps_every_record_before_the_first_damage() {
+    fn replay_keeps_every_batch_before_the_first_damage() {
         for seed in 0..300 {
             let mut rng = Rng::new(seed);
-            let snapshot_records = fuzz_records(&mut rng);
-            let log_records = fuzz_records(&mut rng);
+            let mut snapshot_records = fuzz_records(&mut rng);
+            snapshot_records.push(LogRecord::commit());
+            let batches: Vec<Vec<LogRecord>> = (0..rng.below(4))
+                .map(|_| {
+                    let mut batch = fuzz_records(&mut rng);
+                    batch.push(LogRecord::commit());
+                    batch
+                })
+                .collect();
             let snapshot_bytes = encode(&snapshot_records);
-            let log = encode(&log_records);
+            let mut log = Vec::new();
             let mut ends = Vec::new();
-            let mut end = 0;
-            for record in &log_records {
-                end += record.to_bytes().len();
-                ends.push(end);
+            for batch in &batches {
+                log.extend(encode(batch));
+                ends.push(log.len());
             }
             let expect = |complete: usize| {
                 let mut state = BTreeMap::new();
                 replay(&mut state, &snapshot_records);
-                replay(&mut state, &log_records[..complete]);
+                batches[..complete].iter().for_each(|batch| replay(&mut state, batch));
                 (state, if complete == 0 { 0 } else { ends[complete - 1] })
             };
 
-            assert_eq!(
-                build_memory(&snapshot_bytes, &log),
-                expect(log_records.len()),
-                "seed {seed}"
-            );
             for cut in 0..=log.len() {
                 let complete = ends.iter().filter(|&&end| end <= cut).count();
                 assert_eq!(

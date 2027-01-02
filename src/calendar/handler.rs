@@ -7,7 +7,6 @@ use alloc::{
 };
 use core::{
     cell::RefCell,
-    mem::replace,
     option::Option::{self, None, Some},
     primitive::{f64, i32, i64, u32, u64, usize},
     result::Result::Ok,
@@ -19,26 +18,24 @@ use rectgrid::{
 };
 
 use crate::{
-    ColorScheme, Decimal, Error, Language, VERSION,
+    ColorScheme, Decimal, Language, VERSION,
     bit::Zero,
     calendar::{
-        self, CalendarError, Entry, HOUR_MINUTE, Kind, MONTH_DAY,
+        self, Entry, HOUR_MINUTE, Kind, MONTH_DAY,
         appointment::{Appointment, Cell, Parent, Tag},
         grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, draw_box, lane_box, lanes, span},
         import::{self, ImportError, Imported},
-        page::{Dialog, Header, Page, StepButton, SurfaceList},
+        page::{Header, Page, StepButton, SurfaceList},
     },
     event::{
-        self, Event, FileEvent, Handler as _, Keyring, file,
+        Event,
         gesture::{Gesture, Pointer},
-        store::{self, Persistence},
+        store,
     },
     file_store::{self, FileStore, Opened},
+    handler::{self, Handler as _, Notice},
     host::{Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit},
-    object::{
-        self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
-        ToastPart, identify, new_identifier,
-    },
+    object::{self, Authentication, Content, Identifier, List, Record, identify, new_identifier},
     parse, stringify,
     time::{
         self, Format, Length, Stamp, Unit as TimeUnit, Zone, add, diff, display,
@@ -47,6 +44,7 @@ use crate::{
 };
 
 const AXIS_ELEMENT_MAX_COUNTS: [u16; 2] = [7, 4];
+const OPTION_MAX_COUNT: u16 = 4;
 const DAY_LIST: List = List::new(|n| Page::Day(n).to_dom(), AXIS_ELEMENT_MAX_COUNTS[0]);
 const LOCATION_LIST: List = List::new(
     |n| Page::Location(n).to_dom(),
@@ -65,7 +63,6 @@ const ZOOM_MAX: f64 = 3.0;
 const COLUMN_MIN_IN_REM: f64 = 5.0;
 const AXIS_IN_REM: f64 = 4.0;
 const HEAD_IN_REM: f64 = 5.0;
-const UNREADABLE: &str = "データを読み込めませんでした";
 
 struct RowInRem(f64);
 
@@ -80,6 +77,14 @@ impl Decimal for RowInRem {
 }
 
 impl Content for Entry {
+    fn title(&self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Existing(_), _) => "",
+            (Self::New(_), Language::En(_)) => "New",
+            (Self::New(_), Language::Ja) => "新規",
+        }
+    }
+
     fn display(&self, language: Language) -> &'static str {
         match language {
             Language::En(_) => "Save",
@@ -87,8 +92,8 @@ impl Content for Entry {
         }
     }
 
-    fn reveal(&self) -> Vec<Command> {
-        let mut commands = Appointment::reveal::<{ Dialog::List.number()[0] }>();
+    fn reveal(&self, language: Language) -> Vec<Command> {
+        let mut commands = Appointment::reveal(language);
         commands.push(if matches!(self, Self::New(_)) {
             Command::SetAttribute {
                 id:        Page::Delete.to_dom(),
@@ -109,24 +114,15 @@ impl Content for Entry {
     }
 
     fn conceal() -> Vec<Command> {
-        let mut commands = Vec::from([
-            Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
-            Command::SetText { id: Page::Message.to_dom(), value: String::new() },
-        ]);
-        commands.extend(Appointment::conceal::<{ Dialog::List.number()[0] }>());
-        commands.push(Command::SetAttribute {
-            id:        Page::Delete.to_dom(),
-            attribute: Attribute::Hidden,
-            value:     String::new(),
-        });
-        commands.push(Command::SetAttribute {
-            id:        Page::Delete.to_dom(),
-            attribute: Attribute::Disabled,
-            value:     String::new(),
-        });
+        let mut commands = Appointment::conceal();
+        commands.extend([Attribute::Hidden, Attribute::Disabled].map(|attribute| {
+            Command::SetAttribute { id: Page::Delete.to_dom(), attribute, value: String::new() }
+        }));
         commands
     }
 }
+
+type State<S> = handler::State<S, Kind, Page, Entry>;
 
 type Corner = [Option<bool>; 2];
 
@@ -182,97 +178,77 @@ struct Card {
 }
 
 pub struct Handler<S: FileStore> {
+    pub(crate) state:     State<S>,
     axis:                 Axis,
     clock:                Clock,
     locations:            u16,
-    pub now_in_ms:        u64,
     today:                Stamp,
     base:                 Stamp,
     placed:               RefCell<Vec<Placed>>,
     bands:                RefCell<Vec<Band>>,
-    dialog: Option<
-        object::Dialog<
-            Entry,
-            { Dialog::Authentication.number()[0] },
-            { Dialog::Submit.number()[0] },
-            { Dialog::Cancel.number()[0] },
-        >,
-    >,
-    keyring:              Keyring,
     create:               Option<CreateDrag>,
     row_in_rem:           f64,
     drag:                 Option<Drag>,
-    preservation:         Preservation<{ Header::Preservation.number()[0] }>,
-    store:                Option<S>,
-    attached:             bool,
-    lost:                 Vec<(u32, Option<Vec<u8>>)>,
-    startup:              Vec<Error>,
-    store_identifier:     file_store::Identifier,
-    read:                 file::Read,
-    toast:                Toast,
     viewport_width_in_px: f64,
     rem_in_px:            f64,
     scroll_x_in_px:       f64,
-    language:             Language,
     color_scheme:         ColorScheme,
     rectgrid:             RectGrid<2>,
 }
 
 impl<S: FileStore> Handler<S> {
     pub fn attach(&mut self, store: S) {
-        self.store = Some(store);
+        self.state.store = Some(store);
+        self.fit_locations();
+    }
+
+    fn fit_locations(&mut self) {
         self.locations = self.count_locations();
         self.fit_rectgrid();
     }
 
     pub(crate) fn appointment_ids(&self) -> Vec<u32> {
-        self.store
+        self.state
+            .store
             .as_ref()
             .map(|store| store::ids::<Appointment>(store).collect())
             .unwrap_or_default()
     }
 
     fn appointment(&self, id: u32) -> Option<Record<Appointment>> {
-        self.store.as_ref()?.decode(id)
+        self.state.store.as_ref()?.decode(id)
     }
 
     fn tags(&self, parent: Parent) -> Vec<Record<Tag>> {
-        self.store.as_ref().map(|store| calendar::tags(store, parent)).unwrap_or_default()
+        self.state.store.as_ref().map(|store| calendar::tags(store, parent)).unwrap_or_default()
     }
 
     pub(crate) fn loaded(&self) -> bool {
-        self.store.as_ref().is_some_and(|store| store.range(0, u32::MAX).next().is_some())
+        self.state.store.as_ref().is_some_and(|store| {
+            store.range(0, u32::MAX).any(|(_, bytes)| {
+                Record::<Tag>::matches(bytes) || Record::<Appointment>::matches(bytes)
+            })
+        })
     }
 
     pub fn new(viewport_width_in_px: f64, today: Stamp, rem_in_px: f64) -> Self {
         let axis = Axis::Day(Day::Week);
         let column_in_px = column_in_px(viewport_width_in_px, 0, rem_in_px);
         Self {
+            state: State::new(STORE_IDENTIFIER, 0),
             axis,
             clock: CLOCK,
             locations: 0,
-            now_in_ms: 0,
             today,
             base: today,
             placed: RefCell::new(Vec::new()),
             bands: RefCell::new(Vec::new()),
-            dialog: None,
-            keyring: Keyring::LOCKED,
             create: None,
             row_in_rem: ROW_IN_REM,
             drag: None,
-            preservation: Preservation::new(Persistence::Stored),
-            store: None,
-            attached: false,
-            lost: Vec::new(),
-            startup: Vec::new(),
-            store_identifier: STORE_IDENTIFIER,
-            read: file::Read::NONE,
-            toast: Toast::ZERO,
             viewport_width_in_px,
             rem_in_px,
             scroll_x_in_px: 0.0,
-            language: Language::Ja,
             color_scheme: ColorScheme::Light,
             rectgrid: RectGrid::new(
                 [Px::new(0.0), Px::new(0.0)],
@@ -476,7 +452,7 @@ impl<S: FileStore> Handler<S> {
         };
         if let Some(appointment) = changed {
             self.persist(drag.id, appointment);
-            commands.extend(self.mark_dirty());
+            commands.extend(self.state.mark_unsaved());
         }
         commands.extend(self.card_commands());
         commands
@@ -496,30 +472,21 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn form_commands(
-        &mut self,
-        entry: Entry,
-        heading: &str,
-        draft: &Appointment,
-        cell: usize,
-    ) -> Vec<Command> {
+    fn form_commands(&mut self, entry: Entry, draft: &Appointment, cell: usize) -> Vec<Command> {
         if !self.loaded() {
             return vec![];
         }
-        let mut commands = vec![
-            Command::SetText { id: Page::Heading.to_dom(), value: String::from(heading) },
-            Command::SetText { id: Page::Message.to_dom(), value: String::new() },
-        ];
-        commands.extend(draft.draw_form::<{ Dialog::List.number()[0] }>(
+        let dialog = object::Dialog::Entry(entry);
+        let mut commands = dialog.draw(self.state.language);
+        commands.extend(draft.draw_form(
             cell,
             &self.tags(Parent::Location),
             &self.tags(Parent::Status),
             &self.tags(Parent::Type),
-            self.language,
+            self.state.language,
         ));
-        let dialog = object::Dialog::Entry(entry);
-        commands.extend(dialog.show(self.language));
-        self.dialog = Some(dialog);
+        commands.push(Command::ShowModal { id: Page::Dialog.to_dom() });
+        self.state.dialog = Some(dialog);
         commands
     }
 
@@ -627,7 +594,7 @@ impl<S: FileStore> Handler<S> {
         let types: Vec<Identifier> = types.first().map(|t| t.head.get()).into_iter().collect();
         let status = statuses.first().map_or(Identifier::ZERO, |t| t.head.get());
         let draft = Appointment::new(&[cell], start, end, "", &types, status, "");
-        self.form_commands(Entry::New(cells), "新規", &draft, 0)
+        self.form_commands(Entry::New(cells), &draft, 0)
     }
 
     fn create_commands(&mut self, origin: &ElementEvent) -> Vec<Command> {
@@ -692,31 +659,22 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         }
         let cell = if cell < entry.cells.len() { cell } else { 0 };
-        self.form_commands(Entry::Existing(id), "", &entry, cell)
+        self.form_commands(Entry::Existing(id), &entry, cell)
     }
 
     fn delete_commands(&mut self) -> Vec<Command> {
-        let Some(object::Dialog::Entry(Entry::Existing(id))) = self.dialog else {
+        let Some(object::Dialog::Entry(Entry::Existing(id))) = self.state.dialog else {
             return vec![];
         };
         if self.appointment(id).is_none() {
             return vec![];
         }
-        let Some(store) = self.store.as_mut() else {
+        let Some(store) = self.state.store.as_mut() else {
             return vec![];
         };
         store.delete(id);
-        let mut commands = Vec::new();
-        commands.extend(self.mark_dirty());
-        commands.extend(self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default());
-        commands.extend(self.card_commands());
-        commands
-    }
-
-    fn unlock_commands(&mut self) -> Vec<Command> {
-        let dialog = object::Dialog::Authentication;
-        let commands = dialog.show(self.language);
-        self.dialog = Some(dialog);
+        let mut commands = self.state.mark_unsaved();
+        commands.extend(self.state.hide());
         commands
     }
 
@@ -725,7 +683,7 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
-        let Some(object::Dialog::Entry(entry)) = self.dialog.clone() else {
+        let Some(object::Dialog::Entry(entry)) = self.state.dialog.clone() else {
             return vec![];
         };
         if !self.loaded() {
@@ -744,10 +702,8 @@ impl<S: FileStore> Handler<S> {
         match self.apply_form(entry, draft) {
             Ok((id, appointment)) => {
                 self.persist(id, appointment);
-                let mut commands = Vec::new();
-                commands.extend(self.mark_dirty());
-                commands.extend(self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default());
-                commands.extend(self.loaded_commands());
+                let mut commands = self.state.mark_unsaved();
+                commands.extend(self.state.hide());
                 commands
             }
             Err(message) => Self::reject(message),
@@ -764,11 +720,11 @@ impl<S: FileStore> Handler<S> {
             Entry::New(cells) => {
                 let mut appointment = Appointment { cells, ..draft.clone() };
                 appointment.edit(draft, &locations)?;
-                let store = self.store.as_mut().ok_or("データがありません")?;
+                let store = self.state.store.as_mut().ok_or("データがありません")?;
                 let id = store.issue_id();
                 let mut entry = Record::new(appointment);
-                entry.head.stamp(self.now_in_ms);
-                entry.head.set(new_identifier(self.now_in_ms));
+                entry.head.stamp(self.state.now_in_ms);
+                entry.head.set(new_identifier(self.state.now_in_ms));
                 Ok((id, entry))
             }
             Entry::Existing(id) => {
@@ -889,34 +845,6 @@ impl<S: FileStore> Handler<S> {
         self.base
     }
 
-    fn click_control(&mut self, page: Page) -> (Vec<Event>, Vec<Command>) {
-        match page {
-            Page::Step(button) => {
-                self.base = match button {
-                    StepButton::Today => self.today,
-                    _ => {
-                        shift(self.base, TimeUnit::Day, self.step_days(button)).unwrap_or(self.base)
-                    }
-                };
-                (vec![], self.date_commands())
-            }
-            Page::Toast(ToastPart::Slot(n)) => (vec![], vec![Toast::hide(n)]),
-            Page::LanguageOption(l) => {
-                self.language = l;
-                let mut commands = self.date_commands();
-                commands.extend(self.header_commands());
-                commands.push(object::Language::<
-                    { Header::Language.number()[0] },
-                    { Header::Language.number()[1] },
-                >::draw(l));
-                (vec![], commands)
-            }
-            Page::Delete => (vec![], self.delete_commands()),
-            Page::Reload => self.discard_commands(),
-            _ => (vec![], vec![]),
-        }
-    }
-
     fn step_days(&self, button: StepButton) -> i64 {
         let (unit, page) = if self.month() {
             (i64::from(Day::Week.days()), i64::from(Month::days()))
@@ -940,26 +868,22 @@ impl<S: FileStore> Handler<S> {
         )
     }
 
-    fn loaded_commands(&self) -> Vec<Command> {
-        let mut commands = self.option_commands();
-        commands.extend(self.band_commands());
-        commands.extend(self.card_commands());
-        commands
-    }
-
     fn option_commands(&self) -> Vec<Command> {
-        if !self.loaded() {
-            return vec![];
+        let mut commands = Vec::new();
+        for parent in [Parent::Status, Parent::Type, Parent::Location] {
+            let tags = self.tags(parent);
+            for (tag, n) in tags.iter().zip(1..=OPTION_MAX_COUNT) {
+                commands.extend(Tag::draw_option(n, tag));
+            }
+            commands.extend((1..=OPTION_MAX_COUNT).skip(tags.len()).map(|n| {
+                Command::SetAttribute {
+                    id:        Tag::to_option(parent, n),
+                    attribute: Attribute::Hidden,
+                    value:     String::new(),
+                }
+            }));
         }
-        [
-            (Parent::Status, usize::MAX),
-            (Parent::Type, usize::MAX),
-            (Parent::Location, usize::from(AXIS_ELEMENT_MAX_COUNTS[1])),
-        ]
-        .into_iter()
-        .flat_map(|(parent, count)| self.tags(parent).into_iter().take(count).zip(1u16..))
-        .flat_map(|(tag, n)| Tag::draw_option::<{ Dialog::List.number()[0] }>(n, &tag))
-        .collect()
+        commands
     }
 
     fn visible_cards(&self, entries: &BTreeMap<u32, Record<Appointment>>) -> Vec<Card> {
@@ -1094,7 +1018,7 @@ impl<S: FileStore> Handler<S> {
             } else {
                 (TimeUnit::Day, TimeUnit::Day)
             };
-            let label = display(day, self.language, scope, Format::WithoutYoubi);
+            let label = display(day, self.state.language, scope, Format::WithoutYoubi);
             let current = day == self.today;
             commands.push(Command::SetText { id: Page::BandLabel(n).to_dom(), value: label });
             commands.push(if current {
@@ -1136,6 +1060,7 @@ impl<S: FileStore> Handler<S> {
             .filter_map(|id| Some((id, self.appointment(id)?)))
             .collect();
         let (statuses, types) = (self.tags(Parent::Status), self.tags(Parent::Type));
+        let subjects = self.state.subjects();
         let cards =
             if self.month() { self.month_cards(&entries) } else { self.visible_cards(&entries) };
         let rem = |length: Px| length.get() / self.rem_in_px;
@@ -1161,7 +1086,8 @@ impl<S: FileStore> Handler<S> {
                 ([rem(x), rem(y)], [rem(width), rem(height)]),
                 &statuses,
                 &types,
-                self.language,
+                subjects.contains(&card.id),
+                self.state.language,
             ));
         }
         let shown = self.placed.borrow().len() as u16;
@@ -1176,71 +1102,11 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn mark_dirty(&mut self) -> Vec<Command> {
-        if self.preservation.saved() {
-            self.preservation.mark(Persistence::Unsaved)
-        } else {
-            vec![]
-        }
-    }
-
     fn persist(&mut self, id: u32, mut entry: Record<Appointment>) {
-        if let Some(store) = self.store.as_mut() {
-            entry.head.touch(self.now_in_ms);
+        if let Some(store) = self.state.store.as_mut() {
+            entry.head.touch(self.state.now_in_ms);
             store.encode(id, &entry);
         }
-    }
-
-    fn save_commands(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let Some(store) = self.store.as_mut() else {
-            return (vec![], vec![]);
-        };
-        if let Err(error) = store.save() {
-            let (events, mut commands) = store::failed(self.store_identifier, error);
-            commands.extend(self.preservation.mark(Persistence::Unsaved));
-            return (events, commands);
-        }
-        (vec![], self.preservation.mark(Persistence::Stored))
-    }
-
-    pub fn discard_commands(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let Some(store) = self.store.as_mut() else {
-            return (vec![], vec![]);
-        };
-        if let Err(error) = store.discard() {
-            return store::failed(self.store_identifier, error);
-        }
-        let locations = self.count_locations();
-        let mut commands = Vec::new();
-        if locations != self.locations {
-            self.locations = locations;
-            self.fit_rectgrid();
-            commands.extend(self.draw_locations());
-        }
-        commands.extend(self.band_commands());
-        commands.extend(self.card_commands());
-        commands.extend(self.preservation.mark(Persistence::Stored));
-        (vec![], commands)
-    }
-
-    pub fn dirty(&self) -> bool {
-        !self.preservation.saved()
-    }
-
-    fn attachment_commands(&self) -> Vec<Command> {
-        let controls = [Page::Import.to_dom(), Page::Reload.to_dom()];
-        let mut commands = self.preservation.draw();
-        if self.store.is_some() {
-            commands.extend(
-                controls.map(|id| Command::RemoveAttribute { id, attribute: Attribute::Disabled }),
-            );
-        } else {
-            let preservation = Preservation::<{ Header::Preservation.number()[0] }>::to_dom();
-            commands.extend([preservation].into_iter().chain(controls).map(|id| {
-                Command::SetAttribute { id, attribute: Attribute::Disabled, value: String::new() }
-            }));
-        }
-        commands
     }
 
     fn header_commands(&self) -> Vec<Command> {
@@ -1248,18 +1114,18 @@ impl<S: FileStore> Handler<S> {
             .iter()
             .map(|&axis| Command::SetText {
                 id:    Page::AxisName(axis).to_dom(),
-                value: axis.display(self.language).into(),
+                value: axis.display(self.state.language).into(),
             })
             .collect();
         let today = Page::Step(StepButton::Today);
         commands.extend(
             today
-                .display(self.language)
+                .display(self.state.language)
                 .map(|value| Command::SetText { id: today.to_dom(), value: value.into() }),
         );
         commands.extend(Authentication::list().iter().map(|&authentication| Command::SetText {
-            id:    authentication.to_name::<{ Dialog::Authentication.number()[0] }>(),
-            value: authentication.display(self.language).into(),
+            id:    authentication.to_name(),
+            value: authentication.display(self.state.language).into(),
         }));
         commands
     }
@@ -1283,16 +1149,20 @@ impl<S: FileStore> Handler<S> {
                     String::new,
                     |day| {
                         if self.month() {
-                            String::from(youbi(day).display(self.language))
+                            String::from(youbi(day).display(self.state.language))
                         } else {
-                            display(day, self.language, MONTH_DAY, Format::WithYoubi)
+                            display(day, self.state.language, MONTH_DAY, Format::WithYoubi)
                         }
                     },
                 ),
             })
             .collect();
-        let value =
-            display(first, self.language, (TimeUnit::Day, TimeUnit::Day), Format::WithoutYoubi);
+        let value = display(
+            first,
+            self.state.language,
+            (TimeUnit::Day, TimeUnit::Day),
+            Format::WithoutYoubi,
+        );
         commands.push(Command::SetText { id: Page::Title.to_dom(), value });
         if self.month() {
             commands.extend(self.axis_commands());
@@ -1388,7 +1258,7 @@ impl<S: FileStore> Handler<S> {
                 match Month::locate([0, row as i32]) {
                     Some((day, None)) => add(first, Length::new(TimeUnit::Day, u64::from(day)))
                         .map_or_else(String::new, |day| {
-                            display(day, self.language, MONTH_DAY, Format::WithoutYoubi)
+                            display(day, self.state.language, MONTH_DAY, Format::WithoutYoubi)
                         }),
                     _ => String::new(),
                 }
@@ -1397,7 +1267,7 @@ impl<S: FileStore> Handler<S> {
                     .time(f64::from(row))
                     .and_then(|time| add(first, time))
                     .map_or_else(String::new, |stamp| {
-                        display(stamp, self.language, HOUR_MINUTE, Format::Iso)
+                        display(stamp, self.state.language, HOUR_MINUTE, Format::Iso)
                     })
             };
             for side in 1..=2 {
@@ -1466,6 +1336,33 @@ impl<S: FileStore> Handler<S> {
 }
 
 impl<S: FileStore> Handler<S> {
+    fn click_control(&mut self, page: Page) -> (Vec<Event>, Vec<Command>) {
+        match page {
+            Page::Step(button) => {
+                self.base = match button {
+                    StepButton::Today => self.today,
+                    _ => {
+                        shift(self.base, TimeUnit::Day, self.step_days(button)).unwrap_or(self.base)
+                    }
+                };
+                (vec![], self.date_commands())
+            }
+            Page::LanguageOption(l) => {
+                self.state.language = l;
+                self.state.mark_stale();
+                let mut commands = self.date_commands();
+                commands.extend(self.header_commands());
+                commands.push(object::Language::<
+                    { Header::Language.number()[0] },
+                    { Header::Language.number()[1] },
+                >::draw(l));
+                (vec![], commands)
+            }
+            Page::Delete => (vec![], self.delete_commands()),
+            _ => (vec![], vec![]),
+        }
+    }
+
     pub(super) fn set_imported(store: &mut S, mut imported: Imported) -> Result<bool, ImportError> {
         let tags = imported.tags.iter().map(|t| (t.head.get::<Identifier>(), Some(t.parent)));
         let appointments = imported.appointments.iter().map(|a| (a.head.get::<Identifier>(), None));
@@ -1481,7 +1378,7 @@ impl<S: FileStore> Handler<S> {
                     parse::<Record<Tag>>(bytes).is_none_or(|present| present.parent == parent)
                 }),
                 Kind::Appointment => schema.is_none(),
-                Kind::Other => true,
+                Kind::Other | Kind::TagConflict | Kind::AppointmentConflict => true,
             };
             if !agrees {
                 return Err(ImportError::Value {
@@ -1494,54 +1391,48 @@ impl<S: FileStore> Handler<S> {
         let appointments = Self::set(store, &mut imported.appointments);
         Ok(tags || appointments)
     }
-
-    fn import_commands(&mut self, body: &[u8]) -> Result<Vec<Command>, ImportError> {
-        let Some(store) = self.store.as_mut() else {
-            return Ok(vec![]);
-        };
-        if Self::set_imported(store, import::import(body, self.now_in_ms)?)? {
-            Ok(self.preservation.mark(Persistence::Unsaved))
-        } else {
-            Ok(vec![])
-        }
-    }
-
-    fn toggle_lock(&mut self) -> Vec<Command> {
-        if self.keyring.is_unlocked() {
-            let mut commands = self.lock();
-            commands.push(self.draw_lock());
-            commands
-        } else {
-            let mut commands = vec![self.draw_lock()];
-            commands.extend(self.unlock_commands());
-            commands
-        }
-    }
-
-    fn draw_lock(&self) -> Command {
-        let id = Page::Unlock.to_dom();
-        if self.keyring.is_unlocked() {
-            Command::SetAttribute { id, attribute: Attribute::Checked, value: String::new() }
-        } else {
-            Command::RemoveAttribute { id, attribute: Attribute::Checked }
-        }
-    }
-
-    fn submit_unlock(&mut self, value: &str) -> Vec<Command> {
-        let unlocked = match self.unlock(&Form::from(value)) {
-            Ok(unlocked) => unlocked,
-            Err(error) => return vec![Command::Error { error }],
-        };
-        let mut commands = self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default();
-        commands.push(self.draw_lock());
-        commands.extend(unlocked);
-        commands
-    }
 }
 
-impl<S: FileStore> event::Handler for Handler<S> {
+impl<S: FileStore> handler::Handler for Handler<S> {
+    type Entry = Entry;
+    type Kind = Kind;
+    type Page = Page;
     type Store = S;
     const IDENTIFIER: file_store::Identifier = STORE_IDENTIFIER;
+
+    fn state(&mut self) -> &mut State<S> {
+        &mut self.state
+    }
+
+    fn editing(&self) -> bool {
+        self.drag.is_some() || self.create.is_some()
+    }
+
+    fn redraw(&mut self) -> Vec<Command> {
+        self.fit_locations();
+        let mut commands = self.draw_records();
+        commands.extend(self.option_commands());
+        commands
+    }
+
+    fn import(&mut self, body: &[u8]) -> Vec<Command> {
+        let Some(store) = self.state.store.as_mut() else {
+            return vec![];
+        };
+        let set = import::import(body, self.state.now_in_ms)
+            .and_then(|imported| Self::set_imported(store, imported));
+        match set {
+            Ok(true) => self.state.mark_unsaved(),
+            Ok(false) => vec![],
+            Err(ImportError::Value { .. }) => self.state.notify(Notice::Invalid),
+            Err(
+                ImportError::Json(_)
+                | ImportError::Root
+                | ImportError::Missing(_)
+                | ImportError::Shape(_),
+            ) => self.state.notify(Notice::Unreadable),
+        }
+    }
 
     fn ready(
         identifier: file_store::Identifier,
@@ -1566,27 +1457,16 @@ impl<S: FileStore> event::Handler for Handler<S> {
         today.set(time::Centisecond::ZERO);
         today.set(time::IsUtc::ZERO);
         let mut handler = Self::new(viewport_width_in_px, today, rem_in_px);
-        handler.now_in_ms = now_in_ms;
+        handler.state.now_in_ms = now_in_ms;
         handler.color_scheme = color_scheme;
-        handler.store_identifier = identifier;
-        match opened.and_then(S::new) {
-            Ok(opened) => handler.attach(opened),
-            Err(error) => handler.startup.push(Error::FileStore(error)),
-        }
+        handler.state.open(identifier, opened);
+        handler.fit_locations();
         handler
-    }
-
-    fn close(&self) -> Vec<Command> {
-        if let Some(store) = &self.store {
-            store.close();
-        }
-        vec![]
     }
 
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
         let mut commands = self.draw_frame();
         commands.extend(self.header_commands());
-        commands.push(self.draw_lock());
         commands.extend(object::Appearance::<
             { Header::Appearance.number()[0] },
             { Header::Appearance.number()[1] },
@@ -1595,15 +1475,14 @@ impl<S: FileStore> event::Handler for Handler<S> {
             object::Language::<
                 { Header::Language.number()[0] },
                 { Header::Language.number()[1] },
-            >::draw(self.language),
+            >::draw(self.state.language),
         );
         commands.extend(object::Language::<
             { Header::Language.number()[0] },
             { Header::Language.number()[1] },
         >::draw_options());
-        let (events, occupancy) = store::startup(self.store_identifier, &self.startup);
-        commands.extend(occupancy);
-        commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
+        let (events, started) = self.state.initial_draw();
+        commands.extend(started);
         commands.push(Command::RemoveAttribute {
             id:        Page::Body.to_dom(),
             attribute: Attribute::Hidden,
@@ -1612,20 +1491,17 @@ impl<S: FileStore> event::Handler for Handler<S> {
     }
 
     fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>) {
+        let editing = self.editing();
+        if let Some(output) = self.state.process_element(event, editing) {
+            return output;
+        }
         let page = Page::from_dom(&event.id);
         match event.event_type {
             EventType::Click => page.map_or((vec![], vec![]), |page| self.click_control(page)),
             EventType::ContextMenu => (vec![], vec![]),
             EventType::Input if page == Some(Page::Zoom) => (vec![], self.zoom(&event.value)),
-            EventType::Change
-                if event.id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
-            {
-                self.save_commands()
-            }
             EventType::Change => match page {
                 Some(Page::Axis(axis)) => (vec![], self.change_axis(axis)),
-                Some(Page::Import) => (vec![], vec![self.read.start(Page::Import.to_dom())]),
-                Some(Page::Unlock) => (vec![], self.toggle_lock()),
                 Some(Page::AppearanceOption(c)) => {
                     self.color_scheme = c;
                     (
@@ -1638,13 +1514,7 @@ impl<S: FileStore> event::Handler for Handler<S> {
                 }
                 _ => (vec![], vec![]),
             },
-            EventType::Close if page == Some(Page::Dialog) => {
-                (vec![], self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default())
-            }
-            EventType::Submit if page == Some(Page::Form) => match self.dialog {
-                Some(object::Dialog::Authentication) => (vec![], self.submit_unlock(&event.value)),
-                _ => (vec![], self.submit(&event.value)),
-            },
+            EventType::Submit if page == Some(Page::Form) => (vec![], self.submit(&event.value)),
             EventType::Scroll => {
                 if page == Some(Page::Surface) {
                     self.scroll_x_in_px = event.client_x;
@@ -1692,71 +1562,6 @@ impl<S: FileStore> event::Handler for Handler<S> {
         commands.extend(self.card_commands());
         (vec![], commands)
     }
-
-    fn process_file(&mut self, request: u32, event: FileEvent) -> (Vec<Event>, Vec<Command>) {
-        let bytes = match self.read.process(Page::Import.to_dom(), request, event) {
-            file::Progress::Pending(commands) => return (vec![], commands),
-            file::Progress::Complete(bytes) => bytes,
-            file::Progress::Unreadable => return (vec![], self.toast.show(UNREADABLE)),
-        };
-        let mut commands = match self.import_commands(&bytes) {
-            Ok(commands) => commands,
-            Err(error) => {
-                let notice = match error {
-                    ImportError::Json(_)
-                    | ImportError::Root
-                    | ImportError::Missing(_)
-                    | ImportError::Shape(_) => UNREADABLE,
-                    ImportError::Value { .. } => "データに不正な値があります",
-                };
-                return (vec![], self.toast.show(notice));
-            }
-        };
-        self.locations = self.count_locations();
-        self.fit_rectgrid();
-        commands.extend(self.draw_records());
-        commands.extend(self.option_commands());
-        (vec![], commands)
-    }
-
-    fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
-        self.lost = store::lost(&mut self.store);
-        (vec![], self.attachment_commands())
-    }
-
-    fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>) {
-        let opened = store::opened(self.store_identifier, &mut self.store, &mut self.lost, opened);
-        if !self.attached
-            && let Some(store) = self.store.take()
-        {
-            self.attach(store);
-        }
-        opened
-    }
-
-    fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let mut commands = self.attachment_commands();
-        if replace(&mut self.attached, true) {
-            return (vec![], commands);
-        }
-        let Some(checked) = self.store.as_ref().map(calendar::check) else {
-            return (vec![], commands);
-        };
-        if self.loaded() {
-            commands.extend(self.draw_records());
-        }
-        commands.extend(match checked {
-            Err(CalendarError::Kind(_) | CalendarError::Object(_)) => {
-                self.toast.show("保存データが壊れています")
-            }
-            Ok(()) => self.option_commands(),
-        });
-        (vec![], commands)
-    }
-
-    fn keyring(&mut self) -> &mut Keyring {
-        &mut self.keyring
-    }
 }
 
 fn column_in_px(viewport_width_in_px: f64, columns: u16, rem_in_px: f64) -> f64 {
@@ -1777,6 +1582,9 @@ fn corner_cursor(corner: Corner) -> Option<Keyword> {
     }
 }
 
+#[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
+mod simulation;
+
 #[cfg(test)]
 mod tests {
     use alloc::{format, vec::Vec};
@@ -1784,13 +1592,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        En, Rng,
+        En, Error, Rng,
         calendar::{
             YEAR_DAY,
             appointment::{CardPart, Field, Spatial},
             tests::sample,
         },
-        event::gesture::Thresholds,
+        event::{FileEvent, gesture::Thresholds},
         file_store::{FileStoreError, MemoryFile, MemoryRoot, MemoryStore, cases::FaultInjector},
         host::{Flags, FnName, KeyName, dom::Id, states},
         object::{Created, Modified},
@@ -1799,7 +1607,6 @@ mod tests {
 
     const CARD: u16 = SurfaceList::Card.number()[0];
     const LOCATION: u16 = SurfaceList::Location.number()[0];
-    const LIST: u16 = Dialog::List.number()[0];
     const VIEWPORT: f64 = 1500.0;
     const REM: f64 = 16.0;
     const AXIS_PX: f64 = AXIS_IN_REM * REM;
@@ -1911,12 +1718,13 @@ mod tests {
         assert!(matches!(commands.last(),
             Some(Command::RemoveAttribute { id, attribute: Attribute::Hidden })
                 if *id == Page::Body.to_dom()));
-        commands.extend(handler.process_attached().1);
+        commands.extend(settle(&mut handler, Handler::process_attached).1);
         assert_eq!(grid_template(&commands, StyleProperty::GridTemplateColumns), week_grid(28, 7));
         assert_eq!(
             page_states(&commands, Attribute::Hidden)
                 .into_iter()
                 .filter_map(|(page, hidden)| hidden.then_some(page))
+                .filter(|page| !matches!(page, Page::Conflict | Page::List))
                 .collect::<Vec<_>>(),
             Vec::<Page>::new()
         );
@@ -1940,6 +1748,7 @@ mod tests {
             page_states(&commands, Attribute::Hidden)
                 .into_iter()
                 .filter_map(|(page, hidden)| hidden.then_some(page))
+                .filter(|page| !matches!(page, Page::Conflict | Page::List))
                 .collect::<Vec<_>>(),
             (4..=7).map(Page::Day).chain((13..=28).map(Page::Location)).collect::<Vec<_>>()
         );
@@ -1965,6 +1774,7 @@ mod tests {
             page_states(&commands, Attribute::Hidden)
                 .into_iter()
                 .filter_map(|(page, hidden)| hidden.then_some(page))
+                .filter(|page| !matches!(page, Page::Conflict | Page::List))
                 .collect::<Vec<_>>(),
             (2..=7).map(Page::Day).chain((5..=28).map(Page::Location)).collect::<Vec<_>>()
         );
@@ -2058,6 +1868,17 @@ mod tests {
         })
     }
 
+    fn settle<S: FileStore>(
+        handler: &mut Handler<S>,
+        process: impl FnOnce(&mut Handler<S>) -> (Vec<Event>, Vec<Command>),
+    ) -> (Vec<Event>, Vec<Command>) {
+        let (mut events, mut commands) = process(handler);
+        let (resumed, redrawn) = handler.resume();
+        events.extend(resumed);
+        commands.extend(redrawn);
+        (events, commands)
+    }
+
     fn process_element<S: FileStore>(
         handler: &mut Handler<S>,
         event_type: EventType,
@@ -2068,7 +1889,7 @@ mod tests {
             value: String::from(value),
             ..element_event(event_type, id, 10.0, 10.0)
         };
-        handler.process_element(&event)
+        settle(handler, |handler| handler.process_element(&event))
     }
 
     thread_local! {
@@ -2220,20 +2041,22 @@ mod tests {
         )
         .1;
         assert_eq!(text_of(&commands, &Page::Title.to_dom()).unwrap(), "3");
+        assert_eq!(text_of(&commands, &Page::DayTitle(1).to_dom()).unwrap(), "10/3(土)");
         assert_eq!(texts(&commands).len(), 2);
     }
 
     fn start<S: FileStore>(handler: &mut Handler<S>) -> u32 {
-        match handler.read.start(Page::Import.to_dom()) {
-            Command::ReadFile { request, offset: 0, .. } => request,
-            command => panic!("{command:?}"),
+        let commands = process_element(handler, EventType::Change, Page::Import.to_dom(), "").1;
+        match commands.as_slice() {
+            [Command::ReadFile { request, offset: 0, .. }] => *request,
+            commands => panic!("{commands:?}"),
         }
     }
 
     fn read<S: FileStore>(handler: &mut Handler<S>, bytes: &[u8]) -> (Vec<Event>, Vec<Command>) {
         let request = start(handler);
         let part = FileEvent::Part { size: bytes.len() as u32, bytes: bytes.to_vec() };
-        handler.process_file(request, part)
+        settle(handler, |handler| handler.process_file(request, part))
     }
 
     fn read_sample<S: FileStore>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
@@ -2246,14 +2069,7 @@ mod tests {
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         let (_, commands) = handler.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            )
-            .is_empty()
-        );
+        assert!(states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled).is_empty());
         let event = element_event(EventType::Change, Page::Import.to_dom(), 10.0, 10.0);
         let commands = handler.process_element(&event).1;
         assert!(matches!(
@@ -2267,61 +2083,51 @@ mod tests {
         let (mut handler, disk) = with_store();
         let (_, commands) = read_sample(&mut handler);
         assert_eq!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            )
-            .last()
-            .copied(),
+            states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled).last().copied(),
             Some(false)
         );
-        assert!(handler.dirty());
+        assert!(!handler.state.saved());
         assert!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).next().is_none());
         read_sample(&mut handler);
         assert_eq!(appointments(&handler).len(), 1116);
         let (events, commands) = save_pressed(&mut handler);
         assert!(events.is_empty());
         assert_eq!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            )
-            .last()
-            .copied(),
+            states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled).last().copied(),
             Some(true)
         );
-        assert_eq!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
-            ),
-            [false]
-        );
-        assert!(!handler.dirty());
+        assert_eq!(states(&commands, &Page::Preservation.to_dom(), Attribute::Checked), [false]);
+        assert!(handler.state.saved());
         assert_eq!(
             store::list::<Appointment>(&MemoryStore::new(disk).unwrap()).unwrap().len(),
             1116
         );
         read_sample(&mut handler);
         assert_eq!(appointments(&handler).len(), 1116);
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
     }
 
     #[test]
     fn an_import_keeps_the_records_the_file_does_not_name() {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
-        let store = handler.store.as_mut().unwrap();
+        let store = handler.state.store.as_mut().unwrap();
         let mut kept = Record::new(Tag::new(Parent::Type, 9, "kept"));
         kept.head.set(new_identifier(1));
         let id = store.issue_id();
         store.encode(id, &kept);
         read_sample(&mut handler);
         assert_eq!(handler.tags(Parent::Type).len(), 5);
-        assert_eq!(handler.store.as_ref().unwrap().decode(id), Some(kept));
+        assert_eq!(handler.state.store.as_ref().unwrap().decode(id), Some(kept));
+    }
+
+    #[test]
+    fn a_store_that_holds_only_the_state_of_the_sync_is_not_loaded() {
+        let (mut handler, _) = with_store();
+        let store = handler.state.store.as_mut().unwrap();
+        let id = store.issue_id();
+        store.set(id, vec![u8::MAX]);
+        assert!(!handler.loaded());
     }
 
     #[test]
@@ -2507,7 +2313,7 @@ mod tests {
         let (_, commands) = handler.process_file(request, FileEvent::Unreadable);
         assert!(matches!(commands.as_slice(),
             [Command::SetText { value, .. }, Command::JsFn { name: FnName::ShowToast, .. }]
-                if value == UNREADABLE));
+                if value == Notice::Unreadable.display(Language::Ja)));
         let (_, commands) = read(&mut handler, b"{");
         assert!(matches!(
             commands.as_slice(),
@@ -2557,7 +2363,7 @@ mod tests {
     const TYPE_IDENTIFIER: Identifier = Identifier(901u128.to_le_bytes());
 
     fn appointments<S: FileStore>(handler: &Handler<S>) -> Vec<Record<Appointment>> {
-        handler.store.as_ref().and_then(|store| store::list(store).ok()).unwrap_or_default()
+        handler.state.store.as_ref().and_then(|store| store::list(store).ok()).unwrap_or_default()
     }
 
     fn tag(parent: Parent, identifier: Identifier, title: &str) -> Record<Tag> {
@@ -2571,10 +2377,10 @@ mod tests {
     }
 
     fn load(handler: &mut Handler<MemoryStore>, appointments: Vec<(u32, Record<Appointment>)>) {
-        let mut backend = handler
-            .store
-            .take()
-            .unwrap_or_else(|| MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap());
+        let mut backend =
+            handler.state.store.take().unwrap_or_else(|| {
+                MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap()
+            });
         let store = &mut backend;
         for id in 101..105u32 {
             store.encode(id, &location(id, &format!("Studio {}", id - 100)));
@@ -2796,11 +2602,11 @@ mod tests {
         );
         assert_eq!(handler.columns(), 2);
 
-        let store = handler.store.as_mut().unwrap();
+        let store = handler.state.store.as_mut().unwrap();
         for id in 3..=9u32 {
             store.encode(id, &location(id, "r"));
         }
-        let store = handler.store.take().unwrap();
+        let store = handler.state.store.take().unwrap();
         handler.attach(store);
         assert_eq!(handler.columns(), AXIS_ELEMENT_MAX_COUNTS[1]);
     }
@@ -3585,7 +3391,8 @@ mod tests {
             "/distribution/calendar/index.html"
         ))
         .unwrap();
-        let name = Preservation::<{ Header::Preservation.number()[0] }>::to_dom()
+        let name = Page::Preservation
+            .to_dom()
             .0
             .iter()
             .map(|segment| {
@@ -3604,30 +3411,16 @@ mod tests {
     #[test]
     fn edits_enable_the_sync_checkbox_once() {
         let mut handler = resize_fixture(102);
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
         press_at(1, 120.0, 221.0);
         drag_by(&mut handler, 0.0, 2.0 * ROW_PX);
         let commands = drag_end(&mut handler);
-        assert!(handler.dirty());
-        assert_eq!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            ),
-            [false]
-        );
+        assert!(!handler.state.saved());
+        assert_eq!(states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled), [false]);
         press_at(1, 120.0, 168.0);
         drag_by(&mut handler, COLUMN_MIN_PX, 0.0);
         let commands = drag_end(&mut handler);
-        assert!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            )
-            .is_empty()
-        );
+        assert!(states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled).is_empty());
     }
 
     #[test]
@@ -3636,19 +3429,12 @@ mod tests {
         press_at(1, 120.0, 168.0);
         drag_by(&mut handler, 10.0, 3.0);
         let commands = drag_end(&mut handler);
-        assert!(!handler.dirty());
-        assert!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            )
-            .is_empty()
-        );
+        assert!(handler.state.saved());
+        assert!(states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled).is_empty());
         press_at(1, 120.0, 221.0);
         drag_by(&mut handler, 0.0, 5.0);
         drag_end(&mut handler);
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
     }
 
     #[test]
@@ -3660,7 +3446,7 @@ mod tests {
         press_at(1, 120.0, 168.0);
         drag_by(&mut handler, 100.0, 100.0);
         process_gesture(&mut handler, Gesture::DragCancel);
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
     }
 
     fn with_store() -> (Handler<MemoryStore>, (MemoryFile, MemoryFile)) {
@@ -3668,7 +3454,7 @@ mod tests {
         let mut handler =
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         handler.attach(MemoryStore::new(disk.clone()).unwrap());
-        handler.process_attached();
+        settle(&mut handler, Handler::process_attached);
         (handler, disk)
     }
 
@@ -3685,7 +3471,7 @@ mod tests {
     }
 
     fn pending<S: FileStore>(handler: &Handler<S>) -> usize {
-        handler.store.as_ref().unwrap().index().count_pending()
+        handler.state.store.as_ref().unwrap().index().count_pending()
     }
 
     fn drag_first_card_by<S: FileStore>(handler: &mut Handler<S>, dy: f64) -> (u32, Length) {
@@ -3725,7 +3511,7 @@ mod tests {
         import_saved(&mut handler);
         assert_eq!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).count(), 1128);
         assert_eq!(pending(&handler), 0);
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
     }
 
     #[test]
@@ -3737,7 +3523,7 @@ mod tests {
         second.attach(MemoryStore::new(disk).unwrap());
         assert_eq!(appointments(&second).len(), 1116);
         let (_, mut commands) = second.initial_draw();
-        commands.extend(second.process_attached().1);
+        commands.extend(settle(&mut second, Handler::process_attached).1);
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(1)).unwrap(), "Studio 1");
         assert!(
@@ -3756,12 +3542,12 @@ mod tests {
         let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
         let after = handler.appointment(id).unwrap().start;
         assert_eq!(minutes(after), minutes(before) + 30);
-        assert!(handler.dirty());
+        assert!(!handler.state.saved());
         assert_eq!(pending(&handler), 1);
         assert_eq!(committed(&disk, id).start, before);
 
         save_pressed(&mut handler);
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
         assert_eq!(pending(&handler), 0);
         assert_eq!(committed(&disk, id).start, after);
 
@@ -3787,18 +3573,11 @@ mod tests {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
         let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
-        let commands = handler.discard_commands().1;
+        let commands = process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "").1;
         assert_eq!(handler.appointment(id).unwrap().start, before);
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
         assert_eq!(pending(&handler), 0);
-        assert_eq!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            ),
-            [true]
-        );
+        assert_eq!(states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled), [true]);
         assert!(
             page_states(&commands, Attribute::Hidden)
                 .iter()
@@ -3814,7 +3593,7 @@ mod tests {
         read_sample(&mut handler);
         let drawn = handler.placed.borrow().len() as u16;
         assert!(drawn > 0);
-        let commands = handler.discard_commands().1;
+        let commands = process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "").1;
         let cards: Vec<_> = page_states(&commands, Attribute::Hidden)
             .into_iter()
             .filter(|(page, _)| matches!(page, Page::Card(_)))
@@ -3829,7 +3608,7 @@ mod tests {
         handler.change_axis(Axis::Month);
         let drawn = handler.bands.borrow().len() as u16;
         assert!(drawn > 0);
-        let commands = handler.discard_commands().1;
+        let commands = process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "").1;
         let bands: Vec<_> = page_states(&commands, Attribute::Hidden)
             .into_iter()
             .filter(|(page, _)| matches!(page, Page::Band(_)))
@@ -3846,7 +3625,7 @@ mod tests {
 
     fn field_value(commands: &[Command], field: Field) -> String {
         let texts: Vec<String> =
-            field.to_dom::<LIST>().iter().map(|id| value_of(commands, id).unwrap()).collect();
+            field.to_dom().iter().map(|id| value_of(commands, id).unwrap()).collect();
         texts.join(&field.separator().map(String::from).unwrap_or_default())
     }
 
@@ -3866,7 +3645,7 @@ mod tests {
         assert!(
             matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Page::Dialog.to_dom())
         );
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
     }
 
     fn tap_empty<S: FileStore>(handler: &mut Handler<S>, column: f64, slot: f64) -> Vec<Command> {
@@ -3919,7 +3698,7 @@ mod tests {
         assert!(
             matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Page::Dialog.to_dom())
         );
-        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(Entry::New(_)))));
+        assert!(matches!(handler.state.dialog, Some(object::Dialog::Entry(Entry::New(_)))));
     }
 
     fn create_drag(
@@ -3973,7 +3752,7 @@ mod tests {
     fn dragging_upward_and_across_columns_makes_a_multi_cell_appointment() {
         let (mut handler, base) = drag_fixture();
         create_drag(&mut handler, (5.0, 14.0), (2.0, 10.0));
-        let Some(object::Dialog::Entry(Entry::New(cells))) = handler.dialog.clone() else {
+        let Some(object::Dialog::Entry(Entry::New(cells))) = handler.state.dialog.clone() else {
             panic!("no new form");
         };
         assert_eq!(cells.len(), 4);
@@ -4083,7 +3862,7 @@ mod tests {
     #[test]
     fn submitting_a_new_form_adds_a_persisted_appointment() {
         let (mut handler, _) = with_store();
-        handler.now_in_ms = 1_790_942_400_000;
+        handler.state.now_in_ms = 1_790_942_400_000;
         import_saved(&mut handler);
         let before = appointments(&handler).len();
         tap_empty(&mut handler, 0.0, 0.0);
@@ -4122,17 +3901,17 @@ mod tests {
         assert_ne!(added.head.get::<Identifier>(), Identifier::ZERO);
         assert_eq!(
             added.head.get::<object::Created>().0,
-            from_unix_timestamp_in_ms(handler.now_in_ms as i64, Zone::ZERO),
+            from_unix_timestamp_in_ms(handler.state.now_in_ms as i64, Zone::ZERO),
             "a new record is created now"
         );
-        assert!(handler.dirty());
+        assert!(!handler.state.saved());
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert!(pending(&handler) == 1);
-        assert!(handler.dialog.is_none());
-        let saved: Record<Appointment> = handler.store.as_ref().unwrap().decode(id).unwrap();
+        assert!(handler.state.dialog.is_none());
+        let saved: Record<Appointment> = handler.state.store.as_ref().unwrap().decode(id).unwrap();
         assert_eq!(
             saved.head.get::<object::Modified>().0,
-            from_unix_timestamp_in_ms(handler.now_in_ms as i64, Zone::ZERO)
+            from_unix_timestamp_in_ms(handler.state.now_in_ms as i64, Zone::ZERO)
         );
     }
 
@@ -4152,7 +3931,7 @@ mod tests {
             process_element(&mut handler, EventType::Submit, Page::Form.to_dom(), &missing).1;
         assert_eq!(text_of(&commands, &Page::Message.to_dom()).unwrap(), "入力を読み取れません");
         assert_eq!(appointments(&handler).len(), 2);
-        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
+        assert!(matches!(handler.state.dialog, Some(object::Dialog::Entry(_))));
     }
 
     #[test]
@@ -4162,21 +3941,21 @@ mod tests {
         assert!(
             process_element(&mut handler, EventType::Click, Page::Dialog.to_dom(), "").1.is_empty()
         );
-        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
+        assert!(matches!(handler.state.dialog, Some(object::Dialog::Entry(_))));
     }
 
     fn modal_closed<S: FileStore>(handler: &mut Handler<S>) -> Vec<Command> {
         let event = element_event(EventType::Close, Page::Dialog.to_dom(), 0.0, 0.0);
-        handler.process_element(&event).1
+        settle(handler, |handler| handler.process_element(&event)).1
     }
 
     #[test]
     fn closing_the_dialog_natively_clears_the_editing_state() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
-        assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
+        assert!(matches!(handler.state.dialog, Some(object::Dialog::Entry(_))));
         assert!(modal_closed(&mut handler).is_empty());
-        assert!(handler.dialog.is_none());
+        assert!(handler.state.dialog.is_none());
     }
 
     #[test]
@@ -4208,24 +3987,18 @@ mod tests {
         )
         .1;
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
-        assert!(handler.dialog.is_none());
+        assert!(handler.state.dialog.is_none());
         assert!(modal_closed(&mut handler).is_empty());
-        assert!(handler.dialog.is_none());
+        assert!(handler.state.dialog.is_none());
     }
 
     #[test]
     fn the_dialog_follows_its_opener_and_each_form_reads_only_its_own_fields() {
         let credentials: Vec<(Id, Id)> = Authentication::list()
             .iter()
-            .map(|&authentication| {
-                (
-                    authentication.to_dom::<{ Dialog::Authentication.number()[0] }>(),
-                    authentication.to_input::<{ Dialog::Authentication.number()[0] }>(),
-                )
-            })
+            .map(|&authentication| (authentication.to_dom(), authentication.to_input()))
             .collect();
-        let edits: Vec<Id> =
-            Field::list().iter().flat_map(|field| field.to_dom::<LIST>()).collect();
+        let edits: Vec<Id> = Field::list().iter().flat_map(|field| field.to_dom()).collect();
         let unlock_query = "email=a%40example.jp&password=passphrase&1=x&8=n";
         for seed in 0..10 {
             let mut rng = Rng::new(seed);
@@ -4352,13 +4125,16 @@ mod tests {
                         _ => {}
                     }
                 }
-                let state = match handler.dialog {
+                let state = match handler.state.dialog {
                     None => 0,
                     Some(object::Dialog::Entry(_)) => 1,
                     Some(object::Dialog::Authentication) => 2,
+                    Some(object::Dialog::Conflict { .. } | object::Dialog::Stranger) => {
+                        unreachable!()
+                    }
                 };
                 assert_eq!(state, model, "{seed} {step}");
-                assert_eq!(handler.keyring.is_unlocked(), unlocked, "{seed} {step}");
+                assert_eq!(handler.state.is_unlocked(), unlocked, "{seed} {step}");
                 assert_eq!(checked, unlocked, "{seed} {step}");
                 if model == 0 {
                     continue;
@@ -4391,14 +4167,7 @@ mod tests {
         let commands = process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "").1;
         assert_eq!(handler.appointment(id).unwrap().start, before);
         assert_eq!(pending(&handler), 0);
-        assert_eq!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            ),
-            [true]
-        );
+        assert_eq!(states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled), [true]);
     }
 
     #[test]
@@ -4406,7 +4175,7 @@ mod tests {
         let mut handler = with_faulty_store();
         import_saved(&mut handler);
         drag_first_card_by(&mut handler, 2.0 * ROW_PX);
-        handler.store.as_ref().unwrap().fail_writes_to.set(Some("log"));
+        handler.state.store.as_ref().unwrap().fail_writes_to.set(Some("log"));
         let commands = save_pressed(&mut handler).1;
         assert!(matches!(
             commands.as_slice(),
@@ -4414,19 +4183,20 @@ mod tests {
                 Command::Error { error: Error::FileStore(FileStoreError::InvalidState(_)) },
                 Command::RemoveAttribute { attribute: Attribute::Checked, .. },
                 Command::RemoveAttribute { attribute: Attribute::Disabled, .. },
+                ..
             ]
         ));
-        assert!(handler.dirty());
-        handler.store.as_ref().unwrap().fail_writes_to.set(None);
+        assert!(!handler.state.saved());
+        handler.state.store.as_ref().unwrap().fail_writes_to.set(None);
         assert_eq!(
             states(
                 &save_pressed(&mut handler).1,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+                &Page::Preservation.to_dom(),
                 Attribute::Disabled
             ),
             [true]
         );
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
     }
 
     #[test]
@@ -4443,6 +4213,7 @@ mod tests {
                 Command::Error { error: Error::FileStore(FileStoreError::InvalidState(_)) },
                 Command::RemoveAttribute { attribute: Attribute::Checked, .. },
                 Command::RemoveAttribute { attribute: Attribute::Disabled, .. },
+                ..
             ]
         ));
     }
@@ -4480,14 +4251,13 @@ mod tests {
         let mut handler =
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         handler
-            .startup
-            .push(Error::FileStore(FileStoreError::NoModificationAllowed(String::new())));
+            .state
+            .open(STORE_IDENTIFIER, Err(FileStoreError::NoModificationAllowed(String::new())));
         let (events, commands) = handler.initial_draw();
         assert!(
             matches!(events.as_slice(), [Event::StoreLost(identifier)] if identifier.name == STORE_IDENTIFIER.name)
         );
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert!(!handler.attached);
 
         let opened =
             MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version).1;
@@ -4495,11 +4265,9 @@ mod tests {
         assert!(
             matches!(events.as_slice(), [Event::StoreAttached(identifier)] if identifier.name == STORE_IDENTIFIER.name)
         );
-        assert!(!handler.attached);
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         let (events, commands) = handler.process_attached();
         assert!(events.is_empty());
-        assert!(handler.attached);
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
     }
 
@@ -4523,11 +4291,11 @@ mod tests {
         let mut handler =
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         handler
-            .startup
-            .push(Error::FileStore(FileStoreError::NoModificationAllowed(String::new())));
+            .state
+            .open(STORE_IDENTIFIER, Err(FileStoreError::NoModificationAllowed(String::new())));
         handler.initial_draw();
         handler.process_opened(Ok(disk));
-        let (_, commands) = handler.process_attached();
+        let (_, commands) = settle(&mut handler, Handler::process_attached);
         let columns = handler.columns();
         assert_eq!(columns, Day::Week.days() * seeding.locations);
         assert!(commands.contains(&Command::SetStyle {
@@ -4551,13 +4319,8 @@ mod tests {
     }
 
     fn save_pressed<S: FileStore>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
-        let event = element_event(
-            EventType::Change,
-            Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-            10.0,
-            10.0,
-        );
-        handler.process_element(&event)
+        let event = element_event(EventType::Change, Page::Preservation.to_dom(), 10.0, 10.0);
+        settle(handler, |handler| handler.process_element(&event))
     }
 
     #[test]
@@ -4570,16 +4333,13 @@ mod tests {
         handler.close();
         let (events, _) = save_pressed(&mut handler);
         assert!(matches!(events.as_slice(), [Event::StoreLost(_)]));
-        let controls = [
-            Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-            Page::Import.to_dom(),
-            Page::Reload.to_dom(),
-        ];
+        let controls = [Page::Preservation.to_dom(), Page::Import.to_dom(), Page::Reload.to_dom()];
         let disabled = |commands: &[Command]| {
             controls.clone().map(|id| states(commands, &id, Attribute::Disabled).last().copied())
         };
         assert_eq!(disabled(&handler.process_lost().1), [Some(true); 3]);
-        assert!(save_pressed(&mut handler).1.is_empty());
+        let commands = save_pressed(&mut handler).1;
+        assert_eq!(disabled(&commands), [Some(true); 3]);
 
         let reopened = handler.process_opened(Ok(disk.clone()));
         assert!(
@@ -4589,9 +4349,9 @@ mod tests {
         assert!(attached.0.is_empty());
         assert_eq!(disabled(&attached.1), [Some(false); 3]);
         assert_eq!(attached.1.len(), 4);
-        assert!(handler.dirty());
+        assert!(!handler.state.saved());
         save_pressed(&mut handler);
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
         assert_eq!(committed(&disk, id).start, after);
     }
 
@@ -4622,7 +4382,7 @@ mod tests {
         let (events, commands) = handler.initial_draw();
         assert!(matches!(events.as_slice(), [Event::StoreAttached(_)]));
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        let reported = handler.process_attached().1;
+        let reported = settle(&mut handler, Handler::process_attached).1;
         assert!(
             reported
                 .iter()
@@ -4632,19 +4392,24 @@ mod tests {
 
         let mut late =
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
-        late.startup.push(Error::FileStore(FileStoreError::NoModificationAllowed(String::new())));
+        late.state
+            .open(STORE_IDENTIFIER, Err(FileStoreError::NoModificationAllowed(String::new())));
         late.initial_draw();
         let (events, commands) = late.process_opened(Ok(disk));
         assert!(matches!(events.as_slice(), [Event::StoreAttached(_)]) && commands.is_empty());
-        assert_eq!(late.process_attached().1, reported);
+        assert_eq!(settle(&mut late, Handler::process_attached).1, reported);
     }
 
     #[test]
-    fn save_and_discard_without_a_store_do_nothing() {
+    fn a_save_without_a_store_is_reported_and_a_discard_does_nothing() {
         let mut handler =
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
-        assert!(save_pressed(&mut handler).1.is_empty());
-        assert!(handler.discard_commands().1.is_empty());
+        let commands = save_pressed(&mut handler).1;
+        assert!(commands.iter().any(|command| matches!(command,
+            Command::SetText { value, .. } if value == Notice::Unsaved.display(Language::Ja))));
+        assert!(
+            process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "").1.is_empty()
+        );
     }
 
     fn month_fixture(appointments: Vec<(u32, Record<Appointment>)>) -> Handler<MemoryStore> {
@@ -4731,6 +4496,7 @@ mod tests {
             page_states(&commands, Attribute::Hidden)
                 .into_iter()
                 .filter_map(|(page, hidden)| hidden.then_some(page))
+                .filter(|page| !matches!(page, Page::Conflict | Page::List))
                 .collect::<Vec<_>>(),
             (1..=28).map(Page::Location).collect::<Vec<_>>()
         );
@@ -4800,7 +4566,7 @@ mod tests {
             ]
         );
         assert_eq!((moved.start, moved.end), (at(600), at(660)));
-        assert!(handler.dirty());
+        assert!(!handler.state.saved());
         assert_eq!(placed_ids(&handler), [(1, [6.0, 5.0]), (1, [0.0, 9.0])]);
     }
 
@@ -4830,7 +4596,7 @@ mod tests {
         assert!(commands.iter().any(|command| matches!(command,
             Command::SetAttribute { id, attribute: Attribute::Hidden, .. }
                 if *id == Page::Band(4).to_dom())));
-        assert!(handler.dialog.is_none());
+        assert!(handler.state.dialog.is_none());
     }
 
     #[test]
@@ -4943,37 +4709,31 @@ mod tests {
     fn options_follow_the_loaded_statuses_and_locations() {
         let (mut handler, _) = with_store();
         let commands = read_sample(&mut handler).1;
-        assert_eq!(
-            text_of(&commands, &Tag::to_option::<LIST>(Parent::Status, 2)).unwrap(),
-            "Checked in"
-        );
-        assert_eq!(
-            text_of(&commands, &Tag::to_option::<LIST>(Parent::Location, 4)).unwrap(),
-            "Studio 4"
-        );
-        assert_eq!(
-            text_of(&commands, &Tag::to_option::<LIST>(Parent::Type, 2)).unwrap(),
-            "Follow-up"
-        );
+        assert_eq!(text_of(&commands, &Tag::to_option(Parent::Status, 2)).unwrap(), "Checked in");
+        assert_eq!(text_of(&commands, &Tag::to_option(Parent::Location, 4)).unwrap(), "Studio 4");
+        assert_eq!(text_of(&commands, &Tag::to_option(Parent::Type, 2)).unwrap(), "Follow-up");
 
         let (handler, _) = drag_fixture();
         let commands = handler.option_commands();
-        assert!(!commands.iter().any(|command| matches!(
-            command,
-            Command::SetAttribute { attribute: Attribute::Hidden, .. }
-        )));
         let shown: Vec<Id> = commands
-            .into_iter()
+            .iter()
             .filter_map(|command| match command {
-                Command::RemoveAttribute { id, attribute: Attribute::Hidden } => Some(id),
+                Command::RemoveAttribute { id, attribute: Attribute::Hidden } => Some(id.clone()),
                 _ => None,
             })
             .collect();
         let present = [(Parent::Status, 1), (Parent::Type, 1)]
             .into_iter()
             .chain((1..=4).map(|n| (Parent::Location, n)))
-            .map(|(parent, n)| Tag::to_option::<LIST>(parent, n));
+            .map(|(parent, n)| Tag::to_option(parent, n));
         assert_eq!(shown, present.collect::<Vec<_>>());
+        for (parent, count) in [(Parent::Status, 1), (Parent::Type, 1), (Parent::Location, 4)] {
+            for n in 1..=OPTION_MAX_COUNT {
+                let id = Tag::to_option(parent, n);
+                let hidden = states(&commands, &id, Attribute::Hidden);
+                assert_eq!(hidden, [n > count], "{parent:?} {n}");
+            }
+        }
     }
 
     #[test]
@@ -5079,7 +4839,7 @@ mod tests {
                     }
                     8 => {
                         save_pressed(&mut handler);
-                        assert!(!handler.dirty(), "{context}: still dirty after save");
+                        assert!(handler.state.saved(), "{context}: still dirty after save");
                         saved = appointments(&handler);
                         assert!(
                             committed_appointments(&disk) == saved,
@@ -5088,7 +4848,7 @@ mod tests {
                     }
                     9 => {
                         process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "");
-                        assert!(!handler.dirty(), "{context}: still dirty after reload");
+                        assert!(handler.state.saved(), "{context}: still dirty after reload");
                     }
                     10 => {
                         let value = format!("{}", 1.0 + rng.below(9) as f64 / 4.0);
@@ -5116,7 +4876,7 @@ mod tests {
                         }
                     }
                 }
-                if !handler.dirty() {
+                if handler.state.saved() {
                     assert!(
                         appointments(&handler) == saved,
                         "{context}: clean but different from the last save"
@@ -5166,10 +4926,10 @@ mod tests {
             process_element(&mut handler, EventType::Click, Page::Delete.to_dom(), "").1.is_empty()
         );
         assert!(
-            matches!(handler.dialog, Some(object::Dialog::Entry(_))),
+            matches!(handler.state.dialog, Some(object::Dialog::Entry(_))),
             "a new form has nothing to delete"
         );
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
     }
 
     #[test]
@@ -5180,16 +4940,9 @@ mod tests {
         let (id, _) = open_first_card(&mut handler);
         let commands = process_element(&mut handler, EventType::Click, Page::Delete.to_dom(), "").1;
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
-        assert_eq!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            ),
-            [false]
-        );
-        assert!(handler.dialog.is_none());
-        assert!(handler.dirty());
+        assert_eq!(states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled), [false]);
+        assert!(handler.state.dialog.is_none());
+        assert!(!handler.state.saved());
         assert_eq!(appointments(&handler).len(), before - 1);
         assert!(handler.appointment(id).is_none());
         assert_eq!(pending(&handler), 1);
@@ -5198,7 +4951,7 @@ mod tests {
         );
 
         save_pressed(&mut handler);
-        assert!(!handler.dirty());
+        assert!(handler.state.saved());
         assert_eq!(pending(&handler), 0);
         assert!(
             MemoryStore::new(disk.clone()).unwrap().decode::<Record<Appointment>>(id).is_none()
@@ -5219,15 +4972,8 @@ mod tests {
         let commands = process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "").1;
         assert!(handler.appointment(id).is_some());
         assert_eq!(appointments(&handler).len(), before);
-        assert!(!handler.dirty());
-        assert_eq!(
-            states(
-                &commands,
-                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Disabled
-            ),
-            [true]
-        );
+        assert!(handler.state.saved());
+        assert_eq!(states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled), [true]);
         assert!(MemoryStore::new(disk).unwrap().decode::<Record<Appointment>>(id).is_some());
     }
 
@@ -5254,10 +5000,10 @@ mod tests {
     fn deleting_a_location_leaves_its_appointments_as_they_were_and_they_read_as_unassigned() {
         let (mut handler, _) = drag_fixture();
         let stored = |handler: &Handler<MemoryStore>, id| {
-            handler.store.as_ref().unwrap().get(id).map(<[u8]>::to_vec)
+            handler.state.store.as_ref().unwrap().get(id).map(<[u8]>::to_vec)
         };
         let appointment_1 = stored(&handler, 1);
-        handler.store.as_mut().unwrap().delete(101);
+        handler.state.store.as_mut().unwrap().delete(101);
 
         assert_eq!(stored(&handler, 1), appointment_1, "the referrer is not rewritten");
         assert_eq!(appointments(&handler).len(), 2);
@@ -5281,7 +5027,7 @@ mod tests {
 
         handler.edit_commands(1, 0);
         let commands = handler.edit_commands(1, 0);
-        assert_eq!(value_of(&commands, &Field::Spatial.to_dom::<LIST>()[0]), Some(String::new()));
+        assert_eq!(value_of(&commands, &Field::Spatial.to_dom()[0]), Some(String::new()));
         let query = form_query(
             "t1",
             &display(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), Language::Ja, YEAR_DAY, Format::Iso),
@@ -5305,15 +5051,15 @@ mod tests {
     #[test]
     fn a_deleted_status_or_type_reads_as_none() {
         let (mut handler, _) = drag_fixture();
-        let stored = handler.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec);
-        handler.store.as_mut().unwrap().delete(STATUS_KEY);
-        handler.store.as_mut().unwrap().delete(TYPE_KEY);
+        let stored = handler.state.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec);
+        handler.state.store.as_mut().unwrap().delete(STATUS_KEY);
+        handler.state.store.as_mut().unwrap().delete(TYPE_KEY);
         let commands = handler.card_commands();
         assert_eq!(text_of(&commands, &CardPart::Status.to_dom::<CARD>(1)).unwrap(), "");
         assert_eq!(text_of(&commands, &CardPart::Type.to_dom::<CARD>(1)).unwrap(), "");
-        assert_eq!(handler.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec), stored);
+        assert_eq!(handler.state.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec), stored);
         let commands = handler.edit_commands(1, 0);
-        assert_eq!(value_of(&commands, &Field::Status.to_dom::<LIST>()[0]), Some(String::new()));
-        assert_eq!(value_of(&commands, &Field::Type.to_dom::<LIST>()[0]), Some(String::new()));
+        assert_eq!(value_of(&commands, &Field::Status.to_dom()[0]), Some(String::new()));
+        assert_eq!(value_of(&commands, &Field::Type.to_dom()[0]), Some(String::new()));
     }
 }

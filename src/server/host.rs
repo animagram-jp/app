@@ -107,7 +107,9 @@ fn status(error: &Error) -> u16 {
         }
         Error::Session(_) => STATUS_INTERNAL_SERVER_ERROR,
         Error::Meet(MeetError::Full(_)) => STATUS_CONFLICT,
-        Error::Sync(SyncError::Record(_) | SyncError::Store(_)) => STATUS_INTERNAL_SERVER_ERROR,
+        Error::Sync(SyncError::Record(_) | SyncError::Store(_) | SyncError::Random(_)) => {
+            STATUS_INTERNAL_SERVER_ERROR
+        }
         Error::FileStore(_) => STATUS_INTERNAL_SERVER_ERROR,
         _ => STATUS_BAD_REQUEST,
     }
@@ -539,7 +541,8 @@ mod fs_store {
             let torn = reopened.size(File::Log).unwrap();
             reopened.set(first + 2, b"third".to_vec());
             reopened.save().unwrap();
-            let record = LogRecord::set(first + 2, b"third".to_vec()).to_bytes().len() as u32;
+            let batch = [LogRecord::set(first + 2, b"third".to_vec()), LogRecord::commit()];
+            let record = batch.iter().map(|record| record.to_bytes().len() as u32).sum::<u32>();
             assert_eq!(
                 reopened.size(File::Log).unwrap(),
                 torn - sever_record().len() as u32 + record

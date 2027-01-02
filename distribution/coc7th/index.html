@@ -25,14 +25,17 @@
         <div id="header_div-1" popover="auto" role="listbox" aria-labelledby="header_button-1">
             <span role="presentation">Select Character</span>
             <input id="header_div-1_input" type="file" accept=".json,application/json" disabled aria-label="import" data-surround="transparent">
-            <button id="header_div-1_button-1" role="option" value="1"></button>
-            <button id="header_div-1_button-2" role="option" value="2" hidden></button>
-            <button id="header_div-1_button-3" role="option" value="3" hidden></button>
-            <button id="header_div-1_button-4" role="option" value="4" hidden></button></div>
+            <button id="header_div-1_button" type="button" popovertarget="header_div-1" popovertargetaction="hide"></button>
+            <button id="header_div-1_button-1" type="button" popovertarget="header_div-1" popovertargetaction="hide" role="option" value="1"></button>
+            <button id="header_div-1_button-2" type="button" popovertarget="header_div-1" popovertargetaction="hide" role="option" value="2" hidden></button>
+            <button id="header_div-1_button-3" type="button" popovertarget="header_div-1" popovertargetaction="hide" role="option" value="3" hidden></button>
+            <button id="header_div-1_button-4" type="button" popovertarget="header_div-1" popovertargetaction="hide" role="option" value="4" hidden></button></div>
         <button id="header_button-2" type="button" aria-label="Dice" class="icon-dice" data-surround="outline"></button>
-        <input id="header_input-2" type="checkbox" form="form" disabled aria-label="save" data-facet="sync">
-        <button id="header_button-3" type="button" popovertarget="header_div-2" aria-haspopup="listbox" aria-expanded="false" aria-controls="header_div-2" aria-label="Appearance" class="icon-palette" data-surround="outline"></button>
-        <div id="header_div-2" popover="auto" role="listbox" aria-labelledby="header_button-3">
+        <button id="header_button-3" type="button" disabled aria-label="reload" data-surround="outline" data-facet="reload"></button>
+        <input id="header_input-2" type="checkbox" disabled aria-label="save" data-facet="sync">
+        <button id="header_button-4" type="button" hidden data-surround="outline"></button>
+        <button id="header_button-5" type="button" popovertarget="header_div-2" aria-haspopup="listbox" aria-expanded="false" aria-controls="header_div-2" aria-label="Appearance" class="icon-palette" data-surround="outline"></button>
+        <div id="header_div-2" popover="auto" role="listbox" aria-labelledby="header_button-5">
             <label>
                 <span>Main</span>
                 <input max="360" min="0" name="hue" step="1" type="range" value="300" data-size="xs"></label>
@@ -55,8 +58,8 @@
             <label id="header_div-2_label-7">
                 <input id="header_div-2_label-7_input" name="color-scheme" role="option" type="radio" value="dark-more-contrast" data-sign="check" data-sign-style="inline">
                 <span>Dark (more contrast)</span></label></div>
-        <button id="header_button-4" type="button" popovertarget="header_div-3" aria-haspopup="listbox" aria-expanded="false" aria-controls="header_div-3" aria-label="Language" class="icon-globe" data-surround="outline"></button>
-        <div id="header_div-3" popover="auto" role="listbox" aria-labelledby="header_button-4">
+        <button id="header_button-6" type="button" popovertarget="header_div-3" aria-haspopup="listbox" aria-expanded="false" aria-controls="header_div-3" aria-label="Language" class="icon-globe" data-surround="outline"></button>
+        <div id="header_div-3" popover="auto" role="listbox" aria-labelledby="header_button-6">
             <span role="presentation">Select Language</span>
             <button id="header_div-3_button-1" role="option" value="1"></button>
             <button id="header_div-3_button-2" role="option" value="2"></button></div></header>
@@ -285,18 +288,18 @@
                                     <input id="main_section-1_section-40_table_tbody_tr-45_td-1_label_input" type="text" maxlength="100" data-size="sm" data-surround="transparent">
                                     <button id="main_section-1_section-40_table_tbody_tr-45_td-1_label_button" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" aria-haspopup="listbox" aria-expanded="false" aria-controls="main_section-1_section-40_table_tbody_tr-45_td-1_div" aria-label="choose specialization" data-size="sm"></button></label>
                                 <div id="main_section-1_section-40_table_tbody_tr-45_td-1_div" popover="auto" role="listbox" aria-labelledby="main_section-1_section-40_table_tbody_tr-45_td-1_label_button">
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-1" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-2" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-3" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-4" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-5" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-6" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-7" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-8" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-9" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-10" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-11" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-12" role="option"></button></div></td>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-1" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-2" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-3" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-4" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-5" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-6" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-7" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-8" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-9" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-10" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-11" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-45_td-1_div_button-12" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-45_td-1_div" popovertargetaction="hide" role="option"></button></div></td>
                             <td id="main_section-1_section-40_table_tbody_tr-45_td-2"></td>
                             <td id="main_section-1_section-40_table_tbody_tr-45_td-3">
                                 <input id="main_section-1_section-40_table_tbody_tr-45_td-3_input" type="text" inputmode="numeric" pattern="^([1-9][0-9]{0,2}|0)$" value="0" maxlength="3" size="3" data-size="sm" data-surround="transparent"></td>
@@ -482,14 +485,14 @@
                                     <input id="main_section-1_section-40_table_tbody_tr-70_td-1_label_input" type="text" maxlength="100" data-size="sm" data-surround="transparent">
                                     <button id="main_section-1_section-40_table_tbody_tr-70_td-1_label_button" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-70_td-1_div" aria-haspopup="listbox" aria-expanded="false" aria-controls="main_section-1_section-40_table_tbody_tr-70_td-1_div" aria-label="choose specialization" data-size="sm"></button></label>
                                 <div id="main_section-1_section-40_table_tbody_tr-70_td-1_div" popover="auto" role="listbox" aria-labelledby="main_section-1_section-40_table_tbody_tr-70_td-1_label_button">
-                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-1" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-2" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-3" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-4" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-5" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-6" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-7" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-8" role="option"></button></div></td>
+                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-1" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-70_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-2" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-70_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-3" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-70_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-4" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-70_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-5" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-70_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-6" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-70_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-7" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-70_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-70_td-1_div_button-8" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-70_td-1_div" popovertargetaction="hide" role="option"></button></div></td>
                             <td id="main_section-1_section-40_table_tbody_tr-70_td-2"></td>
                             <td id="main_section-1_section-40_table_tbody_tr-70_td-3">
                                 <input id="main_section-1_section-40_table_tbody_tr-70_td-3_input" type="text" inputmode="numeric" pattern="^([1-9][0-9]{0,2}|0)$" value="0" maxlength="3" size="3" data-size="sm" data-surround="transparent"></td>
@@ -521,13 +524,13 @@
                                     <input id="main_section-1_section-40_table_tbody_tr-80_td-1_label_input" type="text" maxlength="100" data-size="sm" data-surround="transparent">
                                     <button id="main_section-1_section-40_table_tbody_tr-80_td-1_label_button" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-80_td-1_div" aria-haspopup="listbox" aria-expanded="false" aria-controls="main_section-1_section-40_table_tbody_tr-80_td-1_div" aria-label="choose specialization" data-size="sm"></button></label>
                                 <div id="main_section-1_section-40_table_tbody_tr-80_td-1_div" popover="auto" role="listbox" aria-labelledby="main_section-1_section-40_table_tbody_tr-80_td-1_label_button">
-                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-1" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-2" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-3" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-4" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-5" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-6" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-7" role="option"></button></div></td>
+                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-1" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-80_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-2" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-80_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-3" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-80_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-4" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-80_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-5" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-80_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-6" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-80_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-80_td-1_div_button-7" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-80_td-1_div" popovertargetaction="hide" role="option"></button></div></td>
                             <td id="main_section-1_section-40_table_tbody_tr-80_td-2"></td>
                             <td id="main_section-1_section-40_table_tbody_tr-80_td-3">
                                 <input id="main_section-1_section-40_table_tbody_tr-80_td-3_input" type="text" inputmode="numeric" pattern="^([1-9][0-9]{0,2}|0)$" value="0" maxlength="3" size="3" data-size="sm" data-surround="transparent"></td>
@@ -798,16 +801,16 @@
                                     <input id="main_section-1_section-40_table_tbody_tr-107_td-1_label_input" type="text" maxlength="100" data-size="sm" data-surround="transparent">
                                     <button id="main_section-1_section-40_table_tbody_tr-107_td-1_label_button" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" aria-haspopup="listbox" aria-expanded="false" aria-controls="main_section-1_section-40_table_tbody_tr-107_td-1_div" aria-label="choose specialization" data-size="sm"></button></label>
                                 <div id="main_section-1_section-40_table_tbody_tr-107_td-1_div" popover="auto" role="listbox" aria-labelledby="main_section-1_section-40_table_tbody_tr-107_td-1_label_button">
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-1" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-2" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-3" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-4" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-5" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-6" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-7" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-8" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-9" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-10" role="option"></button></div></td>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-1" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-2" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-3" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-4" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-5" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-6" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-7" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-8" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-9" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-107_td-1_div_button-10" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-107_td-1_div" popovertargetaction="hide" role="option"></button></div></td>
                             <td id="main_section-1_section-40_table_tbody_tr-107_td-2"></td>
                             <td id="main_section-1_section-40_table_tbody_tr-107_td-3">
                                 <input id="main_section-1_section-40_table_tbody_tr-107_td-3_input" type="text" inputmode="numeric" pattern="^([1-9][0-9]{0,2}|0)$" value="0" maxlength="3" size="3" data-size="sm" data-surround="transparent"></td>
@@ -881,20 +884,20 @@
                                     <input id="main_section-1_section-40_table_tbody_tr-122_td-1_label_input" type="text" maxlength="100" data-size="sm" data-surround="transparent">
                                     <button id="main_section-1_section-40_table_tbody_tr-122_td-1_label_button" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" aria-haspopup="listbox" aria-expanded="false" aria-controls="main_section-1_section-40_table_tbody_tr-122_td-1_div" aria-label="choose specialization" data-size="sm"></button></label>
                                 <div id="main_section-1_section-40_table_tbody_tr-122_td-1_div" popover="auto" role="listbox" aria-labelledby="main_section-1_section-40_table_tbody_tr-122_td-1_label_button">
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-1" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-2" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-3" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-4" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-5" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-6" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-7" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-8" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-9" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-10" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-11" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-12" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-13" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-14" role="option"></button></div></td>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-1" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-2" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-3" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-4" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-5" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-6" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-7" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-8" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-9" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-10" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-11" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-12" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-13" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-122_td-1_div_button-14" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-122_td-1_div" popovertargetaction="hide" role="option"></button></div></td>
                             <td id="main_section-1_section-40_table_tbody_tr-122_td-2"></td>
                             <td id="main_section-1_section-40_table_tbody_tr-122_td-3">
                                 <input id="main_section-1_section-40_table_tbody_tr-122_td-3_input" type="text" inputmode="numeric" pattern="^([1-9][0-9]{0,2}|0)$" value="0" maxlength="3" size="3" data-size="sm" data-surround="transparent"></td>
@@ -968,9 +971,9 @@
                                     <input id="main_section-1_section-40_table_tbody_tr-140_td-1_label_input" type="text" maxlength="100" data-size="sm" data-surround="transparent">
                                     <button id="main_section-1_section-40_table_tbody_tr-140_td-1_label_button" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-140_td-1_div" aria-haspopup="listbox" aria-expanded="false" aria-controls="main_section-1_section-40_table_tbody_tr-140_td-1_div" aria-label="choose specialization" data-size="sm"></button></label>
                                 <div id="main_section-1_section-40_table_tbody_tr-140_td-1_div" popover="auto" role="listbox" aria-labelledby="main_section-1_section-40_table_tbody_tr-140_td-1_label_button">
-                                    <button id="main_section-1_section-40_table_tbody_tr-140_td-1_div_button-1" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-140_td-1_div_button-2" role="option"></button>
-                                    <button id="main_section-1_section-40_table_tbody_tr-140_td-1_div_button-3" role="option"></button></div></td>
+                                    <button id="main_section-1_section-40_table_tbody_tr-140_td-1_div_button-1" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-140_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-140_td-1_div_button-2" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-140_td-1_div" popovertargetaction="hide" role="option"></button>
+                                    <button id="main_section-1_section-40_table_tbody_tr-140_td-1_div_button-3" type="button" popovertarget="main_section-1_section-40_table_tbody_tr-140_td-1_div" popovertargetaction="hide" role="option"></button></div></td>
                             <td id="main_section-1_section-40_table_tbody_tr-140_td-2"></td>
                             <td id="main_section-1_section-40_table_tbody_tr-140_td-3">
                                 <input id="main_section-1_section-40_table_tbody_tr-140_td-3_input" type="text" inputmode="numeric" pattern="^([1-9][0-9]{0,2}|0)$" value="0" maxlength="3" size="3" data-size="sm" data-surround="transparent"></td>
@@ -1038,8 +1041,7 @@
                                 <input id="main_section-1_section-40_table_tbody_tr-147_td-6_input" type="text" inputmode="numeric" pattern="^-?([1-9][0-9]{0,2}|0)$" value="0" maxlength="4" size="4" data-size="sm" data-surround="transparent"></td>
                             <td id="main_section-1_section-40_table_tbody_tr-147_td-7"></td></tr>
                         <tr id="main_section-1_section-40_table_tbody_tr-148">
-                            <th id="main_section-1_section-40_table_tbody_tr-148_th" scope="row">
-                                <input type="text" maxlength="100" data-size="sm"></th>
+                            <th id="main_section-1_section-40_table_tbody_tr-148_th" scope="row"></th>
                             <td id="main_section-1_section-40_table_tbody_tr-148_td-1">
                                 <input id="main_section-1_section-40_table_tbody_tr-148_td-1_input" type="text" maxlength="100" data-size="sm" data-surround="transparent"></td>
                             <td id="main_section-1_section-40_table_tbody_tr-148_td-2"></td>
@@ -1377,7 +1379,7 @@
             <h2 id="main_section-3_h2"></h2>
             <textarea id="main_section-3_textarea" name="main_section-3_textarea" rows="2" maxlength="1000"></textarea>
             <button id="main_section-3_button" type="submit" data-surround="fill">↑</button></section></main>
-    <dialog id="dialog" aria-label="overlay">
+    <dialog id="dialog">
         <label id="dialog_label-1" hidden>
             <span id="dialog_label-1_span"></span>
             <input id="dialog_label-1_input" name="email" type="email" autocomplete="username" maxlength="254" form="form" disabled></label>
@@ -1388,7 +1390,81 @@
         <label id="dialog_label-3" hidden>
             <span id="dialog_label-3_span"></span>
             <input id="dialog_label-3_input" name="create" type="checkbox" form="form" disabled></label>
-        <h3 id="dialog_h3"></h3>
+        <header id="dialog_header">
+            <h3 id="dialog_header_h3"></h3></header>
+        <dl id="dialog_dl" hidden>
+            <dt id="dialog_dl_dt-1"></dt>
+            <dd id="dialog_dl_dd-1">
+                <fieldset id="dialog_dl_dd-1_fieldset" aria-labelledby="dialog_dl_dt-1" hidden disabled>
+                    <label id="dialog_dl_dd-1_fieldset_label-1">
+                        <input id="dialog_dl_dd-1_fieldset_label-1_input" name="1" type="radio" value="1" form="form" checked>
+                        <span id="dialog_dl_dd-1_fieldset_label-1_span"></span></label>
+                    <label id="dialog_dl_dd-1_fieldset_label-2">
+                        <input id="dialog_dl_dd-1_fieldset_label-2_input" name="1" type="radio" value="2" form="form">
+                        <span id="dialog_dl_dd-1_fieldset_label-2_span"></span></label></fieldset></dd>
+            <dt id="dialog_dl_dt-2"></dt>
+            <dd id="dialog_dl_dd-2">
+                <fieldset id="dialog_dl_dd-2_fieldset" aria-labelledby="dialog_dl_dt-2" hidden disabled>
+                    <label id="dialog_dl_dd-2_fieldset_label-1">
+                        <input id="dialog_dl_dd-2_fieldset_label-1_input" name="2" type="radio" value="1" form="form" checked>
+                        <span id="dialog_dl_dd-2_fieldset_label-1_span"></span></label>
+                    <label id="dialog_dl_dd-2_fieldset_label-2">
+                        <input id="dialog_dl_dd-2_fieldset_label-2_input" name="2" type="radio" value="2" form="form">
+                        <span id="dialog_dl_dd-2_fieldset_label-2_span"></span></label></fieldset></dd>
+            <dt id="dialog_dl_dt-3"></dt>
+            <dd id="dialog_dl_dd-3">
+                <fieldset id="dialog_dl_dd-3_fieldset" aria-labelledby="dialog_dl_dt-3" hidden disabled>
+                    <label id="dialog_dl_dd-3_fieldset_label-1">
+                        <input id="dialog_dl_dd-3_fieldset_label-1_input" name="3" type="radio" value="1" form="form" checked>
+                        <span id="dialog_dl_dd-3_fieldset_label-1_span"></span></label>
+                    <label id="dialog_dl_dd-3_fieldset_label-2">
+                        <input id="dialog_dl_dd-3_fieldset_label-2_input" name="3" type="radio" value="2" form="form">
+                        <span id="dialog_dl_dd-3_fieldset_label-2_span"></span></label></fieldset></dd>
+            <dt id="dialog_dl_dt-4"></dt>
+            <dd id="dialog_dl_dd-4">
+                <fieldset id="dialog_dl_dd-4_fieldset" aria-labelledby="dialog_dl_dt-4" hidden disabled>
+                    <label id="dialog_dl_dd-4_fieldset_label-1">
+                        <input id="dialog_dl_dd-4_fieldset_label-1_input" name="4" type="radio" value="1" form="form" checked>
+                        <span id="dialog_dl_dd-4_fieldset_label-1_span"></span></label>
+                    <label id="dialog_dl_dd-4_fieldset_label-2">
+                        <input id="dialog_dl_dd-4_fieldset_label-2_input" name="4" type="radio" value="2" form="form">
+                        <span id="dialog_dl_dd-4_fieldset_label-2_span"></span></label></fieldset></dd>
+            <dt id="dialog_dl_dt-5"></dt>
+            <dd id="dialog_dl_dd-5">
+                <fieldset id="dialog_dl_dd-5_fieldset" aria-labelledby="dialog_dl_dt-5" hidden disabled>
+                    <label id="dialog_dl_dd-5_fieldset_label-1">
+                        <input id="dialog_dl_dd-5_fieldset_label-1_input" name="5" type="radio" value="1" form="form" checked>
+                        <span id="dialog_dl_dd-5_fieldset_label-1_span"></span></label>
+                    <label id="dialog_dl_dd-5_fieldset_label-2">
+                        <input id="dialog_dl_dd-5_fieldset_label-2_input" name="5" type="radio" value="2" form="form">
+                        <span id="dialog_dl_dd-5_fieldset_label-2_span"></span></label></fieldset></dd>
+            <dt id="dialog_dl_dt-6"></dt>
+            <dd id="dialog_dl_dd-6">
+                <fieldset id="dialog_dl_dd-6_fieldset" aria-labelledby="dialog_dl_dt-6" hidden disabled>
+                    <label id="dialog_dl_dd-6_fieldset_label-1">
+                        <input id="dialog_dl_dd-6_fieldset_label-1_input" name="6" type="radio" value="1" form="form" checked>
+                        <span id="dialog_dl_dd-6_fieldset_label-1_span"></span></label>
+                    <label id="dialog_dl_dd-6_fieldset_label-2">
+                        <input id="dialog_dl_dd-6_fieldset_label-2_input" name="6" type="radio" value="2" form="form">
+                        <span id="dialog_dl_dd-6_fieldset_label-2_span"></span></label></fieldset></dd>
+            <dt id="dialog_dl_dt-7"></dt>
+            <dd id="dialog_dl_dd-7">
+                <fieldset id="dialog_dl_dd-7_fieldset" aria-labelledby="dialog_dl_dt-7" hidden disabled>
+                    <label id="dialog_dl_dd-7_fieldset_label-1">
+                        <input id="dialog_dl_dd-7_fieldset_label-1_input" name="7" type="radio" value="1" form="form" checked>
+                        <span id="dialog_dl_dd-7_fieldset_label-1_span"></span></label>
+                    <label id="dialog_dl_dd-7_fieldset_label-2">
+                        <input id="dialog_dl_dd-7_fieldset_label-2_input" name="7" type="radio" value="2" form="form">
+                        <span id="dialog_dl_dd-7_fieldset_label-2_span"></span></label></fieldset></dd>
+            <dt id="dialog_dl_dt-8"></dt>
+            <dd id="dialog_dl_dd-8">
+                <fieldset id="dialog_dl_dd-8_fieldset" aria-labelledby="dialog_dl_dt-8" hidden disabled>
+                    <label id="dialog_dl_dd-8_fieldset_label-1">
+                        <input id="dialog_dl_dd-8_fieldset_label-1_input" name="8" type="radio" value="1" form="form" checked>
+                        <span id="dialog_dl_dd-8_fieldset_label-1_span"></span></label>
+                    <label id="dialog_dl_dd-8_fieldset_label-2">
+                        <input id="dialog_dl_dd-8_fieldset_label-2_input" name="8" type="radio" value="2" form="form">
+                        <span id="dialog_dl_dd-8_fieldset_label-2_span"></span></label></fieldset></dd></dl>
         <div id="dialog_div" role="listbox" hidden>
             <button role="option"></button>
             <button role="option"></button>
@@ -1404,6 +1480,7 @@
             <button id="dialog_label-4_button-1" type="button" data-sign="minus" tabindex="-1" aria-label="decrement"></button>
             <input id="dialog_label-4_input" type="text" inputmode="numeric" pattern="[0-9]*" role="spinbutton" value="0" maxlength="3" size="3" form="form" disabled>
             <button id="dialog_label-4_button-2" type="button" data-sign="plus" tabindex="-1" aria-label="increment"></button></label>
+        <output id="dialog_output" role="alert"></output>
         <button id="dialog_button-1" type="submit" form="form" data-surround="fill"></button>
         <button id="dialog_button-2" type="button" command="request-close" commandfor="dialog" data-surround="outline"></button></dialog>
 

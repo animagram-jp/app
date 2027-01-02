@@ -2,7 +2,7 @@ use alloc::{string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
     cmp::PartialEq,
-    convert::Into,
+    convert::{Infallible, Into},
     fmt::{self, Debug, Display, Formatter},
     iter::Iterator,
     marker::Copy,
@@ -19,18 +19,26 @@ use crate::{
     ColorScheme, Input, Language as Lang, Output,
     bit::{self, Bits, Zero},
     event::store::Persistence,
+    file_store::FileStore,
     host::{
         Attribute, Command, FnName,
         dom::{Id, Segment, Tag},
         parse_url_search_params,
     },
+    object::conflict::{Choice, Describe},
+    parse,
+    sync::is_state,
     time::{Stamp, Zone, from_unix_timestamp_in_ms},
 };
+
+pub mod conflict;
 
 #[derive(Debug)]
 pub enum ObjectError {
     Decode(u32),
     Identifier,
+    Kind(u8),
+    Merge,
 }
 
 bit::field! {
@@ -173,6 +181,288 @@ pub fn identify(bytes: &[u8]) -> Option<Identifier> {
     Identifier::decode(&mut bytes.get(1..)?)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Local,
+    Remote,
+}
+
+/// ```
+/// # use app::object::{Side, select};
+/// assert_eq!(select(Some(1), 1, 2, || unreachable!()), 2);
+/// assert_eq!(select(Some(1), 2, 1, || unreachable!()), 2);
+/// assert_eq!(select(None, 2, 2, || unreachable!()), 2);
+/// assert_eq!(select(Some(1), 2, 3, || Side::Local), 2);
+/// assert_eq!(select(None, 2, 3, || Side::Remote), 3);
+/// ```
+pub fn select<T: Copy + PartialEq>(
+    ancestor: Option<T>,
+    local: T,
+    remote: T,
+    choose: impl FnOnce() -> Side,
+) -> T {
+    if local == remote || ancestor == Some(local) {
+        remote
+    } else if ancestor == Some(remote) {
+        local
+    } else {
+        match choose() {
+            Side::Local => local,
+            Side::Remote => remote,
+        }
+    }
+}
+
+pub trait Merge: Body + Clone + PartialEq {
+    type Item: Bits<Value = u8> + Debug + PartialEq;
+    const CONFLICT: Self::Kind;
+
+    fn merge(
+        ancestor: Option<&Self>,
+        local: &Self,
+        remote: &Self,
+        choose: impl FnMut(Self::Item) -> Side,
+    ) -> Self;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflict<B: Merge> {
+    pub subject:     Identifier,
+    pub items:       Vec<B::Item>,
+    pub alternative: Option<Record<B>>,
+}
+
+impl<B: Merge> Conflict<B> {
+    pub fn differences(&self, current: &B) -> Vec<B::Item> {
+        let mut differences = Vec::new();
+        if let Some(alternative) = &self.alternative {
+            B::merge(None, current, &alternative.body, |item| {
+                if self.items.contains(&item) {
+                    differences.push(item);
+                }
+                Side::Local
+            });
+        }
+        differences
+    }
+
+    pub fn adopt(&self, current: &B, items: &[B::Item]) -> Option<B> {
+        let alternative = self.alternative.as_ref()?;
+        Some(B::merge(None, current, &alternative.body, |item| {
+            if self.items.contains(&item) && items.contains(&item) {
+                Side::Remote
+            } else {
+                Side::Local
+            }
+        }))
+    }
+}
+
+impl<B: Merge> Body for Conflict<B> {
+    type Kind = B::Kind;
+    const KIND: B::Kind = B::CONFLICT;
+}
+
+impl<B: Merge> Input<'_> for Conflict<B> {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        let subject = Identifier::decode(input)?;
+        let items = Vec::<u8>::decode(input)?.into_iter().map(B::Item::from).collect();
+        Some(Self { subject, items, alternative: Option::decode(input)? })
+    }
+}
+
+impl<B: Merge> Output for Conflict<B> {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.subject.encode(output);
+        let items: Vec<u8> = self.items.iter().map(|&item| item.into()).collect();
+        items.encode(output);
+        self.alternative.encode(output);
+    }
+}
+
+impl<B: Merge> Record<B> {
+    pub fn merge(
+        ancestor: Option<&Self>,
+        local: Option<&Self>,
+        remote: Option<&Self>,
+    ) -> (Option<Self>, Option<Conflict<B>>) {
+        let ancestor = ancestor.map(|record| &record.body);
+        let (local, remote) = match (local, remote) {
+            (Some(local), Some(remote)) => (local, remote),
+            (Some(record), None) | (None, Some(record)) => {
+                if ancestor == Some(&record.body) {
+                    return (None, None);
+                }
+                let conflict = ancestor.map(|_| Conflict {
+                    subject:     record.head.get(),
+                    items:       Vec::new(),
+                    alternative: None,
+                });
+                return (Some(record.clone()), conflict);
+            }
+            (None, None) => return (None, None),
+        };
+        let modified = (local.head.get::<Modified>(), remote.head.get::<Modified>());
+        let (latest, alternative) =
+            if modified.0 > modified.1 { (Side::Local, remote) } else { (Side::Remote, local) };
+        let mut items = Vec::new();
+        let body = B::merge(ancestor, &local.body, &remote.body, |item| {
+            items.push(item);
+            latest
+        });
+        let conflict = (!items.is_empty()).then(|| Conflict {
+            subject: remote.head.get(),
+            items,
+            alternative: Some(alternative.clone()),
+        });
+        if body == remote.body {
+            return (Some(remote.clone()), conflict);
+        }
+        let mut head = remote.head;
+        head.set(modified.0.max(modified.1));
+        (Some(Self { head, body }), conflict)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Merged {
+    pub record:   Option<Vec<u8>>,
+    pub conflict: Option<Vec<u8>>,
+}
+
+pub fn merge<B: Merge>(
+    ancestor: Option<&[u8]>,
+    local: Option<&[u8]>,
+    remote: Option<&[u8]>,
+    now_in_ms: u64,
+) -> Result<Merged, ObjectError> {
+    let decode = |bytes: Option<&[u8]>| {
+        bytes.map(|bytes| parse::<Record<B>>(bytes).ok_or(ObjectError::Merge)).transpose()
+    };
+    let (ancestor, local, remote) = (decode(ancestor)?, decode(local)?, decode(remote)?);
+    let (record, conflict) = Record::merge(ancestor.as_ref(), local.as_ref(), remote.as_ref());
+    Ok(Merged {
+        record:   record.map(|record| record.to_bytes()),
+        conflict: conflict.map(|conflict| {
+            let mut record = Record::new(conflict);
+            record.head.set(new_identifier(now_in_ms));
+            record.head.stamp(now_in_ms);
+            record.to_bytes()
+        }),
+    })
+}
+
+pub type Merger = fn(
+    ancestor: Option<&[u8]>,
+    local: Option<&[u8]>,
+    remote: Option<&[u8]>,
+    now_in_ms: u64,
+) -> Result<Merged, ObjectError>;
+
+pub struct Rule<S> {
+    decodable: fn(&[u8]) -> bool,
+    merge:     Merger,
+    subject:   fn(&S, u32) -> Option<u32>,
+    settled:   fn(&S, u32) -> bool,
+    name:      fn(&S, u32) -> Option<String>,
+    choices:   fn(&S, u32, Lang) -> Vec<Choice>,
+    resolve:   fn(&mut S, u32, &[usize], u64),
+}
+
+impl<S: FileStore> Rule<S> {
+    pub const fn record<B: Merge>() -> Self {
+        Self {
+            decodable: |bytes| parse::<Record<B>>(bytes).is_some(),
+            merge:     merge::<B>,
+            subject:   |_, _| None,
+            settled:   |_, _| false,
+            name:      |_, _| None,
+            choices:   |_, _, _| Vec::new(),
+            resolve:   |_, _, _, _| {},
+        }
+    }
+
+    pub const fn conflict<B: Describe>() -> Self {
+        Self {
+            decodable: |bytes| parse::<Record<Conflict<B>>>(bytes).is_some(),
+            merge:     |_, local, remote, _| {
+                Ok(Merged { record: local.and(remote).map(<[u8]>::to_vec), conflict: None })
+            },
+            subject:   |store, id| Conflict::<B>::find_subject(store, id),
+            settled:   |store, id| Conflict::<B>::find_subject(store, id).is_none(),
+            name:      |store, id| Conflict::<B>::find_name(store, id),
+            choices:   |store, id, language| Conflict::<B>::list_choices(store, id, language),
+            resolve:   |store, id, chosen, now_in_ms| {
+                Conflict::<B>::resolve(store, id, chosen, now_in_ms);
+            },
+        }
+    }
+}
+
+pub trait Kinds: From<u8> {
+    fn rule<S: FileStore>(self) -> Option<Rule<S>>;
+
+    fn find_rule<S: FileStore>(bytes: &[u8]) -> Option<Rule<S>> {
+        Self::from(*bytes.first()?).rule()
+    }
+
+    fn check<S: FileStore>(store: &S) -> Result<(), ObjectError> {
+        store.range(0, u32::MAX).filter(|(_, bytes)| !is_state(bytes)).try_for_each(
+            |(id, bytes)| {
+                let &kind = bytes.first().ok_or(ObjectError::Decode(id))?;
+                let rule = Self::find_rule::<S>(bytes).ok_or(ObjectError::Kind(kind))?;
+                if (rule.decodable)(bytes) { Ok(()) } else { Err(ObjectError::Decode(id)) }
+            },
+        )
+    }
+
+    fn list_conflicts<S: FileStore>(store: &S) -> Vec<(u32, u32)> {
+        store
+            .range(0, u32::MAX)
+            .filter_map(|(id, bytes)| Some((id, (Self::find_rule(bytes)?.subject)(store, id)?)))
+            .collect()
+    }
+
+    fn list_settled<S: FileStore>(store: &S) -> Vec<u32> {
+        store
+            .range(0, u32::MAX)
+            .filter(|&(id, bytes)| {
+                Self::find_rule(bytes).is_some_and(|rule| (rule.settled)(store, id))
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    fn find_name(store: &impl FileStore, id: u32) -> Option<String> {
+        (Self::find_rule(store.get(id)?)?.name)(store, id)
+    }
+
+    fn list_choices(store: &impl FileStore, id: u32, language: Lang) -> Vec<Choice> {
+        let rule = store.get(id).and_then(Self::find_rule);
+        rule.map(|rule| (rule.choices)(store, id, language)).unwrap_or_default()
+    }
+
+    fn resolve(store: &mut impl FileStore, id: u32, chosen: &[usize], now_in_ms: u64) {
+        if let Some(rule) = store.get(id).and_then(Self::find_rule) {
+            (rule.resolve)(store, id, chosen, now_in_ms);
+        }
+    }
+
+    fn merge<S: FileStore>(
+        ancestor: Option<&[u8]>,
+        local: Option<&[u8]>,
+        remote: Option<&[u8]>,
+        now_in_ms: u64,
+    ) -> Result<Merged, ObjectError> {
+        let Some(bytes) = local.or(remote) else {
+            return Ok(Merged { record: None, conflict: None });
+        };
+        let &kind = bytes.first().ok_or(ObjectError::Merge)?;
+        let rule = Self::find_rule::<S>(bytes).ok_or(ObjectError::Kind(kind))?;
+        (rule.merge)(ancestor, local, remote, now_in_ms)
+    }
+}
+
 pub fn new_identifier(now_in_ms: u64) -> Identifier {
     let unix_timestamp_in_ms = u128::from(now_in_ms);
     let mut bytes = [0u8; 10];
@@ -285,17 +575,14 @@ impl Toast {
     }
 }
 
-pub struct Preservation<const INPUT_NUMBER: u16> {
+pub struct Preservation {
+    id:          Id,
     persistence: Persistence,
 }
 
-impl<const INPUT_NUMBER: u16> Preservation<INPUT_NUMBER> {
-    pub const fn new(persistence: Persistence) -> Self {
-        Self { persistence }
-    }
-
-    pub fn to_dom() -> Id {
-        Id::new(&[(Tag::Header, 0), (Tag::Input, INPUT_NUMBER)])
+impl Preservation {
+    pub const fn new(id: Id, persistence: Persistence) -> Self {
+        Self { id, persistence }
     }
 
     pub fn persistence(&self) -> Persistence {
@@ -313,16 +600,27 @@ impl<const INPUT_NUMBER: u16> Preservation<INPUT_NUMBER> {
 
     pub fn draw(&self) -> Vec<Command> {
         vec![
-            Command::RemoveAttribute { id: Self::to_dom(), attribute: Attribute::Checked },
+            if self.persistence == Persistence::Synced {
+                Command::SetAttribute {
+                    id:        self.id.clone(),
+                    attribute: Attribute::Checked,
+                    value:     String::new(),
+                }
+            } else {
+                Command::RemoveAttribute {
+                    id:        self.id.clone(),
+                    attribute: Attribute::Checked,
+                }
+            },
             if self.saved() {
                 Command::SetAttribute {
-                    id:        Self::to_dom(),
+                    id:        self.id.clone(),
                     attribute: Attribute::Disabled,
                     value:     String::new(),
                 }
             } else {
                 Command::RemoveAttribute {
-                    id:        Self::to_dom(),
+                    id:        self.id.clone(),
                     attribute: Attribute::Disabled,
                 }
             },
@@ -445,25 +743,48 @@ impl<const BUTTON_NUMBER: u16, const DIV_NUMBER: u16> Language<BUTTON_NUMBER, DI
 }
 
 pub trait Content {
+    fn title(&self, language: Lang) -> &'static str;
     fn display(&self, language: Lang) -> &'static str;
-    fn reveal(&self) -> Vec<Command>;
+    fn reveal(&self, language: Lang) -> Vec<Command>;
     fn conceal() -> Vec<Command>;
+}
+
+impl Content for Infallible {
+    fn title(&self, _: Lang) -> &'static str {
+        match *self {}
+    }
+
+    fn display(&self, _: Lang) -> &'static str {
+        match *self {}
+    }
+
+    fn reveal(&self, _: Lang) -> Vec<Command> {
+        match *self {}
+    }
+
+    fn conceal() -> Vec<Command> {
+        vec![]
+    }
 }
 
 /// ```
 /// # use app::{Language, host::{Command, dom::{Id, Tag}}};
-/// # use app::object::{Content, Dialog};
+/// # use app::object::{self, Content};
 /// struct Entry;
 /// impl Content for Entry {
+///     fn title(&self, _: Language) -> &'static str { "" }
 ///     fn display(&self, _: Language) -> &'static str { "Save" }
-///     fn reveal(&self) -> Vec<Command> { vec![] }
+///     fn reveal(&self, _: Language) -> Vec<Command> { vec![] }
 ///     fn conceal() -> Vec<Command> { vec![] }
 /// }
-/// let dialog = Dialog::<Entry, 1, 1, 2>::Authentication;
-/// assert_eq!(Dialog::<Entry, 1, 1, 2>::to_dom(), Id::new(&[(Tag::Dialog, 0)]));
+/// type Dialog = object::Dialog<Entry>;
+/// let dialog = Dialog::Authentication;
+/// assert_eq!(Dialog::to_dom(), Id::new(&[(Tag::Dialog, 0)]));
+/// assert_eq!(Dialog::to_heading(), Id::new(&[(Tag::Dialog, 0), (Tag::Header, 0), (Tag::H3, 0)]));
+/// assert_eq!(Dialog::to_message(), Id::new(&[(Tag::Dialog, 0), (Tag::Output, 0)]));
 /// assert_eq!(dialog.display(Language::Ja), "ログイン");
 /// let shown = dialog.show(Language::Ja);
-/// assert_eq!(shown.last(), Some(&Command::ShowModal { id: Dialog::<Entry, 1, 1, 2>::to_dom() }));
+/// assert_eq!(shown.last(), Some(&Command::ShowModal { id: Dialog::to_dom() }));
 /// assert!(shown.contains(&Command::SetText {
 ///     id:    Id::new(&[(Tag::Dialog, 0), (Tag::Button, 1)]),
 ///     value: "ログイン".into(),
@@ -472,56 +793,95 @@ pub trait Content {
 ///     id:    Id::new(&[(Tag::Dialog, 0), (Tag::Button, 2)]),
 ///     value: "キャンセル".into(),
 /// }));
-/// let hidden = Dialog::<Entry, 1, 1, 2>::Entry(Entry).hide();
-/// assert_eq!(hidden, [Command::Close { id: Dialog::<Entry, 1, 1, 2>::to_dom() }]);
+/// assert_eq!(Dialog::Entry(Entry).hide(), [Command::Close { id: Dialog::to_dom() }]);
 /// assert_eq!(dialog.hide()[1..], dialog.reset());
 /// ```
 #[derive(Clone, Debug, PartialEq)]
-pub enum Dialog<E, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16> {
+pub enum Dialog<E> {
     Authentication,
     Entry(E),
+    Conflict { id: u32, name: String, choices: Vec<Choice> },
+    Stranger,
 }
 
-impl<E, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16>
-    Dialog<E, LABEL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>
-{
+impl<E: Content> Dialog<E> {
     pub fn to_dom() -> Id {
         Id::new(&[(Tag::Dialog, 0)])
     }
-}
 
-impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL_NUMBER: u16>
-    Dialog<E, LABEL_NUMBER, SUBMIT_NUMBER, CANCEL_NUMBER>
-{
+    pub fn to_form() -> Id {
+        Id::new(&[(Tag::Form, 0)])
+    }
+
+    pub fn to_heading() -> Id {
+        Id::new(&[(Tag::Dialog, 0), (Tag::Header, 0), (Tag::H3, 0)])
+    }
+
+    pub fn to_message() -> Id {
+        Id::new(&[(Tag::Dialog, 0), (Tag::Output, 0)])
+    }
+
     pub fn display(&self, language: Lang) -> &'static str {
         match (self, language) {
             (Self::Authentication, Lang::En(_)) => "Login",
             (Self::Authentication, Lang::Ja) => "ログイン",
             (Self::Entry(entry), _) => entry.display(language),
+            (Self::Conflict { .. }, Lang::En(_)) => "Apply",
+            (Self::Conflict { .. }, Lang::Ja) => "決定",
+            (Self::Stranger, Lang::En(_)) => "Move",
+            (Self::Stranger, Lang::Ja) => "移す",
         }
     }
 
-    pub fn show(&self, language: Lang) -> Vec<Command> {
-        let mut commands = match self {
-            Self::Authentication => {
-                let mut commands = E::conceal();
-                commands.extend(Authentication::reveal::<LABEL_NUMBER>());
-                commands
-            }
-            Self::Entry(entry) => {
-                let mut commands = Authentication::conceal::<LABEL_NUMBER>();
-                commands.extend(entry.reveal());
-                commands
-            }
-        };
+    fn display_cancel(&self, language: Lang) -> &'static str {
+        match (self, language) {
+            (Self::Stranger, Lang::En(_)) => "Log out",
+            (Self::Stranger, Lang::Ja) => "ログアウト",
+            _ => Cancel::display(language),
+        }
+    }
+
+    fn explain(&self, language: Lang) -> [&str; 2] {
+        match self {
+            Self::Authentication => ["", ""],
+            Self::Entry(entry) => [entry.title(language), ""],
+            Self::Conflict { name, .. } => [name, conflict::explain(language)],
+            Self::Stranger => explain_stranger(language),
+        }
+    }
+
+    pub fn draw(&self, language: Lang) -> Vec<Command> {
+        let mut commands: Vec<Command> = [Self::to_heading(), Self::to_message()]
+            .into_iter()
+            .zip(self.explain(language))
+            .map(|(id, text)| Command::SetText { id, value: String::from(text) })
+            .collect();
+        commands.extend(if let Self::Authentication = self {
+            Authentication::reveal()
+        } else {
+            Authentication::conceal()
+        });
+        commands.extend(Choice::conceal());
+        commands.extend(match self {
+            Self::Entry(entry) => entry.reveal(language),
+            Self::Authentication | Self::Conflict { .. } | Self::Stranger => E::conceal(),
+        });
+        if let Self::Conflict { choices, .. } = self {
+            commands.extend(Choice::reveal(choices, language));
+        }
         commands.push(Command::SetText {
-            id:    Submit::<SUBMIT_NUMBER>::to_dom(),
+            id:    Submit::to_dom(),
             value: String::from(self.display(language)),
         });
         commands.push(Command::SetText {
-            id:    Cancel::<CANCEL_NUMBER>::to_dom(),
-            value: String::from(Cancel::<CANCEL_NUMBER>::display(language)),
+            id:    Cancel::to_dom(),
+            value: String::from(self.display_cancel(language)),
         });
+        commands
+    }
+
+    pub fn show(&self, language: Lang) -> Vec<Command> {
+        let mut commands = self.draw(language);
         commands.push(Command::ShowModal { id: Self::to_dom() });
         commands
     }
@@ -534,9 +894,26 @@ impl<E: Content, const LABEL_NUMBER: u16, const SUBMIT_NUMBER: u16, const CANCEL
 
     pub fn reset(&self) -> Vec<Command> {
         match self {
-            Self::Authentication => Authentication::reset::<LABEL_NUMBER>(),
-            Self::Entry(_) => vec![],
+            Self::Authentication => Authentication::reset(),
+            Self::Entry(_) | Self::Conflict { .. } | Self::Stranger => vec![],
         }
+    }
+}
+
+/// ```
+/// # use app::{Language, object::explain_stranger};
+/// assert_eq!(explain_stranger(Language::Ja)[0], "別のアカウントのデータです");
+/// ```
+pub fn explain_stranger(language: Lang) -> [&'static str; 2] {
+    match language {
+        Lang::En(_) => [
+            "This data belongs to another account",
+            "Moving sends everything on this device to the account you are logged in to",
+        ],
+        Lang::Ja => [
+            "別のアカウントのデータです",
+            "移すと、この端末のデータをすべて、ログイン中のアカウントに送ります",
+        ],
     }
 }
 
@@ -553,26 +930,22 @@ crate::enumerate! {
 /// # use app::{Language, host::dom::{Id, Tag}};
 /// # use app::object::Authentication;
 /// assert_eq!(
-///     Authentication::Email.to_dom::<1>(),
+///     Authentication::Email.to_dom(),
 ///     Id::new(&[(Tag::Dialog, 0), (Tag::Label, 1)])
 /// );
 /// assert_eq!(
-///     Authentication::Create.to_name::<1>(),
+///     Authentication::Create.to_name(),
 ///     Id::new(&[(Tag::Dialog, 0), (Tag::Label, 3), (Tag::Span, 0)])
 /// );
 /// assert_eq!(
-///     Authentication::Password.to_input::<1>(),
+///     Authentication::Password.to_input(),
 ///     Id::new(&[(Tag::Dialog, 0), (Tag::Label, 2), (Tag::Input, 1)])
 /// );
 /// assert_eq!(
-///     Authentication::Email.to_input::<1>(),
+///     Authentication::Email.to_input(),
 ///     Id::new(&[(Tag::Dialog, 0), (Tag::Label, 1), (Tag::Input, 0)])
 /// );
-/// assert_eq!(
-///     Authentication::Password.to_dom::<4>(),
-///     Id::new(&[(Tag::Dialog, 0), (Tag::Label, 5)])
-/// );
-/// assert_eq!(Authentication::Other.to_dom::<4>(), Id::new(&[(Tag::Dialog, 0), (Tag::Label, 0)]));
+/// assert_eq!(Authentication::Other.to_dom(), Id::new(&[(Tag::Dialog, 0), (Tag::Label, 0)]));
 /// ```
 impl Authentication {
     const ENTRY: u16 = 1;
@@ -618,19 +991,18 @@ impl Authentication {
         }
     }
 
-    pub fn to_dom<const LABEL_NUMBER: u16>(self) -> Id {
-        let n = self.number().checked_sub(1).map_or(0, |offset| LABEL_NUMBER + offset);
-        Id::new(&[(Tag::Dialog, 0), (Tag::Label, n)])
+    pub fn to_dom(self) -> Id {
+        Id::new(&[(Tag::Dialog, 0), (Tag::Label, self.number())])
     }
 
-    pub fn to_name<const LABEL_NUMBER: u16>(self) -> Id {
-        let mut id = self.to_dom::<LABEL_NUMBER>();
+    pub fn to_name(self) -> Id {
+        let mut id = self.to_dom();
         id.0.push(Segment { tag: Tag::Span, n: 0 });
         id
     }
 
-    pub fn to_input<const LABEL_NUMBER: u16>(self) -> Id {
-        let mut id = self.to_dom::<LABEL_NUMBER>();
+    pub fn to_input(self) -> Id {
+        let mut id = self.to_dom();
         id.0.push(Segment {
             tag: Tag::Input,
             n:   if self == Self::Password { Self::ENTRY } else { 0 },
@@ -638,22 +1010,19 @@ impl Authentication {
         id
     }
 
-    fn reveal<const LABEL_NUMBER: u16>() -> Vec<Command> {
-        Self::draw::<LABEL_NUMBER>(false)
+    fn reveal() -> Vec<Command> {
+        Self::draw(false)
     }
 
-    fn conceal<const LABEL_NUMBER: u16>() -> Vec<Command> {
-        Self::draw::<LABEL_NUMBER>(true)
+    fn conceal() -> Vec<Command> {
+        Self::draw(true)
     }
 
-    fn draw<const LABEL_NUMBER: u16>(concealed: bool) -> Vec<Command> {
+    fn draw(concealed: bool) -> Vec<Command> {
         Self::list()
             .iter()
             .flat_map(|&authentication| {
-                let (dom, input) = (
-                    authentication.to_dom::<LABEL_NUMBER>(),
-                    authentication.to_input::<LABEL_NUMBER>(),
-                );
+                let (dom, input) = (authentication.to_dom(), authentication.to_input());
                 if concealed {
                     [
                         Command::SetAttribute {
@@ -680,14 +1049,11 @@ impl Authentication {
             .collect()
     }
 
-    fn reset<const LABEL_NUMBER: u16>() -> Vec<Command> {
+    fn reset() -> Vec<Command> {
         vec![
-            Command::SetValue {
-                id:    Self::Password.to_input::<LABEL_NUMBER>(),
-                value: String::new(),
-            },
+            Command::SetValue { id: Self::Password.to_input(), value: String::new() },
             Command::RemoveAttribute {
-                id:        Self::Create.to_input::<LABEL_NUMBER>(),
+                id:        Self::Create.to_input(),
                 attribute: Attribute::Checked,
             },
         ]
@@ -697,16 +1063,15 @@ impl Authentication {
 /// ```
 /// # use app::host::dom::{Id, Tag};
 /// # use app::object::Submit;
-/// assert_eq!(Submit::<1>::to_dom(), Id::new(&[(Tag::Dialog, 0), (Tag::Button, 1)]));
-/// assert_eq!(Submit::<0>::to_dom(), Id::new(&[(Tag::Dialog, 0), (Tag::Button, 0)]));
-/// assert_eq!(Submit::<1>::from_dom(&Submit::<1>::to_dom()), Some(Submit));
+/// assert_eq!(Submit::to_dom(), Id::new(&[(Tag::Dialog, 0), (Tag::Button, 1)]));
+/// assert_eq!(Submit::from_dom(&Submit::to_dom()), Some(Submit));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Submit<const BUTTON_NUMBER: u16>;
+pub struct Submit;
 
-impl<const BUTTON_NUMBER: u16> Submit<BUTTON_NUMBER> {
+impl Submit {
     pub fn to_dom() -> Id {
-        Id::new(&[(Tag::Dialog, 0), (Tag::Button, BUTTON_NUMBER)])
+        Id::new(&[(Tag::Dialog, 0), (Tag::Button, 1)])
     }
 
     pub fn from_dom(id: &Id) -> Option<Self> {
@@ -717,15 +1082,15 @@ impl<const BUTTON_NUMBER: u16> Submit<BUTTON_NUMBER> {
 /// ```
 /// # use app::{Language, host::dom::{Id, Tag}};
 /// # use app::object::Cancel;
-/// assert_eq!(Cancel::<2>::to_dom(), Id::new(&[(Tag::Dialog, 0), (Tag::Button, 2)]));
-/// assert_eq!(Cancel::<2>::display(Language::Ja), "キャンセル");
+/// assert_eq!(Cancel::to_dom(), Id::new(&[(Tag::Dialog, 0), (Tag::Button, 2)]));
+/// assert_eq!(Cancel::display(Language::Ja), "キャンセル");
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cancel<const BUTTON_NUMBER: u16>;
+pub struct Cancel;
 
-impl<const BUTTON_NUMBER: u16> Cancel<BUTTON_NUMBER> {
+impl Cancel {
     pub fn to_dom() -> Id {
-        Id::new(&[(Tag::Dialog, 0), (Tag::Button, BUTTON_NUMBER)])
+        Id::new(&[(Tag::Dialog, 0), (Tag::Button, 2)])
     }
 
     pub fn display(language: Lang) -> &'static str {
@@ -835,22 +1200,24 @@ mod preservation_tests {
     use super::*;
 
     #[test]
-    fn the_checkbox_sits_at_the_header_input_given_by_its_type() {
-        assert_eq!(Preservation::<1>::to_dom(), Id::new(&[(Tag::Header, 0), (Tag::Input, 1)]));
-        assert_eq!(Preservation::<2>::to_dom(), Id::new(&[(Tag::Header, 0), (Tag::Input, 2)]));
-    }
-
-    #[test]
-    fn every_mark_unchecks_the_box_and_disables_it_exactly_when_the_new_persistence_is_saved() {
+    fn every_mark_checks_the_box_once_synced_and_disables_it_once_saved() {
         for &from in Persistence::LIST {
             for &to in Persistence::LIST {
-                let mut preservation = Preservation::<2>::new(from);
+                let id = Id::new(&[(Tag::Header, 0), (Tag::Input, 2)]);
+                let mut preservation = Preservation::new(id.clone(), from);
                 let commands = preservation.mark(to);
-                let id = Preservation::<2>::to_dom();
                 let expected = vec![
-                    Command::RemoveAttribute {
-                        id:        id.clone(),
-                        attribute: Attribute::Checked,
+                    if to == Persistence::Synced {
+                        Command::SetAttribute {
+                            id:        id.clone(),
+                            attribute: Attribute::Checked,
+                            value:     String::new(),
+                        }
+                    } else {
+                        Command::RemoveAttribute {
+                            id:        id.clone(),
+                            attribute: Attribute::Checked,
+                        }
                     },
                     if to.saved() {
                         Command::SetAttribute {
@@ -881,37 +1248,65 @@ mod dialog_tests {
     struct Entry;
 
     impl Content for Entry {
+        fn title(&self, _: Lang) -> &'static str {
+            "title"
+        }
+
         fn display(&self, _: Lang) -> &'static str {
             "Save"
         }
 
-        fn reveal(&self) -> Vec<Command> {
-            vec![Command::SetText {
-                id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
-                value: String::from("revealed"),
-            }]
+        fn reveal(&self, _: Lang) -> Vec<Command> {
+            vec![Command::RemoveAttribute { id: part(), attribute: Attribute::Hidden }]
         }
 
         fn conceal() -> Vec<Command> {
-            vec![Command::SetText {
-                id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
-                value: String::new(),
+            vec![Command::SetAttribute {
+                id:        part(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
             }]
         }
     }
 
-    type Subject = Dialog<Entry, 1, 2, 3>;
+    fn part() -> Id {
+        Id::new(&[(Tag::Dialog, 0), (Tag::Div, 0)])
+    }
+
+    type Subject = Dialog<Entry>;
 
     #[test]
-    fn showing_one_content_conceals_the_other() {
+    fn showing_one_content_conceals_the_others() {
         for language in [Lang::Ja, Lang::En(En::Gb)] {
-            for (dialog, authenticating) in
-                [(Subject::Authentication, true), (Subject::Entry(Entry), false)]
-            {
+            let choice = Choice { name: String::from("a"), values: ["b", "c"].map(String::from) };
+            let cases = [
+                (Subject::Authentication, ["", ""], "Cancel"),
+                (Subject::Entry(Entry), ["title", ""], "Cancel"),
+                (
+                    Subject::Conflict {
+                        id:      1,
+                        name:    String::from("a"),
+                        choices: vec![choice],
+                    },
+                    ["a", conflict::explain(language)],
+                    "Cancel",
+                ),
+                (Subject::Stranger, explain_stranger(language), "Log out"),
+            ];
+            for (dialog, texts, cancel) in cases {
+                let authenticating = matches!(dialog, Subject::Authentication);
                 let commands = dialog.show(language);
+                assert_eq!(
+                    states(&commands, &part(), Attribute::Hidden).last().copied(),
+                    Some(!matches!(dialog, Subject::Entry(_)))
+                );
+                assert_eq!(
+                    states(&commands, &Choice::to_dom(1), Attribute::Hidden).last().copied(),
+                    Some(!matches!(dialog, Subject::Conflict { .. }))
+                );
                 for &authentication in Authentication::list() {
-                    let label = authentication.to_dom::<1>();
-                    let input = authentication.to_input::<1>();
+                    let label = authentication.to_dom();
+                    let input = authentication.to_input();
                     assert_eq!(
                         states(&commands, &label, Attribute::Hidden).last().copied(),
                         Some(!authenticating)
@@ -921,18 +1316,23 @@ mod dialog_tests {
                         Some(!authenticating)
                     );
                 }
-                let heading = if authenticating { "" } else { "revealed" };
+                for (id, text) in [Subject::to_heading(), Subject::to_message()].iter().zip(texts) {
+                    assert!(commands.contains(&Command::SetText {
+                        id:    id.clone(),
+                        value: String::from(text),
+                    }));
+                }
                 assert!(commands.contains(&Command::SetText {
-                    id:    Id::new(&[(Tag::Dialog, 0), (Tag::H3, 0)]),
-                    value: String::from(heading),
-                }));
-                assert!(commands.contains(&Command::SetText {
-                    id:    Submit::<2>::to_dom(),
+                    id:    Submit::to_dom(),
                     value: String::from(dialog.display(language)),
                 }));
                 assert!(commands.contains(&Command::SetText {
-                    id:    Cancel::<3>::to_dom(),
-                    value: String::from(Cancel::<3>::display(language)),
+                    id:    Cancel::to_dom(),
+                    value: String::from(match language {
+                        Lang::En(_) => cancel,
+                        Lang::Ja if cancel == "Cancel" => "キャンセル",
+                        Lang::Ja => "ログアウト",
+                    }),
                 }));
                 assert_eq!(commands.last(), Some(&Command::ShowModal { id: Subject::to_dom() }));
             }
@@ -958,7 +1358,7 @@ mod dialog_tests {
     }
 
     #[test]
-    fn every_authentication_part_exists_in_each_html_with_its_form_name() {
+    fn every_shared_part_exists_in_each_html_with_its_form_name_and_role() {
         let opening = |html: &str, id: &Id| {
             let name =
                 id.0.iter()
@@ -975,10 +1375,21 @@ mod dialog_tests {
         for app in ["calendar", "coc7th"] {
             let path = format!("{}/distribution/{app}/index.html", env!("CARGO_MANIFEST_DIR"));
             let html = fs::read_to_string(path).unwrap();
+            for (id, attribute) in [
+                (Subject::to_dom(), "id=\"dialog\""),
+                (Subject::to_form(), "method=\"dialog\""),
+                (Subject::to_heading(), "id=\"dialog_header_h3\""),
+                (Subject::to_message(), "id=\"dialog_output\""),
+                (Submit::to_dom(), "type=\"submit\""),
+                (Cancel::to_dom(), "command=\"request-close\""),
+            ] {
+                let tag = opening(&html, &id);
+                assert!(tag.contains(attribute), "{app}: {tag}");
+            }
             for &authentication in Authentication::list() {
-                opening(&html, &authentication.to_dom::<1>());
-                opening(&html, &authentication.to_name::<1>());
-                let input = opening(&html, &authentication.to_input::<1>());
+                opening(&html, &authentication.to_dom());
+                opening(&html, &authentication.to_name());
+                let input = opening(&html, &authentication.to_input());
                 assert!(
                     input.contains(&format!("name=\"{}\"", authentication.name())),
                     "{app}: {input}"
@@ -989,9 +1400,11 @@ mod dialog_tests {
 
     #[test]
     fn ids_of_other_numbers_belong_to_no_submit() {
-        assert_eq!(Submit::<1>::from_dom(&Submit::<0>::to_dom()), None);
-        assert_eq!(Submit::<0>::from_dom(&Submit::<1>::to_dom()), None);
-        assert_eq!(Submit::<1>::from_dom(&Subject::to_dom()), None);
+        for n in 0..5 {
+            let id = Id::new(&[(Tag::Dialog, 0), (Tag::Button, n)]);
+            assert_eq!(Submit::from_dom(&id), (id == Submit::to_dom()).then_some(Submit));
+        }
+        assert_eq!(Submit::from_dom(&Subject::to_dom()), None);
     }
 }
 

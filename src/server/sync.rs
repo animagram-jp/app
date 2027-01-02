@@ -58,9 +58,9 @@ pub const RECORD_SIZE_MIN: usize = bit::bytes(<Identifier as Field>::BITS) + 8 +
 pub const OUTCOME_SIZE_MIN: usize =
     size_of::<u8>() + size_of::<u64>() + Flags::BYTES + size_of::<u16>();
 pub const PULL_SIZE_MAX: usize =
-    BODY_SIZE_MAX - size_of::<u64>() - size_of::<u8>() - size_of::<u16>();
-pub const PUSH_SIZE_MAX: usize = BODY_SIZE_MAX - size_of::<u16>();
-pub const OUTCOMES_SIZE_MAX: usize = BODY_SIZE_MAX - size_of::<u64>() - size_of::<u16>();
+    BODY_SIZE_MAX - 2 * size_of::<u64>() - size_of::<u8>() - size_of::<u16>();
+pub const PUSH_SIZE_MAX: usize = BODY_SIZE_MAX - size_of::<u64>() - size_of::<u16>();
+pub const OUTCOMES_SIZE_MAX: usize = BODY_SIZE_MAX - 2 * size_of::<u64>() - size_of::<u16>();
 pub const CIPHERTEXT_SIZE_MAX: usize = PULL_SIZE_MAX - RECORD_SIZE_MIN;
 
 const _: () = assert!(RECORD_SIZE_MIN + CIPHERTEXT_SIZE_MAX <= PUSH_SIZE_MAX);
@@ -71,6 +71,7 @@ pub enum SyncError {
     Store(String),
     Record(u32),
     Ciphertext(usize),
+    Random(getrandom::Error),
 }
 
 impl Display for SyncError {
@@ -85,6 +86,7 @@ impl WireError for SyncError {
             SyncError::Store(_) => path.push(2),
             SyncError::Record(_) => path.push(3),
             SyncError::Ciphertext(_) => path.push(4),
+            SyncError::Random(_) => path.push(5),
         }
     }
 
@@ -92,6 +94,7 @@ impl WireError for SyncError {
         match self {
             SyncError::Store(message) => message.clone(),
             SyncError::Record(id) => format!("sync record {id}"),
+            SyncError::Random(error) => error.to_string(),
             other => other.to_string(),
         }
     }
@@ -211,6 +214,7 @@ pub struct Collection<S: FileStore> {
     store:         S,
     by_identifier: BTreeMap<Identifier, u32>,
     by_version:    BTreeMap<u64, u32>,
+    epoch:         u64,
     head:          u64,
 }
 
@@ -230,7 +234,25 @@ impl<S: FileStore> Collection<S> {
             }
             head = head.max(record.version);
         }
-        Ok(Self { store, by_identifier, by_version, head })
+        let mut epoch = [0; 8];
+        getrandom::fill(&mut epoch).map_err(SyncError::Random)?;
+        let epoch = u64::from_le_bytes(epoch).max(1);
+        Ok(Self { store, by_identifier, by_version, epoch, head })
+    }
+
+    pub fn answer_pull(&self, epoch: u64, since: u64, budget: usize) -> Vec<u8> {
+        let since = if epoch == self.epoch { since } else { 0 };
+        let (records, more) = self.pull(since, budget);
+        encode_pull(self.epoch, self.head, &records, more)
+    }
+
+    pub fn answer_push(&mut self, epoch: u64, entries: &[Entry]) -> Result<Vec<u8>, SyncError> {
+        let mut outcomes = Vec::new();
+        if epoch == self.epoch {
+            outcomes = self.push(entries)?;
+            self.save()?;
+        }
+        Ok(encode_push(self.epoch, self.head, &outcomes))
     }
 
     pub fn head(&self) -> u64 {
@@ -314,8 +336,9 @@ impl<S: FileStore> Collection<S> {
     }
 }
 
-pub fn encode_pull(head: u64, records: &[Record], more: bool) -> Vec<u8> {
+pub fn encode_pull(epoch: u64, head: u64, records: &[Record], more: bool) -> Vec<u8> {
     let mut output = Vec::new();
+    epoch.encode(&mut output);
     head.encode(&mut output);
     (more as u8).encode(&mut output);
     (records.len() as u16).encode(&mut output);
@@ -328,8 +351,9 @@ pub fn encode_pull(head: u64, records: &[Record], more: bool) -> Vec<u8> {
     output
 }
 
-pub fn encode_push(head: u64, outcomes: &[Outcome]) -> Vec<u8> {
+pub fn encode_push(epoch: u64, head: u64, outcomes: &[Outcome]) -> Vec<u8> {
     let mut output = Vec::new();
+    epoch.encode(&mut output);
     head.encode(&mut output);
     (outcomes.len() as u16).encode(&mut output);
     for outcome in outcomes {
@@ -351,7 +375,8 @@ pub fn encode_push(head: u64, outcomes: &[Outcome]) -> Vec<u8> {
     output
 }
 
-pub fn decode_pull(input: &mut &[u8]) -> Option<(u64, Vec<Record>, bool)> {
+pub fn decode_pull(input: &mut &[u8]) -> Option<(u64, u64, Vec<Record>, bool)> {
+    let epoch = Input::decode(input)?;
     let head = Input::decode(input)?;
     let more = u8::decode(input)? != 0;
     let count = u16::decode(input)?;
@@ -365,13 +390,18 @@ pub fn decode_pull(input: &mut &[u8]) -> Option<(u64, Vec<Record>, bool)> {
             })
         })
         .collect::<Option<Vec<Record>>>()?;
-    Some((head, records, more))
+    Some((epoch, head, records, more))
 }
 
-pub fn decode_push(input: &mut &[u8], entries: &[Entry]) -> Option<(u64, Vec<Outcome>)> {
+pub fn decode_push(
+    input: &mut &[u8],
+    epoch: u64,
+    entries: &[Entry],
+) -> Option<(u64, u64, Vec<Outcome>)> {
+    let answered: u64 = Input::decode(input)?;
     let head = Input::decode(input)?;
     let count = usize::from(u16::decode(input)?);
-    if count > entries.len() || (count == 0 && !entries.is_empty()) {
+    if count > entries.len() || (count == 0 && !entries.is_empty() && answered == epoch) {
         return None;
     }
     let outcomes = entries
@@ -394,7 +424,7 @@ pub fn decode_push(input: &mut &[u8], entries: &[Entry]) -> Option<(u64, Vec<Out
             }
         })
         .collect::<Option<Vec<Outcome>>>()?;
-    Some((head, outcomes))
+    Some((answered, head, outcomes))
 }
 
 #[cfg(test)]
@@ -435,8 +465,9 @@ mod tests {
             flags:      Flags::ZERO,
             ciphertext: b"x".to_vec(),
         }];
-        let bytes = encode_pull(7, &records, true);
+        let bytes = encode_pull(6, 7, &records, true);
         let mut rest = &bytes[..];
+        assert_eq!(u64::decode(&mut rest), Some(6));
         assert_eq!(u64::decode(&mut rest), Some(7));
         assert_eq!(u8::decode(&mut rest), Some(1));
         assert_eq!(u16::decode(&mut rest), Some(1));
@@ -452,8 +483,9 @@ mod tests {
             flags:      Flags::ZERO,
             ciphertext: b"srv".to_vec(),
         };
-        let bytes = encode_push(5, &[Outcome::Accepted(4), Outcome::Conflict(conflict)]);
+        let bytes = encode_push(6, 5, &[Outcome::Accepted(4), Outcome::Conflict(conflict)]);
         let mut rest = &bytes[..];
+        assert_eq!(u64::decode(&mut rest), Some(6));
         assert_eq!(u64::decode(&mut rest), Some(5));
         assert_eq!(u16::decode(&mut rest), Some(2));
         assert_eq!(
@@ -480,7 +512,7 @@ mod tests {
 
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 mod collection_tests {
-    use alloc::boxed::Box;
+    use alloc::{boxed::Box, vec};
 
     use super::{tests::identifier, *};
     use crate::{
@@ -593,7 +625,7 @@ mod collection_tests {
         let entries = [entry(1, 0, b"a"), entry(2, 0, b"b"), entry(3, 0, b"c"), entry(4, 0, b"d")];
         let outcomes = collection.push(&entries).unwrap();
         assert!(matches!(outcomes.as_slice(), [Outcome::Conflict(_), Outcome::Conflict(_)]));
-        assert!(encode_push(collection.head(), &outcomes).len() <= BODY_SIZE_MAX);
+        assert!(encode_push(collection.epoch, collection.head(), &outcomes).len() <= BODY_SIZE_MAX);
         assert_eq!(collection.head(), 3);
         assert_eq!(collection.get(&identifier(4)), None);
 
@@ -620,11 +652,14 @@ mod collection_tests {
 
         let (records, more) = collection.pull(0, PULL_SIZE_MAX);
         assert_eq!((records.len(), more), (1, false));
-        assert_eq!(encode_pull(collection.head(), &records, more).len(), BODY_SIZE_MAX);
+        assert_eq!(
+            encode_pull(collection.epoch, collection.head(), &records, more).len(),
+            BODY_SIZE_MAX
+        );
 
         let outcomes = collection.push(&[largest]).unwrap();
         assert!(matches!(outcomes.as_slice(), [Outcome::Conflict(_)]));
-        assert!(encode_push(collection.head(), &outcomes).len() <= BODY_SIZE_MAX);
+        assert!(encode_push(collection.epoch, collection.head(), &outcomes).len() <= BODY_SIZE_MAX);
     }
 
     #[test]
@@ -657,6 +692,40 @@ mod collection_tests {
         assert!(!more);
         assert!(rest.is_empty());
         assert_eq!(collection.pull(4, usize::MAX).0.len(), 0);
+    }
+
+    #[test]
+    fn a_request_of_another_epoch_is_answered_from_the_start_and_pushes_nothing() {
+        let root_path = MemoryRoot::new();
+        let open = || {
+            Collection::new(
+                MemoryStore::handles(&root_path, "user/1/epoch", VERSION)
+                    .1
+                    .and_then(MemoryStore::new)
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let mut collection = open();
+        let entries = [entry(1, 0, b"a")];
+        let epoch = collection.epoch;
+        for stale in [0, epoch ^ 1] {
+            let answer = collection.answer_push(stale, &entries).unwrap();
+            assert_eq!(decode_push(&mut &answer[..], stale, &entries), Some((epoch, 0, vec![])));
+        }
+        let answer = collection.answer_push(epoch, &entries).unwrap();
+        assert_eq!(
+            decode_push(&mut &answer[..], epoch, &entries),
+            Some((epoch, 1, vec![Outcome::Accepted(1)]))
+        );
+        let count = |collection: &Collection<MemoryStore>, epoch| {
+            let answer = collection.answer_pull(epoch, 1, PULL_SIZE_MAX);
+            decode_pull(&mut &answer[..]).unwrap().2.len()
+        };
+        assert_eq!(count(&collection, epoch), 0);
+        let reopened = open();
+        assert_ne!(reopened.epoch, epoch);
+        assert_eq!(count(&reopened, epoch), 1);
     }
 
     #[test]

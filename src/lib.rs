@@ -59,6 +59,8 @@ pub mod coc7th;
 pub mod credential;
 pub mod event;
 pub mod file_store;
+#[cfg(feature = "vault")]
+pub mod handler;
 pub mod host;
 #[cfg(feature = "meet")]
 pub mod meet;
@@ -337,6 +339,25 @@ impl<'a, T: Input<'a>> Input<'a> for Vec<T> {
     }
 }
 
+impl<'a, T: Input<'a>> Input<'a> for Option<T> {
+    fn decode(input: &mut &'a [u8]) -> Option<Self> {
+        match u8::decode(input)? {
+            0 => Some(None),
+            1 => Some(Some(T::decode(input)?)),
+            _ => None,
+        }
+    }
+}
+
+impl<T: Output> Output for Option<T> {
+    fn encode(&self, output: &mut Vec<u8>) {
+        u8::from(self.is_some()).encode(output);
+        if let Some(value) = self {
+            value.encode(output);
+        }
+    }
+}
+
 impl Input<'_> for String {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         String::from_utf8(Vec::<u8>::decode(input)?).ok()
@@ -374,6 +395,12 @@ impl<T: Output> Output for [T] {
         for item in self {
             item.encode(output);
         }
+    }
+}
+
+impl<T: Output> Output for Vec<T> {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self[..].encode(output);
     }
 }
 
@@ -779,6 +806,11 @@ mod error_tests {
             (Error::Sync(SyncError::Store(message())), vec![11, 2], "m"),
             (Error::Sync(SyncError::Record(9)), vec![11, 3], "sync record 9"),
             (Error::Sync(SyncError::Ciphertext(1)), vec![11, 4], "Ciphertext(1)"),
+            (
+                Error::Sync(SyncError::Random(getrandom::Error::UNSUPPORTED)),
+                vec![11, 5],
+                "getrandom: this target is not supported",
+            ),
         ]);
         #[cfg(feature = "credential")]
         cases.extend([
