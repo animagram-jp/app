@@ -971,7 +971,7 @@ async function main() {
 
     if (!WebAssembly.Module.imports(module).some((entry) => entry.kind === "memory")) {
         (async () => {
-            const { default: instantiate, Queue, arena_offset, initialize, process_event } =
+            const { default: instantiate, start, arena_offset, initialize, process_event } =
                 await import(new URL("app.js?v={version}", APP_DIRECTORY).href);
             const wasm = await instantiate({ module_or_path: module });
 
@@ -982,7 +982,7 @@ async function main() {
 
             host.process_event = process_event;
 
-            await Queue.start(...read_environment());
+            await start(...read_environment());
             bind();
             process_event();
             host.drain();

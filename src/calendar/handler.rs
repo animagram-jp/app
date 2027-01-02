@@ -29,11 +29,11 @@ use crate::{
         page::{Dialog, Header, Page, StepButton, SurfaceList},
     },
     event::{
-        self, Event, FileEvent, Handler as _, Keyring, Opened, file,
+        self, Event, FileEvent, Handler as _, Keyring, file,
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
-    file_store::{self, FileStore, Mount},
+    file_store::{self, FileStore, Opened},
     host::{Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit},
     object::{
         self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
@@ -1465,7 +1465,7 @@ impl<S: FileStore> Handler<S> {
     }
 }
 
-impl<S: Mount> Handler<S> {
+impl<S: FileStore> Handler<S> {
     pub(super) fn set_imported(store: &mut S, mut imported: Imported) -> Result<bool, ImportError> {
         let tags = imported.tags.iter().map(|t| (t.head.get::<Identifier>(), Some(t.parent)));
         let appointments = imported.appointments.iter().map(|a| (a.head.get::<Identifier>(), None));
@@ -1539,10 +1539,13 @@ impl<S: Mount> Handler<S> {
     }
 }
 
-impl<S: Mount> event::Handler for Handler<S> {
+impl<S: FileStore> event::Handler for Handler<S> {
     type Store = S;
+    const IDENTIFIER: file_store::Identifier = STORE_IDENTIFIER;
 
-    async fn ready(
+    fn ready(
+        identifier: file_store::Identifier,
+        opened: Opened<S>,
         viewport_width_in_px: f64,
         _viewport_height_in_px: f64,
         rem_in_px: f64,
@@ -1565,14 +1568,8 @@ impl<S: Mount> event::Handler for Handler<S> {
         let mut handler = Self::new(viewport_width_in_px, today, rem_in_px);
         handler.now_in_ms = now_in_ms;
         handler.color_scheme = color_scheme;
-        let opened = match Self::find(STORE_IDENTIFIER).await {
-            Ok(identifier) => {
-                handler.store_identifier = identifier;
-                store::open::<S>(identifier).await
-            }
-            Err(error) => Err(error),
-        };
-        match opened {
+        handler.store_identifier = identifier;
+        match opened.and_then(S::new) {
             Ok(opened) => handler.attach(opened),
             Err(error) => handler.startup.push(Error::FileStore(error)),
         }
@@ -1787,14 +1784,14 @@ mod tests {
 
     use super::*;
     use crate::{
-        En, Rng, block_on,
+        En, Rng,
         calendar::{
             YEAR_DAY,
             appointment::{CardPart, Field, Spatial},
             tests::sample,
         },
         event::gesture::Thresholds,
-        file_store::{FileStoreError, MemoryHandles, MemoryStore, cases::FaultInjector},
+        file_store::{FileStoreError, MemoryFile, MemoryRoot, MemoryStore, cases::FaultInjector},
         host::{Flags, FnName, KeyName, dom::Id, states},
         object::{Created, Modified},
         time::pack,
@@ -1822,6 +1819,7 @@ mod tests {
 
     #[test]
     fn ready_follows_the_local_date() {
+        let root_path = MemoryRoot::new();
         let new_millennium = 946_684_800_000;
         for (now, offset, expected) in [
             (new_millennium, 0, (2000, 1, 1)),
@@ -1830,7 +1828,11 @@ mod tests {
             (new_millennium + 899 * 60_000, 540, (2000, 1, 1)),
             (new_millennium + 900 * 60_000, 540, (2000, 1, 2)),
         ] {
-            let handler = block_on(Handler::<MemoryStore>::ready(
+            let (version, opened) =
+                MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version);
+            let handler = Handler::<MemoryStore>::ready(
+                crate::file_store::Identifier { version, ..STORE_IDENTIFIER },
+                opened,
                 VIEWPORT,
                 0.0,
                 REM,
@@ -1838,7 +1840,7 @@ mod tests {
                 offset,
                 ColorScheme::Light,
                 String::new(),
-            ));
+            );
             let (year, month, day) = expected;
             assert_eq!(handler.base(), pack(0, 0, 0, 0, day, month, year, 0, 0), "{now} {offset}");
         }
@@ -2056,7 +2058,7 @@ mod tests {
         })
     }
 
-    fn process_element<S: Mount>(
+    fn process_element<S: FileStore>(
         handler: &mut Handler<S>,
         event_type: EventType,
         id: Id,
@@ -2080,7 +2082,7 @@ mod tests {
         });
     }
 
-    fn process_gesture<S: Mount>(
+    fn process_gesture<S: FileStore>(
         handler: &mut Handler<S>,
         gesture: Gesture,
     ) -> (Vec<Event>, Vec<Command>) {
@@ -2221,20 +2223,20 @@ mod tests {
         assert_eq!(texts(&commands).len(), 2);
     }
 
-    fn start<S: Mount>(handler: &mut Handler<S>) -> u32 {
+    fn start<S: FileStore>(handler: &mut Handler<S>) -> u32 {
         match handler.read.start(Page::Import.to_dom()) {
             Command::ReadFile { request, offset: 0, .. } => request,
             command => panic!("{command:?}"),
         }
     }
 
-    fn read<S: Mount>(handler: &mut Handler<S>, bytes: &[u8]) -> (Vec<Event>, Vec<Command>) {
+    fn read<S: FileStore>(handler: &mut Handler<S>, bytes: &[u8]) -> (Vec<Event>, Vec<Command>) {
         let request = start(handler);
         let part = FileEvent::Part { size: bytes.len() as u32, bytes: bytes.to_vec() };
         handler.process_file(request, part)
     }
 
-    fn read_sample<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
+    fn read_sample<S: FileStore>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
         read(handler, &sample())
     }
 
@@ -2377,7 +2379,7 @@ mod tests {
 
     #[test]
     fn a_record_of_the_same_schema_and_identifier_is_overwritten_in_place() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         assert!(set_document(&mut store, &document(|_| {}), EARLIER).unwrap());
         let before = contents(&store);
         let body = document(|document| {
@@ -2407,7 +2409,7 @@ mod tests {
 
     #[test]
     fn a_record_of_a_new_identifier_is_added_and_an_unnamed_one_stays() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         set_document(&mut store, &document(|_| {}), EARLIER).unwrap();
         let before = contents(&store);
         let body = document(|document| {
@@ -2427,7 +2429,7 @@ mod tests {
 
     #[test]
     fn a_document_already_held_changes_nothing() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         assert!(set_document(&mut store, &sample(), EARLIER).unwrap());
         store.save().unwrap();
         let before = contents(&store);
@@ -2453,7 +2455,7 @@ mod tests {
             }),
         ];
         for body in swapped {
-            let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+            let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
             set_document(&mut store, &document(|_| {}), EARLIER).unwrap();
             let before = contents(&store);
             assert!(matches!(
@@ -2466,7 +2468,7 @@ mod tests {
 
     #[test]
     fn a_damaged_record_is_overwritten_and_other_records_are_left_alone() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         set_document(&mut store, &document(|_| {}), EARLIER).unwrap();
         let ids: Vec<u32> = contents(&store).into_iter().map(|(id, _)| id).collect();
         for id in [ids[0], ids[3]] {
@@ -2554,7 +2556,7 @@ mod tests {
     const STATUS_IDENTIFIER: Identifier = Identifier(900u128.to_le_bytes());
     const TYPE_IDENTIFIER: Identifier = Identifier(901u128.to_le_bytes());
 
-    fn appointments<S: Mount>(handler: &Handler<S>) -> Vec<Record<Appointment>> {
+    fn appointments<S: FileStore>(handler: &Handler<S>) -> Vec<Record<Appointment>> {
         handler.store.as_ref().and_then(|store| store::list(store).ok()).unwrap_or_default()
     }
 
@@ -2569,8 +2571,10 @@ mod tests {
     }
 
     fn load(handler: &mut Handler<MemoryStore>, appointments: Vec<(u32, Record<Appointment>)>) {
-        let mut backend =
-            handler.store.take().unwrap_or_else(|| MemoryStore::new(MemoryHandles::new()).unwrap());
+        let mut backend = handler
+            .store
+            .take()
+            .unwrap_or_else(|| MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap());
         let store = &mut backend;
         for id in 101..105u32 {
             store.encode(id, &location(id, &format!("Studio {}", id - 100)));
@@ -2765,7 +2769,7 @@ mod tests {
         let mut handler =
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         assert_eq!(handler.columns(), 0);
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         for id in 1..=2u32 {
             store.encode(id, &location(id, "r"));
         }
@@ -2860,7 +2864,7 @@ mod tests {
         (x, y)
     }
 
-    fn drag<S: Mount>(handler: &mut Handler<S>, x: f64, y: f64) -> Vec<Command> {
+    fn drag<S: FileStore>(handler: &mut Handler<S>, x: f64, y: f64) -> Vec<Command> {
         POINTER.with_borrow_mut(|pointer| {
             let moved = element_event(EventType::PointerMove, Id(Vec::new()), x, y);
             let _ = pointer.track(&moved, &Thresholds::MOUSE);
@@ -2868,7 +2872,7 @@ mod tests {
         process_gesture(handler, Gesture::Drag { x, y }).1
     }
 
-    fn drag_end<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
+    fn drag_end<S: FileStore>(handler: &mut Handler<S>) -> Vec<Command> {
         process_gesture(handler, Gesture::DragEnd).1
     }
 
@@ -3125,7 +3129,7 @@ mod tests {
         (handler, base)
     }
 
-    fn drag_card<S: Mount>(handler: &mut Handler<S>, n: u16, from_unit: u16, to_unit: u16) {
+    fn drag_card<S: FileStore>(handler: &mut Handler<S>, n: u16, from_unit: u16, to_unit: u16) {
         let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
         let (ox, oy) = grid_origin();
         let y = oy + 4.0 * ROW_PX + GRAB_Y;
@@ -3139,7 +3143,7 @@ mod tests {
         drag_end(handler);
     }
 
-    fn cells_of<S: Mount>(handler: &Handler<S>) -> Vec<(Stamp, u128)> {
+    fn cells_of<S: FileStore>(handler: &Handler<S>) -> Vec<(Stamp, u128)> {
         appointments(handler)[0]
             .cells
             .clone()
@@ -3252,14 +3256,14 @@ mod tests {
         ));
     }
 
-    fn resize_corner<S: Mount>(handler: &Handler<S>) -> Option<Corner> {
+    fn resize_corner<S: FileStore>(handler: &Handler<S>) -> Option<Corner> {
         match &handler.drag.as_ref()?.kind {
             DragKind::Resize { corner, .. } => Some(*corner),
             DragKind::Move => None,
         }
     }
 
-    fn corner_at<S: Mount>(handler: &mut Handler<S>, n: u16, x: f64, y: f64) -> Option<Corner> {
+    fn corner_at<S: FileStore>(handler: &mut Handler<S>, n: u16, x: f64, y: f64) -> Option<Corner> {
         press_at(n, x, y);
         drag_by(handler, 0.0, 0.0);
         let corner = resize_corner(handler);
@@ -3267,7 +3271,7 @@ mod tests {
         corner
     }
 
-    fn drag_by<S: Mount>(handler: &mut Handler<S>, dx: f64, dy: f64) -> Vec<Command> {
+    fn drag_by<S: FileStore>(handler: &mut Handler<S>, dx: f64, dy: f64) -> Vec<Command> {
         let (x, y) = POINTER.with_borrow(Pointer::current);
         drag(handler, x + dx, y + dy)
     }
@@ -3287,7 +3291,7 @@ mod tests {
         u32::try_from(time.total(TimeUnit::Minute).unwrap()).unwrap()
     }
 
-    fn times<S: Mount>(handler: &Handler<S>) -> (u32, u32) {
+    fn times<S: FileStore>(handler: &Handler<S>) -> (u32, u32) {
         let first = &appointments(handler)[0];
         let (start, end) = (first.start, first.end);
         (minutes(start), minutes(end))
@@ -3659,8 +3663,8 @@ mod tests {
         assert!(!handler.dirty());
     }
 
-    fn with_store() -> (Handler<MemoryStore>, MemoryHandles) {
-        let disk = MemoryHandles::new();
+    fn with_store() -> (Handler<MemoryStore>, (MemoryFile, MemoryFile)) {
+        let disk = (MemoryFile::new(), MemoryFile::new());
         let mut handler =
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         handler.attach(MemoryStore::new(disk.clone()).unwrap());
@@ -3674,15 +3678,17 @@ mod tests {
             pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
             REM,
         );
-        handler.attach(FaultInjector::<MemoryStore>::new(MemoryHandles::new()).unwrap());
+        handler.attach(
+            FaultInjector::<MemoryStore>::new((MemoryFile::new(), MemoryFile::new())).unwrap(),
+        );
         handler
     }
 
-    fn pending<S: Mount>(handler: &Handler<S>) -> usize {
+    fn pending<S: FileStore>(handler: &Handler<S>) -> usize {
         handler.store.as_ref().unwrap().index().count_pending()
     }
 
-    fn drag_first_card_by<S: Mount>(handler: &mut Handler<S>, dy: f64) -> (u32, Length) {
+    fn drag_first_card_by<S: FileStore>(handler: &mut Handler<S>, dy: f64) -> (u32, Length) {
         handler.card_commands();
         let (id, base) = {
             let placed = handler.placed.borrow();
@@ -3701,11 +3707,11 @@ mod tests {
         (id, before)
     }
 
-    fn committed_appointments(disk: &MemoryHandles) -> Vec<Record<Appointment>> {
+    fn committed_appointments(disk: &(MemoryFile, MemoryFile)) -> Vec<Record<Appointment>> {
         store::list::<Appointment>(&MemoryStore::new(disk.clone()).unwrap()).unwrap()
     }
 
-    fn committed(disk: &MemoryHandles, id: u32) -> Record<Appointment> {
+    fn committed(disk: &(MemoryFile, MemoryFile), id: u32) -> Record<Appointment> {
         MemoryStore::new(disk.clone()).unwrap().decode(id).unwrap()
     }
 
@@ -3715,9 +3721,9 @@ mod tests {
         assert!(!handler.loaded());
         let (_, commands) = handler.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(disk.count_committed(), 0);
+        assert_eq!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).count(), 0);
         import_saved(&mut handler);
-        assert_eq!(disk.count_committed(), 1128);
+        assert_eq!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).count(), 1128);
         assert_eq!(pending(&handler), 0);
         assert!(!handler.dirty());
     }
@@ -3863,7 +3869,7 @@ mod tests {
         assert!(!handler.dirty());
     }
 
-    fn tap_empty<S: Mount>(handler: &mut Handler<S>, column: f64, slot: f64) -> Vec<Command> {
+    fn tap_empty<S: FileStore>(handler: &mut Handler<S>, column: f64, slot: f64) -> Vec<Command> {
         let (ox, oy) = grid_origin();
         let (x, y) = (
             ox + (column + 0.5) * column_in_px(VIEWPORT, handler.columns(), REM),
@@ -4159,7 +4165,7 @@ mod tests {
         assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
     }
 
-    fn modal_closed<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
+    fn modal_closed<S: FileStore>(handler: &mut Handler<S>) -> Vec<Command> {
         let event = element_event(EventType::Close, Page::Dialog.to_dom(), 0.0, 0.0);
         handler.process_element(&event).1
     }
@@ -4470,6 +4476,7 @@ mod tests {
 
     #[test]
     fn a_locked_store_at_startup_is_opened_again_without_fetching() {
+        let root_path = MemoryRoot::new();
         let mut handler =
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         handler
@@ -4482,7 +4489,8 @@ mod tests {
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         assert!(!handler.attached);
 
-        let opened = block_on(MemoryStore::open(STORE_IDENTIFIER, true));
+        let opened =
+            MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version).1;
         let (events, commands) = handler.process_opened(opened);
         assert!(
             matches!(events.as_slice(), [Event::StoreAttached(identifier)] if identifier.name == STORE_IDENTIFIER.name)
@@ -4537,12 +4545,12 @@ mod tests {
         }
     }
 
-    fn import_saved<S: Mount>(handler: &mut Handler<S>) {
+    fn import_saved<S: FileStore>(handler: &mut Handler<S>) {
         read_sample(handler);
         save_pressed(handler);
     }
 
-    fn save_pressed<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
+    fn save_pressed<S: FileStore>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
         let event = element_event(
             EventType::Change,
             Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
@@ -4656,7 +4664,7 @@ mod tests {
         )
     }
 
-    fn placed_ids<S: Mount>(handler: &Handler<S>) -> Vec<(u32, [f64; 2])> {
+    fn placed_ids<S: FileStore>(handler: &Handler<S>) -> Vec<(u32, [f64; 2])> {
         handler
             .placed
             .borrow()
@@ -5122,7 +5130,7 @@ mod tests {
         }
     }
 
-    fn open_first_card<S: Mount>(handler: &mut Handler<S>) -> (u32, Vec<Command>) {
+    fn open_first_card<S: FileStore>(handler: &mut Handler<S>) -> (u32, Vec<Command>) {
         handler.card_commands();
         let (id, base) = {
             let placed = handler.placed.borrow();

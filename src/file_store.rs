@@ -17,42 +17,16 @@
 
 #[cfg(test)]
 use alloc::collections::BTreeSet;
-#[cfg(feature = "file_store")]
-use alloc::string::ToString;
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec, vec::Vec};
 use core::{
     cell::{Cell, RefCell},
     clone::Clone,
     cmp::PartialEq,
     fmt::{self, Display, Formatter},
-    future::{Future, ready},
     option::Option::{self, None, Some},
     primitive::{u8, u32},
     result::Result::{self, Ok},
     slice::Iter,
-};
-#[cfg(test)]
-use std::thread_local;
-#[cfg(all(test, unix))]
-use std::{env, process};
-#[cfg(unix)]
-use std::{
-    fs::{self, File as OsFile, OpenOptions},
-    io::{self, ErrorKind},
-    os::unix::fs::FileExt,
-    path::{Path, PathBuf},
-};
-
-#[cfg(feature = "file_store")]
-use js_sys;
-#[cfg(feature = "file_store")]
-use wasm_bindgen::{JsCast, JsValue};
-#[cfg(feature = "file_store")]
-use wasm_bindgen_futures::JsFuture;
-#[cfg(feature = "file_store")]
-use web_sys::{
-    DomException, FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetFileOptions,
-    FileSystemReadWriteOptions, FileSystemSyncAccessHandle, WorkerGlobalScope,
 };
 
 use crate::{Input, Output, Version, WireError, parse, stringify};
@@ -83,14 +57,14 @@ enum Operation {
 }
 
 /// One decoded record of the snapshot/log (layout in module docs).
-struct LogRecord {
+pub(crate) struct LogRecord {
     operation: Operation,
     id:        u32,
     data:      Vec<u8>,
 }
 
 impl LogRecord {
-    fn set(id: u32, data: Vec<u8>) -> Self {
+    pub(crate) fn set(id: u32, data: Vec<u8>) -> Self {
         Self { operation: Operation::Set, id, data }
     }
     fn delete(id: u32) -> Self {
@@ -98,7 +72,7 @@ impl LogRecord {
     }
 
     /// Serialize, trailing checksum included.
-    fn to_bytes(&self) -> Vec<u8> {
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let length = self.data.len() as u32;
         let mut header = [0u8; 9];
         header[0] = match self.operation {
@@ -199,11 +173,11 @@ pub enum FileStoreError {
     QuotaExceeded(String),
     /// `TypeError` on read/write/truncate: positioned I/O or set_len unsupported.
     Unsupported(String),
-    /// `TypeError` on getFileHandle: not a valid file name.
+    /// A name `FilePath::new` rejects, or `TypeError` on getFileHandle.
     InvalidName(String),
     /// Unrecognized `DOMException` name or unclassifiable value (debug string kept).
     Unknown(String),
-    /// `NotFoundError` on `getFileHandle` without `create`: no entry with that name.
+    /// `ErrorKind::NotFound` on the unix host.
     NotFound(String),
     NoModificationAllowed(String),
 }
@@ -241,24 +215,176 @@ impl WireError for FileStoreError {
 }
 
 #[derive(Clone, Copy)]
+pub struct Identifier {
+    pub name:    &'static str,
+    pub version: Version,
+}
+
+impl Identifier {
+    /// ```
+    /// # use app::{Version, file_store::Identifier};
+    /// let identifier = Identifier { name: "versions", version: Version([0, 1, 0]) };
+    /// assert_eq!(identifier.file("snap"), "versions.000100.snap");
+    /// ```
+    pub fn file(&self, extension: &str) -> String {
+        format!("{}.{}.{}", self.name, stringify(&self.version), extension)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum File {
     Snapshot,
     Log,
 }
 
-pub struct Index {
-    /// Whole current state, including unsaved mutations.
-    memory:  BTreeMap<u32, Vec<u8>>,
-    /// Last issued id (in-process monotonic; see `issue_id`).
-    next_id: u32,
-    /// Flush-confirmed end of the log. The record prefix `[0, log_end)` is
-    /// the committed truth; bytes past it are torn garbage or an unconfirmed
-    /// batch and are cut off by the next `save()`.
-    log_end: u32,
-    /// Ids set since the last successful save.
-    unsaved: IdSet,
-    /// Ids deleted since the last successful save.
-    deleted: IdSet,
+impl File {
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Snapshot => "snap",
+            Self::Log => "log",
+        }
+    }
+}
+
+/// The longest path [`FilePath::join`] produces, in bytes.
+///
+/// ```
+/// # use app::{Version, file_store::{File, FilePath, NAME_LENGTH_MAX, PATH_LENGTH_MAX}};
+/// let longest = "a".repeat(NAME_LENGTH_MAX);
+/// let path = FilePath::new(&longest, Version([1, 0, 0]), File::Snapshot).unwrap();
+/// assert_eq!(path.join('.').len(), PATH_LENGTH_MAX);
+/// assert_eq!(FilePath::split('.', &path.join('.')), Some(path));
+/// ```
+pub const PATH_LENGTH_MAX: usize = 64;
+/// The longest name of a [`FilePath`], in bytes: [`PATH_LENGTH_MAX`] less
+/// the two `.`, the hexadecimal version and the longest extension.
+pub const NAME_LENGTH_MAX: usize = {
+    let (snapshot, log) = (File::Snapshot.extension().len(), File::Log.extension().len());
+    let extension = if snapshot > log { snapshot } else { log };
+    PATH_LENGTH_MAX - ".".len() - size_of::<Version>() * 2 - ".".len() - extension
+};
+
+/// The path of one file of a store: a name of `/`-separated segments, a
+/// version and a [`File`]. `Output` writes `join('/')` and `Input` reads
+/// `split('/')`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilePath {
+    name:    [u8; NAME_LENGTH_MAX],
+    version: Version,
+    file:    File,
+}
+
+impl FilePath {
+    /// Validates `name`: at most [`NAME_LENGTH_MAX`] bytes, and every
+    /// `/`-separated segment is non-empty ASCII alphanumerics, `_` or `-`.
+    /// Anything else is `InvalidName`.
+    ///
+    /// ```
+    /// # use app::{Version, file_store::{File, FilePath}, parse, stringify};
+    /// let path = FilePath::new("user/42/calendar", Version([1, 0, 0]), File::Log).unwrap();
+    /// assert_eq!(stringify(&path), "user/42/calendar.000001.log");
+    /// assert_eq!(parse::<FilePath>(b"user/42/calendar.000001.log"), Some(path));
+    /// ```
+    pub fn new(name: &str, version: Version, file: File) -> Result<Self, FileStoreError> {
+        let valid = name.len() <= NAME_LENGTH_MAX
+            && name.split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            });
+        if !valid {
+            return Err(FileStoreError::InvalidName(format!("store name: {name}")));
+        }
+        let mut bytes = [0; NAME_LENGTH_MAX];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        Ok(Self { name: bytes, version, file })
+    }
+
+    fn name(&self) -> &str {
+        let length = self.name.iter().position(|byte| *byte == 0).unwrap_or(NAME_LENGTH_MAX);
+        str::from_utf8(&self.name[..length]).unwrap_or_default()
+    }
+
+    /// Joins the segments of the name with `separator` and appends
+    /// `.<version>.<snap|log>`.
+    ///
+    /// ```
+    /// # use app::{Version, file_store::{File, FilePath}};
+    /// let path = FilePath::new("user/42/calendar", Version([1, 0, 0]), File::Log).unwrap();
+    /// assert_eq!(path.join('.'), "user.42.calendar.000001.log");
+    /// assert_eq!(FilePath::split('.', "user.42.calendar.000001.log"), Some(path));
+    /// ```
+    pub fn join(&self, separator: char) -> String {
+        let mut path: String = self
+            .name()
+            .chars()
+            .map(|character| if character == '/' { separator } else { character })
+            .collect();
+        path.push('.');
+        path.push_str(&stringify(&self.version));
+        path.push('.');
+        path.push_str(self.file.extension());
+        path
+    }
+
+    /// The inverse of [`FilePath::join`]; `None` when `path` is not a path
+    /// `join(separator)` produces.
+    pub fn split(separator: char, path: &str) -> Option<Self> {
+        let (rest, extension) = path.rsplit_once('.')?;
+        let (name, version) = rest.rsplit_once('.')?;
+        let file = [File::Snapshot, File::Log].into_iter().find(|f| f.extension() == extension)?;
+        let name: String = name
+            .chars()
+            .map(|character| match character {
+                character if character == separator => '/',
+                '/' => '.',
+                character => character,
+            })
+            .collect();
+        Self::new(&name, parse(version.as_bytes())?, file).ok()
+    }
+
+    /// The versions among `paths` that share this path's name and [`File`],
+    /// ascending and without duplicates.
+    ///
+    /// ```
+    /// # use app::{Version, file_store::{File, FilePath}};
+    /// let path = FilePath::new("calendar", Version([12, 0, 0]), File::Snapshot).unwrap();
+    /// let names = [
+    ///     "calendar.000100.snap",
+    ///     "calendar.00000c.snap",
+    ///     "calendar.00000c.log",
+    ///     "investigators.00000c.snap",
+    /// ];
+    /// assert_eq!(
+    ///     path.versions(names.iter().filter_map(|name| FilePath::split('.', name))),
+    ///     [Version([12, 0, 0]), Version([0, 1, 0])]
+    /// );
+    /// ```
+    pub fn versions(&self, paths: impl Iterator<Item = Self>) -> Vec<Version> {
+        let mut versions: Vec<Version> = paths
+            .filter(|path| path.name == self.name && path.file == self.file)
+            .map(|path| path.version)
+            .collect();
+        versions.sort();
+        versions.dedup();
+        versions
+    }
+}
+
+impl Output for FilePath {
+    fn encode(&self, output: &mut Vec<u8>) {
+        output.extend_from_slice(self.join('/').as_bytes());
+    }
+}
+
+impl Input<'_> for FilePath {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        let path = Self::split('/', str::from_utf8(input).ok()?)?;
+        *input = &[];
+        Some(path)
+    }
 }
 
 struct IdSet(Vec<u32>);
@@ -296,8 +422,23 @@ impl IdSet {
     }
 }
 
+pub struct Index {
+    /// Whole current state, including unsaved mutations.
+    memory:  BTreeMap<u32, Vec<u8>>,
+    /// Last issued id (in-process monotonic; see `issue_id`).
+    next_id: u32,
+    /// Flush-confirmed end of the log. The record prefix `[0, log_end)` is
+    /// the committed truth; bytes past it are torn garbage or an unconfirmed
+    /// batch and are cut off by the next `save()`.
+    log_end: u32,
+    /// Ids set since the last successful save.
+    unsaved: IdSet,
+    /// Ids deleted since the last successful save.
+    deleted: IdSet,
+}
+
 impl Index {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             memory:  BTreeMap::new(),
             next_id: 0,
@@ -320,6 +461,13 @@ impl Index {
             )));
         }
         Ok(&log_bytes[..end])
+    }
+}
+
+#[cfg(test)]
+impl Index {
+    pub fn count_pending(&self) -> usize {
+        self.unsaved.len() + self.deleted.len()
     }
 }
 
@@ -382,27 +530,10 @@ fn append(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-pub struct Identifier {
-    pub name:    &'static str,
-    pub version: Version,
-}
-
-impl Identifier {
-    pub fn file(&self, extension: &str) -> String {
-        format!("{}.{}.{}", self.name, stringify(&self.version), extension)
-    }
-
-    pub fn version_in(name: &str, file: &str) -> Option<Version> {
-        let (version, _) = file.strip_prefix(name)?.strip_prefix('.')?.rsplit_once('.')?;
-        parse(version.as_bytes())
-    }
-}
-
 pub trait FileStore: Sized {
     type Handle;
 
-    fn from_handle(handle: Self::Handle) -> Self;
+    fn from_handles(handles: (Self::Handle, Self::Handle)) -> Self;
     fn index(&self) -> &Index;
     fn index_mut(&mut self) -> &mut Index;
     fn size(&self, file: File) -> Result<u32, FileStoreError>;
@@ -415,8 +546,8 @@ pub trait FileStore: Sized {
     /// `next_id` is restored from the highest id in `memory`, so ids of
     /// deleted elements can be issued again after a restart. Accepted by
     /// design: ids are never held as independent external references
-    fn new(handle: Self::Handle) -> Result<Self, FileStoreError> {
-        let mut store = Self::from_handle(handle);
+    fn new(handles: (Self::Handle, Self::Handle)) -> Result<Self, FileStoreError> {
+        let mut store = Self::from_handles(handles);
         let snapshot_bytes = read_all(&store, File::Snapshot)?;
         let log_bytes = read_all(&store, File::Log)?;
         // The validated prefix length is the best available truth for the
@@ -436,11 +567,11 @@ pub trait FileStore: Sized {
 
     /// Issue a fresh id, monotonically increasing for the lifetime of this
     /// process. Across restarts, ids of deleted elements may come out again
-    /// (see [`OpfsStore::new`]).
+    /// (see [`FileStore::new`]).
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// let first  = store.issue_id();
     /// let second = store.issue_id();
     /// assert!(first < second);
@@ -476,8 +607,8 @@ pub trait FileStore: Sized {
     /// and unsaved mutations are visible immediately.
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// assert_eq!(store.get(9999), None); // absent id
     /// # Ok::<(), app::file_store::FileStoreError>(())
     /// ```
@@ -498,8 +629,8 @@ pub trait FileStore: Sized {
     /// the disk; durability requires an explicit `save()`.
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// store.set(1, b"v".to_vec());
     /// assert_eq!(store.get(1), Some(&b"v"[..])); // visible before any save
     /// # Ok::<(), app::file_store::FileStoreError>(())
@@ -520,8 +651,8 @@ pub trait FileStore: Sized {
     /// into a tombstone record.
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// store.set(1, b"v".to_vec());
     /// store.delete(1);
     /// assert_eq!(store.get(1), None); // gone from memory, disk untouched
@@ -547,8 +678,8 @@ pub trait FileStore: Sized {
     /// advance, so the same `save()` can be retried as-is.
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// store.set(1, b"v".to_vec());
     /// if store.save().is_err() {
     ///     store.save()?; // the pending diff survives a failed save; retrying is safe
@@ -612,11 +743,11 @@ pub trait FileStore: Sized {
     /// `next_id` is deliberately not rolled back: an id issued before the
     /// rollback may already be in use elsewhere in this process, so the
     /// counter stays monotonic. (A separate concern from the cross-restart
-    /// re-issue accepted in [`OpfsStore::new`].)
+    /// re-issue accepted in [`FileStore::new`].)
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// store.set(1, b"draft".to_vec());
     /// store.discard()?;               // unsaved set is rolled back
     /// assert_eq!(store.get(1), None);
@@ -703,237 +834,7 @@ pub trait FileStore: Sized {
     }
 }
 
-/// Classify a `JsValue` error (expected: `DOMException` or `TypeError`) into
-/// a `FileStoreError`. `context` names the failing operation and is used in
-/// messages only, never for classification.
-///
-/// Paths where `TypeError` means something else must use a
-/// dedicated classifier (see `classify_get_file_handle`).
-pub trait Mount: FileStore {
-    fn open(
-        identifier: Identifier,
-        create: bool,
-    ) -> impl Future<Output = Result<Self::Handle, FileStoreError>>;
-
-    fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>>;
-
-    fn versions(name: &str) -> impl Future<Output = Result<Vec<Version>, FileStoreError>> {
-        async move {
-            let names = Self::names().await?;
-            let mut versions: Vec<Version> =
-                names.iter().filter_map(|file| Identifier::version_in(name, file)).collect();
-            versions.sort();
-            versions.dedup();
-            Ok(versions)
-        }
-    }
-}
-
-#[cfg(feature = "file_store")]
-fn classify(context: &str, error: JsValue) -> FileStoreError {
-    if let Some(exception) = error.dyn_ref::<DomException>() {
-        let message = format!("{}: {} ({})", context, exception.message(), exception.name());
-        return match exception.name().as_str() {
-            "InvalidStateError" => FileStoreError::InvalidState(message),
-            "QuotaExceededError" => FileStoreError::QuotaExceeded(message),
-            "NoModificationAllowedError" => FileStoreError::NoModificationAllowed(message),
-            _ => FileStoreError::Unknown(message),
-        };
-    }
-    // TypeError is not a DOMException, so it has no name() to match on.
-    FileStoreError::Unsupported(format!("{}: {:?}", context, error))
-}
-
-/// Classifier dedicated to `getFileHandle`: there, `TypeError` means "name
-/// is not a valid file name" (whatwg/fs) — not the unsupported-offset
-/// meaning `classify()` assumes — so it maps to `InvalidName` instead.
-/// A genuine `DOMException` (NotAllowedError / NotFoundError /
-/// TypeMismatchError, …) still goes through the common classification.
-#[cfg(feature = "file_store")]
-fn classify_get_file_handle(context: &str, error: JsValue, create: bool) -> FileStoreError {
-    if let Some(exception) = error.dyn_ref::<DomException>() {
-        if !create && exception.name() == "NotFoundError" {
-            return FileStoreError::NotFound(format!("{}: {}", context, exception.message()));
-        }
-        return classify(context, error);
-    }
-    FileStoreError::InvalidName(format!("{}: {:?}", context, error))
-}
-
-/// Read/write options positioned at byte offset `shift`.
-#[cfg(feature = "file_store")]
-fn options_at(shift: u32) -> FileSystemReadWriteOptions {
-    let options = FileSystemReadWriteOptions::new();
-    options.set_at(shift as f64);
-    options
-}
-
-/// Open `filename` inside `dir` and take its `SyncAccessHandle`
-/// (an exclusive lock on the file).
-#[cfg(feature = "file_store")]
-async fn open(
-    dir: &FileSystemDirectoryHandle,
-    filename: &str,
-    options: &FileSystemGetFileOptions,
-    create: bool,
-) -> Result<FileSystemSyncAccessHandle, FileStoreError> {
-    let file_handle = JsFuture::from(dir.get_file_handle_with_options(filename, options))
-        .await
-        .map_err(|e| classify_get_file_handle(&format!("getFileHandle {}", filename), e, create))?;
-
-    // Per spec createSyncAccessHandle never throws TypeError (DOMExceptions
-    // only), so the common classifier is sufficient on this path.
-    let handle = JsFuture::from(
-        file_handle.unchecked_ref::<FileSystemFileHandle>().create_sync_access_handle(),
-    )
-    .await
-    .map_err(|e| classify(&format!("createSyncAccessHandle {}", filename), e))?;
-
-    Ok(handle.unchecked_into())
-}
-
-#[cfg(feature = "file_store")]
-pub struct OpfsHandles {
-    snapshot: FileSystemSyncAccessHandle,
-    log:      FileSystemSyncAccessHandle,
-}
-
-/// OPFS-backed store: sync access handles to the snapshot/log pair plus the RAM
-/// index holding the entire current state.
-///
-/// `unsaved` / `deleted` form the pending diff against the last successful
-/// `save()`; they are the only route by which mutations reach the disk.
-///
-/// # Examples
-///
-/// Full lifecycle (requires a dedicated worker agent, hence `no_run`):
-///
-/// ```no_run
-/// # async fn example() -> Result<(), app::file_store::FileStoreError> {
-/// use app::{
-///     VERSION,
-///     file_store::{FileStore, Identifier, Mount, OpfsStore},
-/// };
-///
-/// let mut store = OpfsStore::open(Identifier { name: "tenant", version: VERSION }, true).await.and_then(OpfsStore::new)?;
-/// let id = store.issue_id();
-/// store.set(id, b"payload".to_vec());
-/// store.save()?;                                  // durable from here
-/// assert_eq!(store.get(id), Some(&b"payload"[..]));
-/// store.compact()?;                               // fold the log into the snapshot
-/// store.close();                                  // once, right before worker shutdown
-/// # Ok(()) }
-/// ```
-#[cfg(feature = "file_store")]
-pub struct OpfsStore {
-    snapshot: FileSystemSyncAccessHandle,
-    log:      FileSystemSyncAccessHandle,
-    index:    Index,
-}
-
-#[cfg(feature = "file_store")]
-impl OpfsStore {
-    fn file(&self, file: File) -> &FileSystemSyncAccessHandle {
-        match file {
-            File::Snapshot => &self.snapshot,
-            File::Log => &self.log,
-        }
-    }
-}
-
-#[cfg(feature = "file_store")]
-impl FileStore for OpfsStore {
-    type Handle = OpfsHandles;
-
-    fn from_handle(handle: OpfsHandles) -> Self {
-        Self { snapshot: handle.snapshot, log: handle.log, index: Index::new() }
-    }
-
-    fn index(&self) -> &Index {
-        &self.index
-    }
-
-    fn index_mut(&mut self) -> &mut Index {
-        &mut self.index
-    }
-
-    fn size(&self, file: File) -> Result<u32, FileStoreError> {
-        self.file(file).get_size().map(|size| size as u32).map_err(|e| classify("get_size", e))
-    }
-
-    fn read_at(&self, file: File, buffer: &mut [u8], at: u32) -> Result<usize, FileStoreError> {
-        self.file(file)
-            .read_with_u8_array_and_options(buffer, &options_at(at))
-            .map(|read| read as usize)
-            .map_err(|e| classify("read", e))
-    }
-
-    fn write_at(&self, file: File, data: &[u8], at: u32) -> Result<usize, FileStoreError> {
-        self.file(file)
-            .write_with_u8_array_and_options(data, &options_at(at))
-            .map(|written| written as usize)
-            .map_err(|e| classify("write", e))
-    }
-
-    fn flush(&self, file: File) -> Result<(), FileStoreError> {
-        self.file(file).flush().map_err(|e| classify("flush", e))
-    }
-
-    fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError> {
-        self.file(file).truncate_with_u32(size).map_err(|e| classify("truncate", e))
-    }
-
-    fn close(&self) {
-        self.snapshot.close();
-        self.log.close();
-    }
-}
-
-#[cfg(feature = "file_store")]
-impl Mount for OpfsStore {
-    async fn open(identifier: Identifier, create: bool) -> Result<OpfsHandles, FileStoreError> {
-        let dir = directory().await?;
-        let options = FileSystemGetFileOptions::new();
-        options.set_create(create);
-
-        let snapshot = open(&dir, &identifier.file("snap"), &options, create).await?;
-        let log = match open(&dir, &identifier.file("log"), &options, create).await {
-            Ok(log) => log,
-            Err(error) => {
-                snapshot.close();
-                return Err(error);
-            }
-        };
-        Ok(OpfsHandles { snapshot, log })
-    }
-
-    async fn names() -> Result<Vec<String>, FileStoreError> {
-        let keys = directory().await?.keys();
-        let mut names = Vec::new();
-        loop {
-            let next = keys.next().map_err(|e| classify("keys", e))?;
-            let next: js_sys::IteratorNext =
-                JsFuture::from(next).await.map_err(|e| classify("keys", e))?.unchecked_into();
-            if next.done() {
-                break;
-            }
-            names.extend(next.value().as_string());
-        }
-        names.sort();
-        Ok(names)
-    }
-}
-
-#[cfg(feature = "file_store")]
-async fn directory() -> Result<FileSystemDirectoryHandle, FileStoreError> {
-    let worker: WorkerGlobalScope = js_sys::global()
-        .dyn_into()
-        .map_err(|_| FileStoreError::Unknown("not in WorkerGlobalScope".to_string()))?;
-    let root = JsFuture::from(worker.navigator().storage().get_directory())
-        .await
-        .map_err(|e| classify("getDirectory", e))?;
-    Ok(root.unchecked_into())
-}
+pub type Opened<S> = Result<(<S as FileStore>::Handle, <S as FileStore>::Handle), FileStoreError>;
 
 struct MemoryFileState {
     bytes: Vec<u8>,
@@ -942,7 +843,7 @@ struct MemoryFileState {
 pub struct MemoryFile(Rc<RefCell<MemoryFileState>>, Cell<bool>);
 
 impl MemoryFile {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self(Rc::new(RefCell::new(MemoryFileState { bytes: Vec::new() })), Cell::new(false))
     }
 }
@@ -953,167 +854,36 @@ impl Clone for MemoryFile {
     }
 }
 
+/// The files of `MemoryStore`, keyed by `FilePath::join('.')`. Stores opened
+/// from one root, or from a clone of it, share the same bytes.
+///
+/// ```
+/// # use app::{VERSION, file_store::{FileStore, MemoryRoot, MemoryStore}};
+/// let root_path = MemoryRoot::new();
+/// let open = |root_path: &MemoryRoot| {
+///     MemoryStore::handles(root_path, "tenant", VERSION).1.and_then(MemoryStore::new).unwrap()
+/// };
+/// let mut store = open(&root_path);
+/// store.set(1, b"a".to_vec());
+/// store.save().unwrap();
+/// assert_eq!(open(&root_path.clone()).get(1), Some(&b"a"[..]));
+/// assert_eq!(open(&MemoryRoot::new()).get(1), None);
+/// ```
 #[derive(Clone)]
-pub struct MemoryHandles {
-    snapshot: MemoryFile,
-    log:      MemoryFile,
-}
+pub struct MemoryRoot(Rc<RefCell<BTreeMap<String, MemoryFile>>>);
 
-impl MemoryHandles {
+impl MemoryRoot {
     pub fn new() -> Self {
-        Self { snapshot: MemoryFile::new(), log: MemoryFile::new() }
-    }
-}
-
-#[cfg(unix)]
-fn classify_io(context: &str, error: io::Error) -> FileStoreError {
-    let message = format!("{}: {}", context, error);
-    match error.kind() {
-        ErrorKind::NotFound => FileStoreError::NotFound(message),
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => FileStoreError::QuotaExceeded(message),
-        ErrorKind::PermissionDenied | ErrorKind::ResourceBusy => {
-            FileStoreError::NoModificationAllowed(message)
-        }
-        ErrorKind::Unsupported => FileStoreError::Unsupported(message),
-        ErrorKind::InvalidInput => FileStoreError::InvalidName(message),
-        _ => FileStoreError::Unknown(message),
-    }
-}
-
-#[cfg(unix)]
-fn locate(root: &Path, identifier: Identifier, extension: &str) -> Result<PathBuf, FileStoreError> {
-    let name = identifier.name;
-    let valid = !name.is_empty()
-        && !name.starts_with('/')
-        && name.split('/').all(|segment| {
-            !segment.is_empty()
-                && segment != "."
-                && segment != ".."
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-        });
-    if !valid {
-        return Err(FileStoreError::InvalidName(format!("store name: {name}")));
-    }
-    Ok(root.join(identifier.file(extension)))
-}
-
-#[cfg(unix)]
-pub struct FsHandles {
-    snapshot: OsFile,
-    log:      OsFile,
-}
-
-#[cfg(unix)]
-pub struct FsStore {
-    snapshot: OsFile,
-    log:      OsFile,
-    index:    Index,
-}
-
-#[cfg(unix)]
-impl FsStore {
-    pub fn open(
-        root: &Path,
-        identifier: Identifier,
-        create: bool,
-    ) -> Result<FsHandles, FileStoreError> {
-        let snapshot = Self::open_file(&locate(root, identifier, "snap")?, create)?;
-        let log = Self::open_file(&locate(root, identifier, "log")?, create)?;
-        Ok(FsHandles { snapshot, log })
+        Self(Rc::new(RefCell::new(BTreeMap::new())))
     }
 
-    fn select(&self, file: File) -> &OsFile {
-        match file {
-            File::Snapshot => &self.snapshot,
-            File::Log => &self.log,
-        }
+    pub fn open(&self, path: &FilePath) -> MemoryFile {
+        self.0.borrow_mut().entry(path.join('.')).or_insert_with(MemoryFile::new).clone()
     }
 
-    fn open_file(path: &Path, create: bool) -> Result<OsFile, FileStoreError> {
-        if create && let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| classify_io("create_dir_all", e))?;
-        }
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(create)
-            .open(path)
-            .map_err(|e| classify_io(&format!("open {}", path.display()), e))
+    pub fn list(&self, path: &FilePath) -> Vec<Version> {
+        path.versions(self.0.borrow().keys().filter_map(|key| FilePath::split('.', key)))
     }
-}
-
-#[cfg(unix)]
-impl FileStore for FsStore {
-    type Handle = FsHandles;
-
-    fn from_handle(handle: FsHandles) -> Self {
-        Self { snapshot: handle.snapshot, log: handle.log, index: Index::new() }
-    }
-
-    fn index(&self) -> &Index {
-        &self.index
-    }
-
-    fn index_mut(&mut self) -> &mut Index {
-        &mut self.index
-    }
-
-    fn size(&self, file: File) -> Result<u32, FileStoreError> {
-        let length = self.select(file).metadata().map_err(|e| classify_io("metadata", e))?.len();
-        u32::try_from(length)
-            .map_err(|_| FileStoreError::Unknown(format!("size {length} exceeds u32")))
-    }
-
-    fn read_at(&self, file: File, buffer: &mut [u8], at: u32) -> Result<usize, FileStoreError> {
-        self.select(file).read_at(buffer, at as u64).map_err(|e| classify_io("read_at", e))
-    }
-
-    fn write_at(&self, file: File, data: &[u8], at: u32) -> Result<usize, FileStoreError> {
-        self.select(file).write_at(data, at as u64).map_err(|e| classify_io("write_at", e))
-    }
-
-    fn flush(&self, file: File) -> Result<(), FileStoreError> {
-        self.select(file).sync_data().map_err(|e| classify_io("sync_data", e))
-    }
-
-    fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError> {
-        self.select(file).set_len(size as u64).map_err(|e| classify_io("set_len", e))
-    }
-
-    fn close(&self) {}
-}
-
-#[cfg(all(test, unix))]
-thread_local! {
-    static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-}
-
-#[cfg(all(test, unix))]
-impl Mount for FsStore {
-    fn open(
-        identifier: Identifier,
-        create: bool,
-    ) -> impl Future<Output = Result<FsHandles, FileStoreError>> {
-        ready(ROOT.with(|root| Self::open(root.borrow().as_ref().unwrap(), identifier, create)))
-    }
-
-    fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
-        ready(ROOT.with(|root| {
-            let entries = fs::read_dir(root.borrow().as_ref().unwrap())
-                .map_err(|error| classify_io("read_dir", error))?;
-            let mut names: Vec<String> =
-                entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok()).collect();
-            names.sort();
-            Ok(names)
-        }))
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    static DISKS: RefCell<BTreeMap<String, MemoryHandles>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 pub struct MemoryStore {
@@ -1123,7 +893,36 @@ pub struct MemoryStore {
 }
 
 impl MemoryStore {
-    fn select(&self, file: File) -> &MemoryFile {
+    /// Opens the snapshot and the log of `name`, creating them when absent, at
+    /// the greatest existing version with the major and minor of `version`, or
+    /// at `version` itself when there is none. Returns that version with the
+    /// handles.
+    ///
+    /// ```
+    /// # use app::{Version, file_store::{File, FilePath, MemoryRoot, MemoryStore}};
+    /// let root_path = MemoryRoot::new();
+    /// for patch in [3, 5] {
+    ///     root_path.open(&FilePath::new("tenant", Version([patch, 1, 0]), File::Snapshot).unwrap());
+    /// }
+    /// assert_eq!(MemoryStore::handles(&root_path, "tenant", Version([0, 1, 0])).0, Version([5, 1, 0]));
+    /// assert_eq!(MemoryStore::handles(&root_path, "tenant", Version([0, 2, 0])).0, Version([0, 2, 0]));
+    /// ```
+    pub fn handles(
+        root_path: &MemoryRoot,
+        name: &str,
+        version: Version,
+    ) -> (Version, Opened<Self>) {
+        let found = match FilePath::new(name, version, File::Snapshot) {
+            Ok(path) => version.find(&root_path.list(&path)),
+            Err(error) => return (version, Err(error)),
+        };
+        let opened = FilePath::new(name, found, File::Snapshot).and_then(|snapshot| {
+            Ok((root_path.open(&snapshot), root_path.open(&FilePath::new(name, found, File::Log)?)))
+        });
+        (found, opened)
+    }
+
+    fn handle(&self, file: File) -> &MemoryFile {
         match file {
             File::Snapshot => &self.snapshot,
             File::Log => &self.log,
@@ -1131,7 +930,7 @@ impl MemoryStore {
     }
 
     fn ensure_open(&self, file: File) -> Result<(), FileStoreError> {
-        if self.select(file).1.get() {
+        if self.handle(file).1.get() {
             return Err(FileStoreError::InvalidState(String::from("closed")));
         }
         Ok(())
@@ -1139,10 +938,10 @@ impl MemoryStore {
 }
 
 impl FileStore for MemoryStore {
-    type Handle = MemoryHandles;
+    type Handle = MemoryFile;
 
-    fn from_handle(handle: MemoryHandles) -> Self {
-        Self { snapshot: handle.snapshot, log: handle.log, index: Index::new() }
+    fn from_handles((snapshot, log): (MemoryFile, MemoryFile)) -> Self {
+        Self { snapshot, log, index: Index::new() }
     }
 
     fn index(&self) -> &Index {
@@ -1155,12 +954,12 @@ impl FileStore for MemoryStore {
 
     fn size(&self, file: File) -> Result<u32, FileStoreError> {
         self.ensure_open(file)?;
-        Ok(self.select(file).0.borrow().bytes.len() as u32)
+        Ok(self.handle(file).0.borrow().bytes.len() as u32)
     }
 
     fn read_at(&self, file: File, buffer: &mut [u8], at: u32) -> Result<usize, FileStoreError> {
         self.ensure_open(file)?;
-        let state = self.select(file).0.borrow();
+        let state = self.handle(file).0.borrow();
         let start = (at as usize).min(state.bytes.len());
         let count = buffer.len().min(state.bytes.len() - start);
         buffer[..count].copy_from_slice(&state.bytes[start..start + count]);
@@ -1169,7 +968,7 @@ impl FileStore for MemoryStore {
 
     fn write_at(&self, file: File, data: &[u8], at: u32) -> Result<usize, FileStoreError> {
         self.ensure_open(file)?;
-        let mut state = self.select(file).0.borrow_mut();
+        let mut state = self.handle(file).0.borrow_mut();
         let end = at as usize + data.len();
         if state.bytes.len() < end {
             state.bytes.resize(end, 0);
@@ -1184,64 +983,13 @@ impl FileStore for MemoryStore {
 
     fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError> {
         self.ensure_open(file)?;
-        self.select(file).0.borrow_mut().bytes.resize(size as usize, 0);
+        self.handle(file).0.borrow_mut().bytes.resize(size as usize, 0);
         Ok(())
     }
 
     fn close(&self) {
         self.snapshot.1.set(true);
         self.log.1.set(true);
-    }
-}
-
-impl MemoryStore {
-    pub fn handles(identifier: Identifier, create: bool) -> Result<MemoryHandles, FileStoreError> {
-        let key = identifier.file("mem");
-        #[cfg(test)]
-        let handles = DISKS.with(|disks| {
-            let mut disks = disks.borrow_mut();
-            if !create && !disks.contains_key(&key) {
-                return Err(FileStoreError::NotFound(key));
-            }
-            Ok(disks.entry(key).or_insert_with(MemoryHandles::new).clone())
-        });
-        #[cfg(not(test))]
-        let handles =
-            if create { Ok(MemoryHandles::new()) } else { Err(FileStoreError::NotFound(key)) };
-        handles
-    }
-}
-
-impl Mount for MemoryStore {
-    fn open(
-        identifier: Identifier,
-        create: bool,
-    ) -> impl Future<Output = Result<MemoryHandles, FileStoreError>> {
-        ready(Self::handles(identifier, create))
-    }
-
-    fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
-        #[cfg(test)]
-        let names = DISKS.with(|disks| disks.borrow().keys().cloned().collect());
-        #[cfg(not(test))]
-        let names = Vec::new();
-        ready(Ok(names))
-    }
-}
-
-#[cfg(test)]
-impl MemoryHandles {
-    pub fn count_committed(&self) -> usize {
-        let snapshot = self.snapshot.0.borrow();
-        let log = self.log.0.borrow();
-        build_memory(&snapshot.bytes, &log.bytes).0.len()
-    }
-}
-
-#[cfg(test)]
-impl Index {
-    pub fn count_pending(&self) -> usize {
-        self.unsaved.len() + self.deleted.len()
     }
 }
 
@@ -1269,7 +1017,7 @@ pub mod cases {
     use alloc::boxed::Box;
 
     use super::*;
-    use crate::{Rng, VERSION, event::store};
+    use crate::{Rng, VERSION};
 
     pub const ID_LIMIT: u32 = u32::MAX;
 
@@ -1388,25 +1136,19 @@ pub mod cases {
         }
     }
 
-    impl<S: Mount> Mount for FaultInjector<S> {
-        fn open(
-            identifier: Identifier,
-            create: bool,
-        ) -> impl Future<Output = Result<S::Handle, FileStoreError>> {
-            S::open(identifier, create)
-        }
-
-        fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
-            S::names()
-        }
+    async fn build<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
+        identifier: Identifier,
+    ) -> Result<S, FileStoreError> {
+        open(identifier).await.and_then(S::new)
     }
 
     impl<S: FileStore> FileStore for FaultInjector<S> {
         type Handle = S::Handle;
 
-        fn from_handle(handle: S::Handle) -> Self {
+        fn from_handles(handles: (S::Handle, S::Handle)) -> Self {
             Self {
-                inner:           S::from_handle(handle),
+                inner:           S::from_handles(handles),
                 calls:           RefCell::new(Vec::new()),
                 at:              Cell::new(None),
                 fail_writes_to:  Cell::new(None),
@@ -1492,9 +1234,12 @@ pub mod cases {
 
     /// # i/o helpers and the single-writer premise
     /// `read_all` / `append` must loop on short reads and writes.
-    pub async fn trickle_io<S: Mount>(name: &str) {
+    pub async fn trickle_io<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
+        name: &str,
+    ) {
         let identifier = derive_identifier(name, 0);
-        let (mut store, layout) = arrange::<S>(identifier, false).await;
+        let (mut store, layout) = arrange::<S>(open, identifier, false).await;
         store.chunk.set(Some(3));
         store.save().unwrap();
         store.compact().unwrap();
@@ -1503,16 +1248,16 @@ pub mod cases {
         store.chunk.set(None);
         store.close();
 
-        let reopened = store::open::<S>(identifier).await.unwrap();
+        let reopened = build::<S>(open, identifier).await.unwrap();
         assert_eq!(snapshot(&reopened), layout.current);
         reopened.close();
     }
 
     /// A read or write that reports no progress ends in `Unknown`, never in
     /// a loop, and leaves RAM and the pending diff alone.
-    pub async fn stall_io<S: Mount>(name: &str) {
+    pub async fn stall_io<S: FileStore>(open: &impl AsyncFn(Identifier) -> Opened<S>, name: &str) {
         let identifier = derive_identifier(name, 0);
-        let (mut store, layout) = arrange::<S>(identifier, false).await;
+        let (mut store, layout) = arrange::<S>(open, identifier, false).await;
         store.stall.set(true);
         for method in [Method::Save, Method::Discard, Method::Compact] {
             let result = invoke(method, &mut store);
@@ -1524,7 +1269,7 @@ pub mod cases {
         store.save().unwrap();
         store.close();
 
-        let reopened = store::open::<S>(identifier).await.unwrap();
+        let reopened = build::<S>(open, identifier).await.unwrap();
         assert_eq!(snapshot(&reopened), layout.current);
         reopened.close();
     }
@@ -1532,8 +1277,11 @@ pub mod cases {
     /// A log shorter than `log_end` means someone else wrote to it. Every
     /// method reports that and none of them repairs it by extending the file
     /// (which would zero-fill) or by writing anything else.
-    pub async fn shrink_log<S: Mount>(name: &str) {
-        let (mut store, layout) = arrange::<S>(derive_identifier(name, 0), false).await;
+    pub async fn shrink_log<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
+        name: &str,
+    ) {
+        let (mut store, layout) = arrange::<S>(open, derive_identifier(name, 0), false).await;
         let log_end = store.index().log_end;
         assert!(log_end > 0);
         store.truncate(File::Log, log_end - 1).unwrap();
@@ -1619,8 +1367,12 @@ pub mod cases {
         }
     }
 
-    async fn arrange<S: Mount>(identifier: Identifier, ghost: bool) -> (FaultInjector<S>, Layout) {
-        let mut store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
+    async fn arrange<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
+        identifier: Identifier,
+        ghost: bool,
+    ) -> (FaultInjector<S>, Layout) {
+        let mut store = build::<FaultInjector<S>>(open, identifier).await.unwrap();
         apply(&mut store, &[LogRecord::set(1, b"s1".to_vec()), LogRecord::set(2, b"s2".to_vec())]);
         store.save().unwrap();
         store.compact().unwrap();
@@ -1683,7 +1435,8 @@ pub mod cases {
         sites
     }
 
-    async fn verify<S: Mount>(
+    async fn verify<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         identifier: Identifier,
         method: Method,
         site: (usize, Hit),
@@ -1691,7 +1444,7 @@ pub mod cases {
         ghost: bool,
     ) {
         let context = format!("{method:?} (ghost {ghost}) fault {site:?} then {afterwards:?}");
-        let (mut store, layout) = arrange::<S>(identifier, ghost).await;
+        let (mut store, layout) = arrange::<S>(open, identifier, ghost).await;
         store.calls.borrow_mut().clear();
         store.at.set(Some(site));
         let result = invoke(method, &mut store);
@@ -1717,7 +1470,7 @@ pub mod cases {
         }
         store.close();
 
-        let reopened = store::open::<S>(identifier).await.unwrap();
+        let reopened = build::<S>(open, identifier).await.unwrap();
         let seen = snapshot(&reopened);
         reopened.close();
         match afterwards {
@@ -1770,13 +1523,17 @@ pub mod cases {
     ///
     /// `save` and `compact` run twice: once from a clean log, once with an
     /// unconfirmed batch lying past `log_end`, which they must cut off.
-    pub async fn sweep<S: Mount>(name: &str, method: Method) {
+    pub async fn sweep<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
+        name: &str,
+        method: Method,
+    ) {
         let ghosts: &[bool] =
             if matches!(method, Method::Discard) { &[false] } else { &[false, true] };
         let mut number = 0;
         for &ghost in ghosts {
             number += 1;
-            let (mut dry, _) = arrange::<S>(derive_identifier(name, number), ghost).await;
+            let (mut dry, _) = arrange::<S>(open, derive_identifier(name, number), ghost).await;
             dry.calls.borrow_mut().clear();
             invoke(method, &mut dry).unwrap();
             let calls = dry.calls.take();
@@ -1789,8 +1546,15 @@ pub mod cases {
                         continue;
                     }
                     number += 1;
-                    verify::<S>(derive_identifier(name, number), method, site, afterwards, ghost)
-                        .await;
+                    verify::<S>(
+                        open,
+                        derive_identifier(name, number),
+                        method,
+                        site,
+                        afterwards,
+                        ghost,
+                    )
+                    .await;
                 }
             }
         }
@@ -1841,7 +1605,8 @@ pub mod cases {
         }
     }
 
-    pub async fn walk<S: Mount>(
+    pub async fn walk<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         name: &str,
         seeds: u64,
         steps: usize,
@@ -1853,7 +1618,7 @@ pub mod cases {
                 name:    Box::leak(format!("{name}_{seed}").into_boxed_str()),
                 version: VERSION,
             };
-            let mut store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
+            let mut store = build::<FaultInjector<S>>(open, identifier).await.unwrap();
             let mut model = Model::reopen(snapshot(&store), Vec::new());
             for step in 0..steps {
                 let context = format!("seed {seed} step {step}");
@@ -1948,7 +1713,7 @@ pub mod cases {
                         if rng.chance(30) {
                             tear(identifier).await;
                         }
-                        store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
+                        store = build::<FaultInjector<S>>(open, identifier).await.unwrap();
                         model = Model::reopen(model.committed, model.ghost);
                     }
                 }
@@ -1959,32 +1724,57 @@ pub mod cases {
     }
 
     /// # recorded behavior
-    pub async fn list_versions<S: Mount>(name: &'static str) {
+    pub async fn list_versions<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
+        versions: &impl AsyncFn(Identifier) -> Result<Vec<Version>, FileStoreError>,
+        name: &'static str,
+    ) {
         let identifiers = [
             Identifier { name, version: Version([255, 0, 0]) },
             Identifier { name, version: Version([0, 1, 0]) },
         ];
-        store::open::<S>(identifiers[0]).await.unwrap().close();
-        let held = store::open::<S>(identifiers[1]).await.unwrap();
+        build::<S>(open, identifiers[0]).await.unwrap().close();
+        let held = build::<S>(open, identifiers[1]).await.unwrap();
 
-        assert_eq!(S::versions(name).await.unwrap(), identifiers.map(|i| i.version));
-        assert!(S::versions(&name[1..]).await.unwrap().is_empty());
-        let names = S::names().await.unwrap();
-        assert!(
-            names
-                .iter()
-                .any(|file| Identifier::version_in(name, file) == Some(identifiers[1].version))
-        );
-        assert!(names.is_sorted());
+        assert_eq!(versions(identifiers[0]).await.unwrap(), identifiers.map(|i| i.version));
+        let other = Identifier { name: &name[1..], version: VERSION };
+        assert!(versions(other).await.unwrap().is_empty());
 
         held.close();
     }
 
+    pub async fn find_version<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
+        handles: &impl AsyncFn(&'static str, Version) -> (Version, Opened<S>),
+        name: &'static str,
+    ) {
+        let identifiers = [[3, 1, 0], [5, 1, 0], [4, 2, 0]]
+            .map(|version| Identifier { name, version: Version(version) });
+        for identifier in identifiers {
+            build::<S>(open, identifier).await.unwrap().close();
+        }
+        let find = async |name, version| {
+            let (found, opened) = handles(name, version).await;
+            opened.and_then(S::new).unwrap().close();
+            found
+        };
+
+        assert_eq!(find(name, Version([9, 1, 0])).await, identifiers[1].version);
+        assert_eq!(find(name, Version([0, 1, 0])).await, identifiers[1].version);
+        assert_eq!(find(name, Version([4, 2, 0])).await, identifiers[2].version);
+        assert_eq!(find(name, Version([4, 3, 0])).await, Version([4, 3, 0]));
+        assert_eq!(find(name, Version([5, 1, 1])).await, Version([5, 1, 1]));
+        assert_eq!(find(&name[1..], identifiers[0].version).await, identifiers[0].version);
+    }
+
     /// `compact` has no delta path, so a snapshot nobody touched is still
     /// truncated and rewritten in full.
-    pub async fn pin_compact_rewrite<S: Mount>(name: &'static str) {
+    pub async fn pin_compact_rewrite<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
+        name: &'static str,
+    ) {
         let identifier = derive_identifier(name, 0);
-        let mut store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
+        let mut store = build::<FaultInjector<S>>(open, identifier).await.unwrap();
 
         // 1. ids 1..=100 compacted: the snapshot holds them, the log is empty.
         for _ in 1..=100 {
@@ -2035,7 +1825,7 @@ pub mod cases {
         assert!(log.is_empty());
         store.close();
 
-        let reopened = store::open::<S>(identifier).await.unwrap();
+        let reopened = build::<S>(open, identifier).await.unwrap();
         assert_eq!(snapshot(&reopened).len(), 102);
         reopened.close();
     }
@@ -2044,7 +1834,7 @@ pub mod cases {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod memory_tests {
     use super::{cases::*, *};
-    use crate::{Rng, block_on, event::store};
+    use crate::{Rng, block_on};
 
     fn handcraft_record(operation: u8, id: u32, data: &[u8]) -> Vec<u8> {
         let mut record = Vec::new();
@@ -2061,9 +1851,23 @@ mod memory_tests {
         records.iter().flat_map(|record| record.to_bytes()).collect()
     }
 
-    async fn tear_log(identifier: Identifier) {
-        let disk = MemoryStore::open(identifier, true).await.unwrap();
-        disk.log.0.borrow_mut().bytes.extend_from_slice(&sever_record());
+    fn open(root_path: &MemoryRoot) -> impl AsyncFn(Identifier) -> Opened<MemoryStore> {
+        async move |identifier: Identifier| {
+            Ok((
+                root_path.open(&FilePath::new(
+                    identifier.name,
+                    identifier.version,
+                    File::Snapshot,
+                )?),
+                root_path.open(&FilePath::new(identifier.name, identifier.version, File::Log)?),
+            ))
+        }
+    }
+
+    async fn tear_log(root_path: &MemoryRoot, identifier: Identifier) {
+        let log =
+            root_path.open(&FilePath::new(identifier.name, identifier.version, File::Log).unwrap());
+        log.0.borrow_mut().bytes.extend_from_slice(&sever_record());
     }
 
     /// # log record
@@ -2165,32 +1969,33 @@ mod memory_tests {
         }
     }
 
-    /// # open
-    #[test]
-    fn open_creates_a_missing_store_only_when_asked() {
-        let identifier = Identifier { name: "absent", version: Version([7, 0, 0]) };
-        for _ in 0..2 {
-            assert!(matches!(
-                block_on(MemoryStore::open(identifier, false)),
-                Err(FileStoreError::NotFound(_))
-            ));
-        }
-        assert!(block_on(MemoryStore::open(identifier, true)).is_ok());
-        assert!(block_on(MemoryStore::open(identifier, false)).is_ok());
-    }
-
     #[test]
     fn versions_of_a_store_do_not_share_data() {
+        let root_path = MemoryRoot::new();
         let first = Identifier { name: "versions", version: Version([1, 0, 0]) };
         let second = Identifier { name: "versions", version: Version([0, 1, 0]) };
-        assert_eq!(second.file("snap"), "versions.000100.snap");
-        assert_eq!(first.file("log"), "versions.000001.log");
-
-        let mut store = block_on(store::open::<MemoryStore>(first)).unwrap();
+        let mut store = MemoryStore::handles(&root_path, first.name, first.version)
+            .1
+            .and_then(MemoryStore::new)
+            .unwrap();
         store.set(1, b"v1".to_vec());
         store.save().unwrap();
-        assert!(block_on(store::open::<MemoryStore>(second)).unwrap().get(1).is_none());
-        assert_eq!(block_on(store::open::<MemoryStore>(first)).unwrap().get(1), Some(&b"v1"[..]));
+        assert!(
+            MemoryStore::handles(&root_path, second.name, second.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap()
+                .get(1)
+                .is_none()
+        );
+        assert_eq!(
+            MemoryStore::handles(&root_path, first.name, first.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap()
+                .get(1),
+            Some(&b"v1"[..])
+        );
     }
 
     /// # new / pending diff
@@ -2198,7 +2003,7 @@ mod memory_tests {
     fn a_reopened_store_replays_the_pending_diff_exactly() {
         for seed in 0..500 {
             let mut rng = Rng::new(seed);
-            let disk = MemoryHandles::new();
+            let disk = (MemoryFile::new(), MemoryFile::new());
             let mut store = MemoryStore::new(disk.clone()).unwrap();
             for _ in 0..rng.below(4) {
                 apply(&mut store, &fuzz_records(&mut rng));
@@ -2218,339 +2023,124 @@ mod memory_tests {
     /// # i/o helpers and the single-writer premise
     #[test]
     fn short_reads_and_writes_are_looped_to_completion() {
-        block_on(cases::trickle_io::<MemoryStore>("short_io"));
+        block_on(cases::trickle_io::<MemoryStore>(&open(&MemoryRoot::new()), "short_io"));
     }
 
     #[test]
     fn stalled_io_fails_as_unknown_instead_of_looping() {
-        block_on(cases::stall_io::<MemoryStore>("stalled_io"));
+        block_on(cases::stall_io::<MemoryStore>(&open(&MemoryRoot::new()), "stalled_io"));
     }
 
     #[test]
     fn every_method_refuses_a_shrunken_log() {
-        block_on(cases::shrink_log::<MemoryStore>("shrunken_log"));
+        block_on(cases::shrink_log::<MemoryStore>(&open(&MemoryRoot::new()), "shrunken_log"));
     }
 
     /// # save
     #[test]
     fn save_survives_a_fault_at_every_step() {
-        block_on(cases::sweep::<MemoryStore>("save_sweep", Method::Save));
+        block_on(cases::sweep::<MemoryStore>(
+            &open(&MemoryRoot::new()),
+            "save_sweep",
+            Method::Save,
+        ));
     }
 
     /// # discard
     #[test]
     fn discard_survives_a_fault_at_every_step() {
-        block_on(cases::sweep::<MemoryStore>("discard_sweep", Method::Discard));
+        block_on(cases::sweep::<MemoryStore>(
+            &open(&MemoryRoot::new()),
+            "discard_sweep",
+            Method::Discard,
+        ));
     }
 
     /// # compact
     #[test]
     fn compact_survives_a_fault_at_every_step() {
-        block_on(cases::sweep::<MemoryStore>("compact_sweep", Method::Compact));
+        block_on(cases::sweep::<MemoryStore>(
+            &open(&MemoryRoot::new()),
+            "compact_sweep",
+            Method::Compact,
+        ));
     }
 
     /// # scenario
     #[test]
     fn a_random_walk_with_faults_matches_the_model() {
-        block_on(cases::walk::<MemoryStore>("model", 300, 80, tear_log));
+        let root_path = MemoryRoot::new();
+        let tear = async |identifier| tear_log(&root_path, identifier).await;
+        block_on(cases::walk::<MemoryStore>(&open(&root_path), "model", 300, 80, tear));
     }
 
     /// # recorded behavior
     #[test]
     fn compact_rewrites_an_untouched_snapshot_in_full() {
-        block_on(cases::pin_compact_rewrite::<MemoryStore>("untouched"));
+        block_on(cases::pin_compact_rewrite::<MemoryStore>(&open(&MemoryRoot::new()), "untouched"));
     }
 
     /// # names
     #[test]
     fn the_versions_of_a_store_are_listed_while_one_is_open() {
-        block_on(cases::list_versions::<MemoryStore>("versions"));
+        let root_path = MemoryRoot::new();
+        let versions = async |identifier: Identifier| {
+            FilePath::new(identifier.name, identifier.version, File::Snapshot)
+                .map(|path| root_path.list(&path))
+        };
+        block_on(cases::list_versions::<MemoryStore>(&open(&root_path), &versions, "versions"));
+    }
+
+    #[test]
+    fn a_store_is_found_by_the_major_and_minor_of_its_version() {
+        let root_path = MemoryRoot::new();
+        let handles = async |name, version| MemoryStore::handles(&root_path, name, version);
+        block_on(cases::find_version::<MemoryStore>(&open(&root_path), &handles, "found"));
     }
 
     #[test]
     fn a_file_name_gives_the_version_only_for_its_own_store() {
         let version = Version([12, 0, 0]);
-        assert_eq!(Identifier::version_in("calendar", "calendar.00000c.snap"), Some(version));
-        assert_eq!(Identifier::version_in("calendar", "calendar.00000c.log"), Some(version));
-        assert_eq!(Identifier::version_in("calendar", "calendar_2.00000c.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar"), None);
-        assert_eq!(Identifier::version_in("calendar", "investigators.00000c.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar.0.5.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar.0000c.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar.000000c.snap"), None);
         let identifier = Identifier { name: "calendar", version };
-        assert_eq!(
-            Identifier::version_in(identifier.name, &identifier.file("snap")),
-            Some(identifier.version)
-        );
-    }
-}
-
-#[cfg(all(test, target_arch = "wasm32", feature = "file_store"))]
-mod opfs_tests {
-    //! Runs against real OPFS inside a dedicated worker agent
-    //! (`run_in_dedicated_worker` — the environment
-    //! `FileSystemSyncAccessHandle` requires).
-    use wasm_bindgen_test::*;
-
-    use super::{cases::*, *};
-    use crate::{VERSION, event::store};
-
-    wasm_bindgen_test_configure!(run_in_dedicated_worker);
-
-    /// Append raw torn bytes (half a record header) to an OPFS file — exactly
-    /// the artifact a crash mid-save leaves behind. The store must be closed
-    /// first: the SyncAccessHandle lock is exclusive.
-    async fn tear_log(identifier: Identifier) {
-        let worker: WorkerGlobalScope = js_sys::global().dyn_into().unwrap();
-        let root = JsFuture::from(worker.navigator().storage().get_directory()).await.unwrap();
-        let dir = root.unchecked_ref::<FileSystemDirectoryHandle>();
-        let handle = open(dir, &identifier.file("log"), &FileSystemGetFileOptions::new(), false)
-            .await
-            .unwrap();
-        let size = handle.get_size().unwrap() as u32;
-        handle.write_with_u8_array_and_options(&sever_record(), &options_at(size)).unwrap();
-        handle.flush().unwrap();
-        handle.close();
+        let path = FilePath::new(identifier.name, identifier.version, File::Snapshot).unwrap();
+        let list = |names: &[&str]| {
+            path.versions(names.iter().filter_map(|name| FilePath::split('.', name)))
+        };
+        assert_eq!(path.join('.'), "calendar.00000c.snap");
+        assert_eq!(list(&["calendar.00000c.snap"]), [version]);
+        assert!(list(&["calendar.00000c.log"]).is_empty());
+        assert!(list(&["calendar_2.00000c.snap"]).is_empty());
+        assert!(list(&["calendar.snap"]).is_empty());
+        assert!(list(&["calendar"]).is_empty());
+        assert!(list(&["investigators.00000c.snap"]).is_empty());
+        assert!(list(&["calendar.0.5.snap"]).is_empty());
+        assert!(list(&["calendar.0000c.snap"]).is_empty());
+        assert!(list(&["calendar.000000c.snap"]).is_empty());
+        assert!(list(&["calendar.00000c.mem"]).is_empty());
     }
 
-    /// # open
-    #[wasm_bindgen_test]
-    async fn open_creates_a_missing_store_only_when_asked() {
-        let identifier = Identifier { name: "opfs_never_created", version: Version([9, 0, 0]) };
-        assert!(matches!(
-            OpfsStore::open(identifier, false).await,
-            Err(FileStoreError::NotFound(_))
-        ));
-    }
-
-    /// # i/o helpers and the single-writer premise
-    #[wasm_bindgen_test]
-    async fn short_reads_and_writes_are_looped_to_completion() {
-        cases::trickle_io::<OpfsStore>("opfs_short_io").await;
-    }
-
-    #[wasm_bindgen_test]
-    async fn stalled_io_fails_as_unknown_instead_of_looping() {
-        cases::stall_io::<OpfsStore>("opfs_stalled_io").await;
-    }
-
-    #[wasm_bindgen_test]
-    async fn every_method_refuses_a_shrunken_log() {
-        cases::shrink_log::<OpfsStore>("opfs_shrunken_log").await;
-    }
-
-    /// # save
-    #[wasm_bindgen_test]
-    async fn save_survives_a_fault_at_every_step() {
-        cases::sweep::<OpfsStore>("opfs_save_sweep", Method::Save).await;
-    }
-
-    /// # discard
-    #[wasm_bindgen_test]
-    async fn discard_survives_a_fault_at_every_step() {
-        cases::sweep::<OpfsStore>("opfs_discard_sweep", Method::Discard).await;
-    }
-
-    /// # compact
-    #[wasm_bindgen_test]
-    async fn compact_survives_a_fault_at_every_step() {
-        cases::sweep::<OpfsStore>("opfs_compact_sweep", Method::Compact).await;
-    }
-
-    /// # close
-    #[wasm_bindgen_test]
-    async fn a_reopened_store_inherits_the_pending_diff_of_a_closed_one() {
-        let identifier = Identifier { name: "opfs_lost", version: VERSION };
-        let kept = format!("kept {}", js_sys::Date::now());
-        let mut store = store::open::<OpfsStore>(identifier).await.unwrap();
-        store.set(1, kept.clone().into_bytes());
-        let diff = store.pending();
-
-        assert!(OpfsStore::open(identifier, true).await.is_err());
-        store.close();
-        assert!(matches!(store.save(), Err(FileStoreError::InvalidState(_))));
-
-        let mut reopened = store::open::<OpfsStore>(identifier).await.unwrap();
-        reopened.replay(diff);
-        reopened.save().unwrap();
-        reopened.close();
-
-        let again = store::open::<OpfsStore>(identifier).await.unwrap();
-        assert_eq!(again.get(1), Some(kept.as_bytes()));
-        again.close();
-    }
-
-    /// # scenario
-    #[wasm_bindgen_test]
-    async fn a_random_walk_with_faults_matches_the_model() {
-        cases::walk::<OpfsStore>("opfs_model", 6, 40, tear_log).await;
-    }
-
-    /// # recorded behavior
-    #[wasm_bindgen_test]
-    async fn compact_rewrites_an_untouched_snapshot_in_full() {
-        cases::pin_compact_rewrite::<OpfsStore>("opfs_untouched").await;
-    }
-
-    /// # names
-    #[wasm_bindgen_test]
-    async fn the_versions_of_a_store_are_listed_while_one_is_open() {
-        cases::list_versions::<OpfsStore>("opfs_versions").await;
-    }
-}
-
-#[cfg(all(test, unix))]
-mod fs_tests {
-    use super::{cases::*, *};
-    use crate::{VERSION, block_on, event::store};
-
-    struct Root(PathBuf);
-
-    impl Root {
-        fn new(name: &str) -> Self {
-            let path = env::temp_dir().join(format!("app_store_{}_{name}", process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            ROOT.with(|root| *root.borrow_mut() = Some(path.clone()));
-            Self(path)
+    #[test]
+    fn a_path_rejects_an_invalid_name() {
+        assert_eq!(FilePath::split('.', "user/42.calendar.000001.log"), None);
+        let longest = "a".repeat(NAME_LENGTH_MAX);
+        for name in [
+            "",
+            "/a",
+            "a/",
+            "a//b",
+            ".",
+            "..",
+            "a/../b",
+            "./a",
+            "a.b",
+            "a b",
+            "日本",
+            &(longest + "a"),
+        ] {
+            assert!(matches!(
+                FilePath::new(name, Version([1, 0, 0]), File::Log),
+                Err(FileStoreError::InvalidName(_))
+            ));
         }
-    }
-
-    impl Drop for Root {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    async fn tear_log(identifier: Identifier) {
-        let path =
-            locate(ROOT.with(|root| root.borrow().clone()).unwrap().as_path(), identifier, "log")
-                .unwrap();
-        let file = OpenOptions::new().append(true).open(path).unwrap();
-        let size = file.metadata().unwrap().len();
-        file.write_at(&sever_record(), size).unwrap();
-        file.sync_data().unwrap();
-    }
-
-    #[test]
-    fn open_creates_a_missing_store_only_when_asked() {
-        let root = Root::new("missing");
-        let identifier = Identifier { name: "never_created", version: Version([9, 0, 0]) };
-        assert!(matches!(
-            FsStore::open(&root.0, identifier, false),
-            Err(FileStoreError::NotFound(_))
-        ));
-        assert!(FsStore::open(&root.0, identifier, true).is_ok());
-        assert!(FsStore::open(&root.0, identifier, false).is_ok());
-        assert!(root.0.join("never_created.000009.snap").is_file());
-        assert!(root.0.join("never_created.000009.log").is_file());
-    }
-
-    #[test]
-    fn open_accepts_nested_names_and_rejects_invalid_ones() {
-        let root = Root::new("names");
-        let nested = Identifier { name: "user/42/calendar", version: Version([1, 0, 0]) };
-        let mut store = block_on(store::open::<FsStore>(nested)).unwrap();
-        store.set(1, b"n".to_vec());
-        store.save().unwrap();
-        assert!(root.0.join("user/42/calendar.000001.log").is_file());
-        assert_eq!(block_on(store::open::<FsStore>(nested)).unwrap().get(1), Some(&b"n"[..]));
-
-        for name in ["", "/etc", "a/../b", "./a", "a//b", "a b", "a.b", "日本"] {
-            let identifier = Identifier { name, version: Version([1, 0, 0]) };
-            assert!(
-                matches!(
-                    FsStore::open(&root.0, identifier, true),
-                    Err(FileStoreError::InvalidName(_))
-                ),
-                "{name:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_reopened_store_replays_the_log_and_cuts_a_torn_tail() {
-        let _root = Root::new("reopen");
-        let identifier = Identifier { name: "tenant", version: VERSION };
-        let mut store = block_on(store::open::<FsStore>(identifier)).unwrap();
-        let first = store.issue_id();
-        store.set(first, b"payload".to_vec());
-        store.save().unwrap();
-        store.compact().unwrap();
-        store.set(first + 1, b"second".to_vec());
-        store.save().unwrap();
-        store.close();
-        drop(store);
-
-        block_on(tear_log(identifier));
-        let mut reopened = block_on(store::open::<FsStore>(identifier)).unwrap();
-        assert_eq!(reopened.get(first), Some(&b"payload"[..]));
-        assert_eq!(reopened.get(first + 1), Some(&b"second"[..]));
-        let torn = reopened.size(File::Log).unwrap();
-        reopened.set(first + 2, b"third".to_vec());
-        reopened.save().unwrap();
-        let record = LogRecord::set(first + 2, b"third".to_vec()).to_bytes().len() as u32;
-        assert_eq!(reopened.size(File::Log).unwrap(), torn - sever_record().len() as u32 + record);
-        drop(reopened);
-
-        let again = block_on(store::open::<FsStore>(identifier)).unwrap();
-        assert_eq!(snapshot(&again).len(), 3);
-    }
-
-    #[test]
-    fn short_reads_and_writes_are_looped_to_completion() {
-        let _root = Root::new("short_io");
-        block_on(cases::trickle_io::<FsStore>("fs_short_io"));
-    }
-
-    #[test]
-    fn stalled_io_fails_as_unknown_instead_of_looping() {
-        let _root = Root::new("stalled_io");
-        block_on(cases::stall_io::<FsStore>("fs_stalled_io"));
-    }
-
-    #[test]
-    fn every_method_refuses_a_shrunken_log() {
-        let _root = Root::new("shrunken_log");
-        block_on(cases::shrink_log::<FsStore>("fs_shrunken_log"));
-    }
-
-    #[test]
-    fn save_survives_a_fault_at_every_step() {
-        let _root = Root::new("save_sweep");
-        block_on(cases::sweep::<FsStore>("fs_save_sweep", Method::Save));
-    }
-
-    #[test]
-    fn discard_survives_a_fault_at_every_step() {
-        let _root = Root::new("discard_sweep");
-        block_on(cases::sweep::<FsStore>("fs_discard_sweep", Method::Discard));
-    }
-
-    #[test]
-    fn compact_survives_a_fault_at_every_step() {
-        let _root = Root::new("compact_sweep");
-        block_on(cases::sweep::<FsStore>("fs_compact_sweep", Method::Compact));
-    }
-
-    #[test]
-    fn a_random_walk_with_faults_matches_the_model() {
-        let _root = Root::new("model");
-        block_on(cases::walk::<FsStore>("fs_model", 6, 40, tear_log));
-    }
-
-    #[test]
-    fn compact_rewrites_an_untouched_snapshot_in_full() {
-        let _root = Root::new("untouched");
-        block_on(cases::pin_compact_rewrite::<FsStore>("fs_untouched"));
-    }
-
-    /// # names
-    #[test]
-    fn the_versions_of_a_store_are_listed_while_one_is_open() {
-        let _root = Root::new("versions");
-        block_on(cases::list_versions::<FsStore>("fs_versions"));
     }
 }

@@ -1,5 +1,4 @@
 use alloc::{
-    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
@@ -18,12 +17,12 @@ use crate::{
     bit::Zero,
     credential::Key,
     event::{STATUS_CREATED, STATUS_NO_CONTENT, STATUS_OK},
-    file_store,
+    file_store::{FileStore, NAME_LENGTH_MAX},
     server::{
-        Open,
+        Handles,
         account::{Account, AccountError},
         authorize,
-        event::{Credential, Event},
+        event::{Credential, Event, STORE_NAME_LENGTH_MAX},
         host::Command,
         meet::{self, Board, Kind},
         session::{self, Cookie, CookieName, Session},
@@ -59,21 +58,21 @@ impl Config {
     }
 }
 
-pub struct Handler<S: Open> {
+pub struct Handler<S: FileStore> {
     account:       Account<S>,
     allowlist:     BTreeSet<String>,
     board:         Board,
     by_user_store: BTreeMap<(u32, String), Collection<S>>,
     compacted_at:  u64,
     pub config:    Config,
+    handles:       Handles<S>,
     pepper:        Vec<u8>,
-    root:          S::Root,
     session:       Session<S>,
     pub created:   u64,
 }
 
-fn mount<S: Open>(root: &S::Root, identifier: file_store::Identifier) -> Result<S, Error> {
-    S::open(root, identifier, true).and_then(S::new).map_err(Error::FileStore)
+fn open<S: FileStore>(handles: Handles<S>, name: &str) -> Result<S, Error> {
+    handles(name, VERSION).1.and_then(S::new).map_err(Error::FileStore)
 }
 
 fn respond(status: u16, cookie: Option<Cookie>, body: Vec<u8>) -> (Vec<Event>, Vec<Command>) {
@@ -84,25 +83,19 @@ fn reject(error: Error) -> (Vec<Event>, Vec<Command>) {
     (vec![], vec![Command::reject(error)])
 }
 
-impl<S: Open> Handler<S> {
+impl<S: FileStore> Handler<S> {
     pub fn open(
-        root: S::Root,
+        handles: Handles<S>,
         started: u64,
         pepper: Vec<u8>,
         allowlist: BTreeSet<String>,
         config: Config,
     ) -> Result<Self, Error> {
-        let mut accounts = mount::<S>(
-            &root,
-            file_store::Identifier { name: ACCOUNT_STORE_NAME, version: VERSION },
-        )
-        .and_then(|store| Account::new(store, &pepper).map_err(Error::Account))?;
+        let mut accounts = open::<S>(handles, ACCOUNT_STORE_NAME)
+            .and_then(|store| Account::new(store, &pepper).map_err(Error::Account))?;
         accounts.compact().map_err(Error::Account)?;
-        let mut sessions = mount::<S>(
-            &root,
-            file_store::Identifier { name: SESSION_STORE_NAME, version: VERSION },
-        )
-        .and_then(|store| Session::new(store).map_err(Error::Session))?;
+        let mut sessions = open::<S>(handles, SESSION_STORE_NAME)
+            .and_then(|store| Session::new(store).map_err(Error::Session))?;
         sessions.compact().map_err(Error::Session)?;
         Ok(Self {
             account: accounts,
@@ -111,8 +104,8 @@ impl<S: Open> Handler<S> {
             by_user_store: BTreeMap::new(),
             compacted_at: started,
             config,
+            handles,
             pepper,
-            root,
             session: sessions,
             created: started,
         })
@@ -145,13 +138,13 @@ impl<S: Open> Handler<S> {
     }
 
     fn collection(&mut self, user: u32, store: &str) -> Result<&mut Collection<S>, Error> {
+        const _: () = assert!(
+            "user/".len() + u32::MAX.ilog10() as usize + 1 + "/".len() + STORE_NAME_LENGTH_MAX
+                <= NAME_LENGTH_MAX
+        );
         let key = (user, store.to_string());
         if !self.by_user_store.contains_key(&key) {
-            let identifier = file_store::Identifier {
-                name:    Box::leak(format!("user/{user}/{store}").into_boxed_str()),
-                version: VERSION,
-            };
-            let mut collection = mount::<S>(&self.root, identifier)
+            let mut collection = open::<S>(self.handles, &format!("user/{user}/{store}"))
                 .and_then(|store| Collection::new(store).map_err(Error::Sync))?;
             collection.compact().map_err(Error::Sync)?;
             self.by_user_store.insert(key.clone(), collection);
@@ -358,9 +351,10 @@ impl<S: Open> Handler<S> {
 mod tests {
     use super::*;
     use crate::{
+        Version,
         credential::{self, PASSKEY_PROTOCOL, PROTOCOL},
         event::{STATUS_CONFLICT, STATUS_UNAUTHORIZED},
-        file_store::{File, MemoryStore},
+        file_store::{File, FileStore, MemoryStore},
         object::Identifier,
         server::account::{self, parse_allowlist},
     };
@@ -378,7 +372,7 @@ mod tests {
 
     fn open(started: u64) -> Handler<MemoryStore> {
         Handler::<MemoryStore>::open(
-            (),
+            crate::server::handles,
             started,
             PEPPER.to_vec(),
             parse_allowlist("alice@example.jp\n"),
@@ -387,7 +381,7 @@ mod tests {
         .unwrap()
     }
 
-    fn log_size<S: Open>(store: &S) -> u32 {
+    fn log_size<S: FileStore>(store: &S) -> u32 {
         store.size(File::Log).unwrap()
     }
 
@@ -426,6 +420,34 @@ mod tests {
             ([major, minor], bytes.len(), crate::digest(&bytes)),
             ([0, 0], 258, 13_477_596_258_019_808_708)
         );
+    }
+
+    #[test]
+    fn open_reads_a_store_saved_by_another_patch_of_the_same_minor() {
+        let [patch, minor, major] = VERSION.0;
+        let activate = |version, email: &str| {
+            let store = crate::server::handles(ACCOUNT_STORE_NAME, version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap();
+            let mut account = Account::new(store, PEPPER).unwrap();
+            account
+                .activate(
+                    &parse_allowlist(email),
+                    PEPPER,
+                    100,
+                    email,
+                    &credential(PROTOCOL, b""),
+                    &ROOT,
+                )
+                .unwrap();
+            account.save().unwrap();
+        };
+        activate(Version([patch, minor ^ 1, major]), "bob@example.jp");
+        activate(Version([patch ^ 1, minor, major]), "alice@example.jp");
+        let handler = open(100);
+        assert!(handler.account.find("alice@example.jp").is_some());
+        assert!(handler.account.find("bob@example.jp").is_none());
     }
 
     #[test]

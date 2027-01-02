@@ -41,10 +41,29 @@ body > header {
     & > * {
         vertical-align: middle;
     }
+
+    & > :is(:first-child, [data-facet="sync"]) {
+        background-color: var(--color-paper);
+        box-shadow: 0 0 0 0.25rem var(--color-paper);
+        position: sticky;
+        z-index: 1;
+    }
+
+    & > :first-child {
+        inset-inline-start: 0;
+    }
+
+    & > [data-facet="sync"] {
+        inset-inline-end: 0;
+    }
 }
 
 body > main {
     isolation: isolate;
+
+    & * {
+        scroll-margin-block-start: calc(var(--md-box-height) + 0.75rem);
+    }
 }
 
 .icon-palette {

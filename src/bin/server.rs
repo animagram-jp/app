@@ -7,15 +7,12 @@ use core::{
 };
 use std::{env, fs, path::PathBuf, process::ExitCode, sync::Mutex};
 
-use app::{
-    file_store::FsStore,
-    server::{
-        account::parse_allowlist,
-        handler::{self, Handler},
-        host::{self, now, serve},
-        queue::Queue,
-        session::{CookieName, CookiePath},
-    },
+use app::server::{
+    account::parse_allowlist,
+    handler::{self, Handler},
+    host::{self, FsStore, now, serve},
+    queue::Queue,
+    session::{CookieName, CookiePath},
 };
 
 const PEPPER_LENGTH_MIN: usize = 32;
@@ -306,12 +303,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Err(error) = fs::create_dir_all(&data_directory) {
+    if let Err(error) = host::set_root(&data_directory) {
         eprintln!("SERVER_DATA_PATH: {error}");
         return ExitCode::from(2);
     }
     let handler = match Handler::<FsStore>::open(
-        data_directory,
+        FsStore::handles,
         now(),
         pepper,
         allowlist,
