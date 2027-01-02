@@ -36,17 +36,6 @@ js-sys    = { version = "0.3", default-features = false }
 rectgrid  = { version = "0.4", features = ["geometry"], optional = true }
 rand                 = { version = "0.10", default-features = false, features = ["sys_rng"], optional = true }
 wasm-bindgen-futures = { version = "0.4", default-features = false }
-web-sys = { version = "0.3", default-features = false, optional = true, features = [
-    "WorkerGlobalScope",
-    "WorkerNavigator",
-    "StorageManager",
-    "FileSystemDirectoryHandle",
-    "FileSystemGetFileOptions",
-    "FileSystemFileHandle",
-    "FileSystemReadWriteOptions",
-    "FileSystemSyncAccessHandle",
-    "DomException",
-] }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
@@ -67,6 +56,17 @@ web-sys = { version = "0.3", default-features = false, features = [
 getrandom     = { version = "0.4", default-features = false, features = ["wasm_js"] }
 spinning_top  = { version = "0.4", default-features = false }
 talc          = { version = "5.2", default-features = false, features = ["lock_api_05"] }
+web-sys = { version = "0.3", default-features = false, optional = true, features = [
+    "WorkerGlobalScope",
+    "WorkerNavigator",
+    "StorageManager",
+    "FileSystemDirectoryHandle",
+    "FileSystemGetFileOptions",
+    "FileSystemFileHandle",
+    "FileSystemReadWriteOptions",
+    "FileSystemSyncAccessHandle",
+    "DomException",
+] }
 
 [features]
 default = ["coc7th", "file_store"]

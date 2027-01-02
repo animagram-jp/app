@@ -1,5 +1,3 @@
-#[cfg(feature = "file_store")]
-use alloc::{format, string::ToString};
 use alloc::{string::String, vec::Vec};
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
 use core::sync::atomic::Ordering;
@@ -15,38 +13,26 @@ use core::{
 };
 
 use arbitrary_int::{traits::Integer, u1, u2};
-#[cfg(feature = "file_store")]
-use js_sys;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
-#[cfg(feature = "file_store")]
-use wasm_bindgen::{JsCast, JsValue};
-#[cfg(feature = "file_store")]
-use wasm_bindgen_futures::JsFuture;
-#[cfg(feature = "file_store")]
-use web_sys::{
-    DomException, FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetFileOptions,
-    FileSystemReadWriteOptions, FileSystemSyncAccessHandle, WorkerGlobalScope,
-};
 
-#[cfg(feature = "file_store")]
-use crate::Version;
-#[cfg(any(feature = "file_store", all(target_arch = "wasm32", target_feature = "atomics")))]
+#[cfg(all(target_arch = "wasm32", any(feature = "file_store", target_feature = "atomics")))]
 use crate::file_store::FileStoreError;
-#[cfg(feature = "file_store")]
-use crate::file_store::{File, FilePath, FileStore, Index};
-#[cfg(not(all(feature = "file_store", not(test))))]
-use crate::file_store::{MemoryRoot, MemoryStore};
 use crate::{
     Error, Input, Output,
     arena::{ARENA, ArenaError, Ring},
     bit,
     event::{
-        BODY_SIZE_MAX, ConnectionEvent, Event, FileEvent, Opened, Response, VisualViewportEvent,
+        BODY_SIZE_MAX, ConnectionEvent, Event, FileEvent, Response, VisualViewportEvent,
         WindowEvent,
     },
     file_store::Identifier,
     queue::Queue,
+};
+#[cfg(not(all(feature = "file_store", target_arch = "wasm32", not(test))))]
+use crate::{
+    event::Opened,
+    file_store::{MemoryRoot, MemoryStore},
 };
 
 pub const FETCH_SIZE_MAX: usize = size_of::<u8>()
@@ -1869,267 +1855,444 @@ impl Timer {
     }
 }
 
-/// Classify a `JsValue` error (expected: `DOMException` or `TypeError`) into
-/// a `FileStoreError`. `context` names the failing operation and is used in
-/// messages only, never for classification.
-///
-/// Paths where `TypeError` means something else must use a
-/// dedicated classifier (see `classify_get_file_handle`).
-#[cfg(feature = "file_store")]
-fn classify(context: &str, error: JsValue) -> FileStoreError {
-    if let Some(exception) = error.dyn_ref::<DomException>() {
-        let message = format!("{}: {} ({})", context, exception.message(), exception.name());
-        return match exception.name().as_str() {
-            "InvalidStateError" => FileStoreError::InvalidState(message),
-            "QuotaExceededError" => FileStoreError::QuotaExceeded(message),
-            "NoModificationAllowedError" => FileStoreError::NoModificationAllowed(message),
-            _ => FileStoreError::Unknown(message),
-        };
-    }
-    // TypeError is not a DOMException, so it has no name() to match on.
-    FileStoreError::Unsupported(format!("{}: {:?}", context, error))
-}
+#[cfg(all(feature = "file_store", target_arch = "wasm32"))]
+mod opfs_store {
+    use alloc::{format, string::ToString, vec::Vec};
+    use core::primitive::{u8, u32, usize};
 
-/// Classifier dedicated to `getFileHandle`: there, `TypeError` means "name
-/// is not a valid file name" (whatwg/fs) — not the unsupported-offset
-/// meaning `classify()` assumes — so it maps to `InvalidName` instead.
-/// A genuine `DOMException` (NotAllowedError / NotFoundError /
-/// TypeMismatchError, …) still goes through the common classification.
-#[cfg(feature = "file_store")]
-#[cfg_attr(
-    all(test, not(target_arch = "wasm32")),
-    expect(dead_code, reason = "the host suite opens `MemoryStore`")
-)]
-fn classify_get_file_handle(context: &str, error: JsValue) -> FileStoreError {
-    if error.is_instance_of::<DomException>() {
-        return classify(context, error);
-    }
-    FileStoreError::InvalidName(format!("{}: {:?}", context, error))
-}
+    use js_sys;
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+    use web_sys::{
+        DomException, FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetFileOptions,
+        FileSystemReadWriteOptions, FileSystemSyncAccessHandle, WorkerGlobalScope,
+    };
 
-/// Read/write options positioned at byte offset `shift`.
-#[cfg(feature = "file_store")]
-fn options_at(shift: u32) -> FileSystemReadWriteOptions {
-    let options = FileSystemReadWriteOptions::new();
-    options.set_at(shift as f64);
-    options
-}
+    use crate::{
+        Version,
+        event::Opened,
+        file_store::{File, FilePath, FileStore, FileStoreError, Identifier, Index},
+    };
 
-/// Open `filename` inside `dir` and take its `SyncAccessHandle`
-/// (an exclusive lock on the file).
-#[cfg(feature = "file_store")]
-#[cfg_attr(
-    all(test, not(target_arch = "wasm32")),
-    expect(dead_code, reason = "the host suite opens `MemoryStore`")
-)]
-async fn open(
-    root: &FileSystemDirectoryHandle,
-    path: &FilePath,
-) -> Result<FileSystemSyncAccessHandle, FileStoreError> {
-    let filename = path.join('.');
-    let options = FileSystemGetFileOptions::new();
-    options.set_create(true);
-    let file_handle = JsFuture::from(root.get_file_handle_with_options(&filename, &options))
-        .await
-        .map_err(|e| classify_get_file_handle(&format!("getFileHandle {}", filename), e))?;
-
-    // Per spec createSyncAccessHandle never throws TypeError (DOMExceptions
-    // only), so the common classifier is sufficient on this path.
-    let handle = JsFuture::from(
-        file_handle.unchecked_ref::<FileSystemFileHandle>().create_sync_access_handle(),
-    )
-    .await
-    .map_err(|e| classify(&format!("createSyncAccessHandle {}", filename), e))?;
-
-    Ok(handle.unchecked_into())
-}
-
-#[cfg(feature = "file_store")]
-#[cfg_attr(
-    all(test, not(target_arch = "wasm32")),
-    expect(dead_code, reason = "the host suite opens `MemoryStore`")
-)]
-async fn list(
-    root: &FileSystemDirectoryHandle,
-    path: &FilePath,
-) -> Result<Vec<Version>, FileStoreError> {
-    let keys = root.keys();
-    let mut paths = Vec::new();
-    loop {
-        let next = keys.next().map_err(|e| classify("keys", e))?;
-        let next: js_sys::IteratorNext =
-            JsFuture::from(next).await.map_err(|e| classify("keys", e))?.unchecked_into();
-        if next.done() {
-            break;
+    /// Classify a `JsValue` error (expected: `DOMException` or `TypeError`) into
+    /// a `FileStoreError`. `context` names the failing operation and is used in
+    /// messages only, never for classification.
+    ///
+    /// Paths where `TypeError` means something else must use a
+    /// dedicated classifier (see `classify_get_file_handle`).
+    fn classify(context: &str, error: JsValue) -> FileStoreError {
+        if let Some(exception) = error.dyn_ref::<DomException>() {
+            let message = format!("{}: {} ({})", context, exception.message(), exception.name());
+            return match exception.name().as_str() {
+                "InvalidStateError" => FileStoreError::InvalidState(message),
+                "QuotaExceededError" => FileStoreError::QuotaExceeded(message),
+                "NoModificationAllowedError" => FileStoreError::NoModificationAllowed(message),
+                _ => FileStoreError::Unknown(message),
+            };
         }
-        paths.extend(next.value().as_string().and_then(|name| FilePath::split('.', &name)));
+        // TypeError is not a DOMException, so it has no name() to match on.
+        FileStoreError::Unsupported(format!("{}: {:?}", context, error))
     }
-    Ok(path.versions(paths.into_iter()))
-}
 
-/// OPFS-backed store: sync access handles to the snapshot/log pair plus the RAM
-/// index holding the entire current state.
-///
-/// `unsaved` / `deleted` form the pending diff against the last successful
-/// `save()`; they are the only route by which mutations reach the disk.
-///
-/// # Examples
-///
-/// Full lifecycle (requires a dedicated worker agent, hence `no_run`):
-///
-/// ```ignore
-/// let root = directory().await?;
-/// let mut store = OpfsStore::handles(&root, "tenant", VERSION).await.1.and_then(OpfsStore::new)?;
-/// let id = store.issue_id();
-/// store.set(id, b"payload".to_vec());
-/// store.save()?;                                  // durable from here
-/// assert_eq!(store.get(id), Some(&b"payload"[..]));
-/// store.compact()?;                               // fold the log into the snapshot
-/// store.close();                                  // once, right before worker shutdown
-/// ```
-#[cfg(feature = "file_store")]
-pub struct OpfsStore {
-    snapshot: FileSystemSyncAccessHandle,
-    log:      FileSystemSyncAccessHandle,
-    index:    Index,
-}
-
-#[cfg(feature = "file_store")]
-impl OpfsStore {
-    fn file(&self, file: File) -> &FileSystemSyncAccessHandle {
-        match file {
-            File::Snapshot => &self.snapshot,
-            File::Log => &self.log,
+    /// Classifier dedicated to `getFileHandle`: there, `TypeError` means "name
+    /// is not a valid file name" (whatwg/fs) — not the unsupported-offset
+    /// meaning `classify()` assumes — so it maps to `InvalidName` instead.
+    /// A genuine `DOMException` (NotAllowedError / NotFoundError /
+    /// TypeMismatchError, …) still goes through the common classification.
+    fn classify_get_file_handle(context: &str, error: JsValue) -> FileStoreError {
+        if error.is_instance_of::<DomException>() {
+            return classify(context, error);
         }
-    }
-}
-
-#[cfg(feature = "file_store")]
-impl FileStore for OpfsStore {
-    type Handle = FileSystemSyncAccessHandle;
-
-    fn from_handles(
-        (snapshot, log): (FileSystemSyncAccessHandle, FileSystemSyncAccessHandle),
-    ) -> Self {
-        Self { snapshot, log, index: Index::new() }
+        FileStoreError::InvalidName(format!("{}: {:?}", context, error))
     }
 
-    fn index(&self) -> &Index {
-        &self.index
+    /// Read/write options positioned at byte offset `shift`.
+    fn options_at(shift: u32) -> FileSystemReadWriteOptions {
+        let options = FileSystemReadWriteOptions::new();
+        options.set_at(shift as f64);
+        options
     }
 
-    fn index_mut(&mut self) -> &mut Index {
-        &mut self.index
-    }
-
-    fn size(&self, file: File) -> Result<u32, FileStoreError> {
-        self.file(file).get_size().map(|size| size as u32).map_err(|e| classify("get_size", e))
-    }
-
-    fn read_at(&self, file: File, buffer: &mut [u8], at: u32) -> Result<usize, FileStoreError> {
-        self.file(file)
-            .read_with_u8_array_and_options(buffer, &options_at(at))
-            .map(|read| read as usize)
-            .map_err(|e| classify("read", e))
-    }
-
-    fn write_at(&self, file: File, data: &[u8], at: u32) -> Result<usize, FileStoreError> {
-        self.file(file)
-            .write_with_u8_array_and_options(data, &options_at(at))
-            .map(|written| written as usize)
-            .map_err(|e| classify("write", e))
-    }
-
-    fn flush(&self, file: File) -> Result<(), FileStoreError> {
-        self.file(file).flush().map_err(|e| classify("flush", e))
-    }
-
-    fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError> {
-        self.file(file).truncate_with_u32(size).map_err(|e| classify("truncate", e))
-    }
-
-    fn close(&self) {
-        self.snapshot.close();
-        self.log.close();
-    }
-}
-
-#[cfg(feature = "file_store")]
-#[cfg_attr(
-    all(test, not(target_arch = "wasm32")),
-    expect(dead_code, reason = "the host suite opens `MemoryStore`")
-)]
-impl OpfsStore {
-    async fn handles(
+    /// Open `filename` inside `dir` and take its `SyncAccessHandle`
+    /// (an exclusive lock on the file).
+    async fn open(
         root: &FileSystemDirectoryHandle,
-        name: &str,
-        version: Version,
-    ) -> (Version, Opened<Self>) {
-        let versions = match FilePath::new(name, version, File::Snapshot) {
-            Ok(path) => list(root, &path).await,
-            Err(error) => Err(error),
-        };
-        let found = match versions {
-            Ok(versions) => version.find(&versions),
-            Err(error) => return (version, Err(error)),
-        };
-        let opened = async {
-            let (snapshot, log) = (
-                FilePath::new(name, found, File::Snapshot)?,
-                FilePath::new(name, found, File::Log)?,
-            );
-            let snapshot = open(root, &snapshot).await?;
-            match open(root, &log).await {
-                Ok(log) => Ok((snapshot, log)),
-                Err(error) => {
-                    snapshot.close();
-                    Err(error)
-                }
+        path: &FilePath,
+    ) -> Result<FileSystemSyncAccessHandle, FileStoreError> {
+        let filename = path.join('.');
+        let options = FileSystemGetFileOptions::new();
+        options.set_create(true);
+        let file_handle = JsFuture::from(root.get_file_handle_with_options(&filename, &options))
+            .await
+            .map_err(|e| classify_get_file_handle(&format!("getFileHandle {}", filename), e))?;
+
+        // Per spec createSyncAccessHandle never throws TypeError (DOMExceptions
+        // only), so the common classifier is sufficient on this path.
+        let handle = JsFuture::from(
+            file_handle.unchecked_ref::<FileSystemFileHandle>().create_sync_access_handle(),
+        )
+        .await
+        .map_err(|e| classify(&format!("createSyncAccessHandle {}", filename), e))?;
+
+        Ok(handle.unchecked_into())
+    }
+
+    async fn list(
+        root: &FileSystemDirectoryHandle,
+        path: &FilePath,
+    ) -> Result<Vec<Version>, FileStoreError> {
+        let keys = root.keys();
+        let mut paths = Vec::new();
+        loop {
+            let next = keys.next().map_err(|e| classify("keys", e))?;
+            let next: js_sys::IteratorNext =
+                JsFuture::from(next).await.map_err(|e| classify("keys", e))?.unchecked_into();
+            if next.done() {
+                break;
+            }
+            paths.extend(next.value().as_string().and_then(|name| FilePath::split('.', &name)));
+        }
+        Ok(path.versions(paths.into_iter()))
+    }
+
+    /// OPFS-backed store: sync access handles to the snapshot/log pair plus the RAM
+    /// index holding the entire current state.
+    ///
+    /// `unsaved` / `deleted` form the pending diff against the last successful
+    /// `save()`; they are the only route by which mutations reach the disk.
+    ///
+    /// # Examples
+    ///
+    /// Full lifecycle (requires a dedicated worker agent, hence `no_run`):
+    ///
+    /// ```ignore
+    /// let root = directory().await?;
+    /// let mut store = OpfsStore::handles(&root, "tenant", VERSION).await.1.and_then(OpfsStore::new)?;
+    /// let id = store.issue_id();
+    /// store.set(id, b"payload".to_vec());
+    /// store.save()?;                                  // durable from here
+    /// assert_eq!(store.get(id), Some(&b"payload"[..]));
+    /// store.compact()?;                               // fold the log into the snapshot
+    /// store.close();                                  // once, right before worker shutdown
+    /// ```
+    pub struct OpfsStore {
+        snapshot: FileSystemSyncAccessHandle,
+        log:      FileSystemSyncAccessHandle,
+        index:    Index,
+    }
+
+    impl OpfsStore {
+        fn file(&self, file: File) -> &FileSystemSyncAccessHandle {
+            match file {
+                File::Snapshot => &self.snapshot,
+                File::Log => &self.log,
             }
         }
-        .await;
-        (found, opened)
+    }
+
+    impl FileStore for OpfsStore {
+        type Handle = FileSystemSyncAccessHandle;
+
+        fn from_handles(
+            (snapshot, log): (FileSystemSyncAccessHandle, FileSystemSyncAccessHandle),
+        ) -> Self {
+            Self { snapshot, log, index: Index::new() }
+        }
+
+        fn index(&self) -> &Index {
+            &self.index
+        }
+
+        fn index_mut(&mut self) -> &mut Index {
+            &mut self.index
+        }
+
+        fn size(&self, file: File) -> Result<u32, FileStoreError> {
+            self.file(file).get_size().map(|size| size as u32).map_err(|e| classify("get_size", e))
+        }
+
+        fn read_at(&self, file: File, buffer: &mut [u8], at: u32) -> Result<usize, FileStoreError> {
+            self.file(file)
+                .read_with_u8_array_and_options(buffer, &options_at(at))
+                .map(|read| read as usize)
+                .map_err(|e| classify("read", e))
+        }
+
+        fn write_at(&self, file: File, data: &[u8], at: u32) -> Result<usize, FileStoreError> {
+            self.file(file)
+                .write_with_u8_array_and_options(data, &options_at(at))
+                .map(|written| written as usize)
+                .map_err(|e| classify("write", e))
+        }
+
+        fn flush(&self, file: File) -> Result<(), FileStoreError> {
+            self.file(file).flush().map_err(|e| classify("flush", e))
+        }
+
+        fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError> {
+            self.file(file).truncate_with_u32(size).map_err(|e| classify("truncate", e))
+        }
+
+        fn close(&self) {
+            self.snapshot.close();
+            self.log.close();
+        }
+    }
+
+    impl OpfsStore {
+        async fn handles(
+            root: &FileSystemDirectoryHandle,
+            name: &str,
+            version: Version,
+        ) -> (Version, Opened<Self>) {
+            let versions = match FilePath::new(name, version, File::Snapshot) {
+                Ok(path) => list(root, &path).await,
+                Err(error) => Err(error),
+            };
+            let found = match versions {
+                Ok(versions) => version.find(&versions),
+                Err(error) => return (version, Err(error)),
+            };
+            let opened = async {
+                let (snapshot, log) = (
+                    FilePath::new(name, found, File::Snapshot)?,
+                    FilePath::new(name, found, File::Log)?,
+                );
+                let snapshot = open(root, &snapshot).await?;
+                match open(root, &log).await {
+                    Ok(log) => Ok((snapshot, log)),
+                    Err(error) => {
+                        snapshot.close();
+                        Err(error)
+                    }
+                }
+            }
+            .await;
+            (found, opened)
+        }
+    }
+
+    async fn directory() -> Result<FileSystemDirectoryHandle, FileStoreError> {
+        let worker: WorkerGlobalScope = js_sys::global()
+            .dyn_into()
+            .map_err(|_| FileStoreError::Unknown("not in WorkerGlobalScope".to_string()))?;
+        let root = JsFuture::from(worker.navigator().storage().get_directory())
+            .await
+            .map_err(|e| classify("getDirectory", e))?;
+        Ok(root.unchecked_into())
+    }
+
+    pub(super) async fn handles(
+        root: &mut Option<FileSystemDirectoryHandle>,
+        identifier: Identifier,
+    ) -> (Identifier, Opened<OpfsStore>) {
+        let found = match root.take() {
+            Some(found) => found,
+            None => match directory().await {
+                Ok(found) => found,
+                Err(error) => return (identifier, Err(error)),
+            },
+        };
+        let (version, opened) =
+            OpfsStore::handles(root.insert(found), identifier.name, identifier.version).await;
+        (Identifier { version, ..identifier }, opened)
+    }
+
+    #[cfg(test)]
+    mod opfs_tests {
+        //! Runs against real OPFS inside a dedicated worker agent
+        //! (`run_in_dedicated_worker` — the environment
+        //! `FileSystemSyncAccessHandle` requires).
+        use wasm_bindgen_test::*;
+
+        use super::*;
+        use crate::{
+            VERSION,
+            file_store::cases::{self, Method, sever_record},
+        };
+
+        wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+        fn open(
+            root: &FileSystemDirectoryHandle,
+        ) -> impl AsyncFn(
+            Identifier,
+        ) -> Result<
+            (FileSystemSyncAccessHandle, FileSystemSyncAccessHandle),
+            FileStoreError,
+        > {
+            async move |identifier: Identifier| {
+                Ok((
+                    super::open(
+                        root,
+                        &FilePath::new(identifier.name, identifier.version, File::Snapshot)?,
+                    )
+                    .await?,
+                    super::open(
+                        root,
+                        &FilePath::new(identifier.name, identifier.version, File::Log)?,
+                    )
+                    .await?,
+                ))
+            }
+        }
+
+        /// Append raw torn bytes (half a record header) to an OPFS file — exactly
+        /// the artifact a crash mid-save leaves behind. The store must be closed
+        /// first: the SyncAccessHandle lock is exclusive.
+        async fn tear_log(identifier: Identifier) {
+            let worker: WorkerGlobalScope = js_sys::global().dyn_into().unwrap();
+            let root = JsFuture::from(worker.navigator().storage().get_directory()).await.unwrap();
+            let dir = root.unchecked_ref::<FileSystemDirectoryHandle>();
+            let handle = super::open(
+                dir,
+                &FilePath::new(identifier.name, identifier.version, File::Log).unwrap(),
+            )
+            .await
+            .unwrap();
+            let size = handle.get_size().unwrap() as u32;
+            handle.write_with_u8_array_and_options(&sever_record(), &options_at(size)).unwrap();
+            handle.flush().unwrap();
+            handle.close();
+        }
+
+        /// # i/o helpers and the single-writer premise
+        #[wasm_bindgen_test]
+        async fn short_reads_and_writes_are_looped_to_completion() {
+            let root = directory().await.unwrap();
+            cases::trickle_io::<OpfsStore>(&open(&root), "opfs_short_io").await;
+        }
+
+        #[wasm_bindgen_test]
+        async fn stalled_io_fails_as_unknown_instead_of_looping() {
+            let root = directory().await.unwrap();
+            cases::stall_io::<OpfsStore>(&open(&root), "opfs_stalled_io").await;
+        }
+
+        #[wasm_bindgen_test]
+        async fn every_method_refuses_a_shrunken_log() {
+            let root = directory().await.unwrap();
+            cases::shrink_log::<OpfsStore>(&open(&root), "opfs_shrunken_log").await;
+        }
+
+        /// # save
+        #[wasm_bindgen_test]
+        async fn save_survives_a_fault_at_every_step() {
+            let root = directory().await.unwrap();
+            cases::sweep::<OpfsStore>(&open(&root), "opfs_save_sweep", Method::Save).await;
+        }
+
+        /// # discard
+        #[wasm_bindgen_test]
+        async fn discard_survives_a_fault_at_every_step() {
+            let root = directory().await.unwrap();
+            cases::sweep::<OpfsStore>(&open(&root), "opfs_discard_sweep", Method::Discard).await;
+        }
+
+        /// # compact
+        #[wasm_bindgen_test]
+        async fn compact_survives_a_fault_at_every_step() {
+            let root = directory().await.unwrap();
+            cases::sweep::<OpfsStore>(&open(&root), "opfs_compact_sweep", Method::Compact).await;
+        }
+
+        /// # close
+        #[wasm_bindgen_test]
+        async fn a_reopened_store_inherits_the_pending_diff_of_a_closed_one() {
+            let root = directory().await.unwrap();
+            let identifier = Identifier { name: "opfs_lost", version: VERSION };
+            let kept = format!("kept {}", js_sys::Date::now());
+            let mut store = OpfsStore::handles(&root, identifier.name, identifier.version)
+                .await
+                .1
+                .and_then(OpfsStore::new)
+                .unwrap();
+            store.set(1, kept.clone().into_bytes());
+            let diff = store.pending();
+
+            assert!(
+                OpfsStore::handles(&root, identifier.name, identifier.version).await.1.is_err()
+            );
+            store.close();
+            assert!(matches!(store.save(), Err(FileStoreError::InvalidState(_))));
+
+            let mut reopened = OpfsStore::handles(&root, identifier.name, identifier.version)
+                .await
+                .1
+                .and_then(OpfsStore::new)
+                .unwrap();
+            reopened.replay(diff);
+            reopened.save().unwrap();
+            reopened.close();
+
+            let again = OpfsStore::handles(&root, identifier.name, identifier.version)
+                .await
+                .1
+                .and_then(OpfsStore::new)
+                .unwrap();
+            assert_eq!(again.get(1), Some(kept.as_bytes()));
+            again.close();
+        }
+
+        /// # scenario
+        #[wasm_bindgen_test]
+        async fn a_random_walk_with_faults_matches_the_model() {
+            let root = directory().await.unwrap();
+            cases::walk::<OpfsStore>(&open(&root), "opfs_model", 6, 40, tear_log).await;
+        }
+
+        /// # recorded behavior
+        #[wasm_bindgen_test]
+        async fn compact_rewrites_an_untouched_snapshot_in_full() {
+            let root = directory().await.unwrap();
+            cases::pin_compact_rewrite::<OpfsStore>(&open(&root), "opfs_untouched").await;
+        }
+
+        /// # names
+        #[wasm_bindgen_test]
+        async fn the_versions_of_a_store_are_listed_while_one_is_open() {
+            let root = directory().await.unwrap();
+            let versions = async |identifier: Identifier| {
+                list(&root, &FilePath::new(identifier.name, identifier.version, File::Snapshot)?)
+                    .await
+            };
+            cases::list_versions::<OpfsStore>(&open(&root), &versions, "opfs_versions").await;
+        }
+
+        #[wasm_bindgen_test]
+        async fn handles_take_the_root_once_and_keep_it() {
+            let identifier = Identifier { name: "opfs_root", version: Version([1, 0, 0]) };
+            let mut root = None;
+            let (found, opened) = handles(&mut root, identifier).await;
+            assert_eq!((found.name, found.version), (identifier.name, identifier.version));
+            OpfsStore::new(opened.unwrap()).unwrap().close();
+            let taken: JsValue = root.clone().unwrap().into();
+            let (_, opened) = handles(&mut root, identifier).await;
+            OpfsStore::new(opened.unwrap()).unwrap().close();
+            assert!(taken == JsValue::from(root.unwrap()));
+        }
+
+        #[wasm_bindgen_test]
+        async fn a_store_is_found_by_the_major_and_minor_of_its_version() {
+            let root = directory().await.unwrap();
+            let handles = async |name, version| OpfsStore::handles(&root, name, version).await;
+            cases::find_version::<OpfsStore>(&open(&root), &handles, "opfs_found").await;
+        }
     }
 }
 
-#[cfg(feature = "file_store")]
-#[cfg_attr(
-    all(test, not(target_arch = "wasm32")),
-    expect(dead_code, reason = "the host suite opens `MemoryStore`")
-)]
-async fn directory() -> Result<FileSystemDirectoryHandle, FileStoreError> {
-    let worker: WorkerGlobalScope = js_sys::global()
-        .dyn_into()
-        .map_err(|_| FileStoreError::Unknown("not in WorkerGlobalScope".to_string()))?;
-    let root = JsFuture::from(worker.navigator().storage().get_directory())
-        .await
-        .map_err(|e| classify("getDirectory", e))?;
-    Ok(root.unchecked_into())
-}
+#[cfg(all(feature = "file_store", target_arch = "wasm32"))]
+pub use opfs_store::OpfsStore;
 
-#[cfg(all(feature = "file_store", not(test)))]
+#[cfg(all(feature = "file_store", target_arch = "wasm32", not(test)))]
 pub(crate) type Store = OpfsStore;
-#[cfg(not(all(feature = "file_store", not(test))))]
+#[cfg(not(all(feature = "file_store", target_arch = "wasm32", not(test))))]
 pub(crate) type Store = MemoryStore;
 
-#[cfg(all(feature = "file_store", not(test)))]
-async fn handles(
-    root: &mut Option<FileSystemDirectoryHandle>,
-    identifier: Identifier,
-) -> (Identifier, Opened<Store>) {
-    let found = match root.take() {
-        Some(found) => found,
-        None => match directory().await {
-            Ok(found) => found,
-            Err(error) => return (identifier, Err(error)),
-        },
-    };
-    let (version, opened) =
-        OpfsStore::handles(root.insert(found), identifier.name, identifier.version).await;
-    (Identifier { version, ..identifier }, opened)
-}
+#[cfg(all(feature = "file_store", target_arch = "wasm32", not(test)))]
+use opfs_store::handles;
 
-#[cfg(not(all(feature = "file_store", not(test))))]
+#[cfg(not(all(feature = "file_store", target_arch = "wasm32", not(test))))]
 async fn handles(
     root: &mut Option<MemoryRoot>,
     identifier: Identifier,
@@ -2491,169 +2654,6 @@ self.postMessage = (message) => post({ ...message, stack_alloc: exports.__stack_
             // SAFETY: same as `process_event`; the worker has ended.
             assert!(unsafe { (*slot).is_none() }, "restart {restart}");
         }
-    }
-}
-
-#[cfg(all(test, target_arch = "wasm32", feature = "file_store"))]
-mod opfs_tests {
-    //! Runs against real OPFS inside a dedicated worker agent
-    //! (`run_in_dedicated_worker` — the environment
-    //! `FileSystemSyncAccessHandle` requires).
-    use wasm_bindgen_test::*;
-
-    use super::*;
-    use crate::{
-        VERSION,
-        file_store::cases::{self, Method, sever_record},
-    };
-
-    wasm_bindgen_test_configure!(run_in_dedicated_worker);
-
-    fn open(
-        root: &FileSystemDirectoryHandle,
-    ) -> impl AsyncFn(
-        Identifier,
-    ) -> Result<
-        (FileSystemSyncAccessHandle, FileSystemSyncAccessHandle),
-        FileStoreError,
-    > {
-        async move |identifier: Identifier| {
-            Ok((
-                super::open(
-                    root,
-                    &FilePath::new(identifier.name, identifier.version, File::Snapshot)?,
-                )
-                .await?,
-                super::open(root, &FilePath::new(identifier.name, identifier.version, File::Log)?)
-                    .await?,
-            ))
-        }
-    }
-
-    /// Append raw torn bytes (half a record header) to an OPFS file — exactly
-    /// the artifact a crash mid-save leaves behind. The store must be closed
-    /// first: the SyncAccessHandle lock is exclusive.
-    async fn tear_log(identifier: Identifier) {
-        let worker: WorkerGlobalScope = js_sys::global().dyn_into().unwrap();
-        let root = JsFuture::from(worker.navigator().storage().get_directory()).await.unwrap();
-        let dir = root.unchecked_ref::<FileSystemDirectoryHandle>();
-        let handle = super::open(
-            dir,
-            &FilePath::new(identifier.name, identifier.version, File::Log).unwrap(),
-        )
-        .await
-        .unwrap();
-        let size = handle.get_size().unwrap() as u32;
-        handle.write_with_u8_array_and_options(&sever_record(), &options_at(size)).unwrap();
-        handle.flush().unwrap();
-        handle.close();
-    }
-
-    /// # i/o helpers and the single-writer premise
-    #[wasm_bindgen_test]
-    async fn short_reads_and_writes_are_looped_to_completion() {
-        let root = directory().await.unwrap();
-        cases::trickle_io::<OpfsStore>(&open(&root), "opfs_short_io").await;
-    }
-
-    #[wasm_bindgen_test]
-    async fn stalled_io_fails_as_unknown_instead_of_looping() {
-        let root = directory().await.unwrap();
-        cases::stall_io::<OpfsStore>(&open(&root), "opfs_stalled_io").await;
-    }
-
-    #[wasm_bindgen_test]
-    async fn every_method_refuses_a_shrunken_log() {
-        let root = directory().await.unwrap();
-        cases::shrink_log::<OpfsStore>(&open(&root), "opfs_shrunken_log").await;
-    }
-
-    /// # save
-    #[wasm_bindgen_test]
-    async fn save_survives_a_fault_at_every_step() {
-        let root = directory().await.unwrap();
-        cases::sweep::<OpfsStore>(&open(&root), "opfs_save_sweep", Method::Save).await;
-    }
-
-    /// # discard
-    #[wasm_bindgen_test]
-    async fn discard_survives_a_fault_at_every_step() {
-        let root = directory().await.unwrap();
-        cases::sweep::<OpfsStore>(&open(&root), "opfs_discard_sweep", Method::Discard).await;
-    }
-
-    /// # compact
-    #[wasm_bindgen_test]
-    async fn compact_survives_a_fault_at_every_step() {
-        let root = directory().await.unwrap();
-        cases::sweep::<OpfsStore>(&open(&root), "opfs_compact_sweep", Method::Compact).await;
-    }
-
-    /// # close
-    #[wasm_bindgen_test]
-    async fn a_reopened_store_inherits_the_pending_diff_of_a_closed_one() {
-        let root = directory().await.unwrap();
-        let identifier = Identifier { name: "opfs_lost", version: VERSION };
-        let kept = format!("kept {}", js_sys::Date::now());
-        let mut store = OpfsStore::handles(&root, identifier.name, identifier.version)
-            .await
-            .1
-            .and_then(OpfsStore::new)
-            .unwrap();
-        store.set(1, kept.clone().into_bytes());
-        let diff = store.pending();
-
-        assert!(OpfsStore::handles(&root, identifier.name, identifier.version).await.1.is_err());
-        store.close();
-        assert!(matches!(store.save(), Err(FileStoreError::InvalidState(_))));
-
-        let mut reopened = OpfsStore::handles(&root, identifier.name, identifier.version)
-            .await
-            .1
-            .and_then(OpfsStore::new)
-            .unwrap();
-        reopened.replay(diff);
-        reopened.save().unwrap();
-        reopened.close();
-
-        let again = OpfsStore::handles(&root, identifier.name, identifier.version)
-            .await
-            .1
-            .and_then(OpfsStore::new)
-            .unwrap();
-        assert_eq!(again.get(1), Some(kept.as_bytes()));
-        again.close();
-    }
-
-    /// # scenario
-    #[wasm_bindgen_test]
-    async fn a_random_walk_with_faults_matches_the_model() {
-        let root = directory().await.unwrap();
-        cases::walk::<OpfsStore>(&open(&root), "opfs_model", 6, 40, tear_log).await;
-    }
-
-    /// # recorded behavior
-    #[wasm_bindgen_test]
-    async fn compact_rewrites_an_untouched_snapshot_in_full() {
-        let root = directory().await.unwrap();
-        cases::pin_compact_rewrite::<OpfsStore>(&open(&root), "opfs_untouched").await;
-    }
-
-    /// # names
-    #[wasm_bindgen_test]
-    async fn the_versions_of_a_store_are_listed_while_one_is_open() {
-        let root = directory().await.unwrap();
-        let versions = async |identifier: Identifier| {
-            list(&root, &FilePath::new(identifier.name, identifier.version, File::Snapshot)?).await
-        };
-        cases::list_versions::<OpfsStore>(&open(&root), &versions, "opfs_versions").await;
-    }
-
-    #[wasm_bindgen_test]
-    async fn a_store_is_found_by_the_major_and_minor_of_its_version() {
-        let root = directory().await.unwrap();
-        let handles = async |name, version| OpfsStore::handles(&root, name, version).await;
-        cases::find_version::<OpfsStore>(&open(&root), &handles, "opfs_found").await;
     }
 }
 

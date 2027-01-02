@@ -125,8 +125,8 @@ pub struct MemoryRoot(Rc<RefCell<BTreeMap<String, MemoryFile>>>);
 
 | 実装 | 条件 | ルート | ファイル単位の関数 | store単位の関数 | 使う場所 |
 |-|-|-|-|-|-|
-| `OpfsStore` | feature `file_store` | `FileSystemDirectoryHandle`。`host::serve`がローカル変数(`Option`)として持つ。`host`の`handles`が、空なら`directory`(`getDirectory`)で取って入れ、取れたあとは入れ替えない。取れなかった時は、次に開く時にもう1度取りに行く | `open(root, path)`、`list(root, path)`(非同期、非公開) | `OpfsStore::handles`(非同期、非公開) | ブラウザのdedicated worker agent。`app::Store`は、feature `file_store`が有効でテストでないとき`OpfsStore` |
-| `FsStore` | feature `server`かつ`cfg(unix)` | `server::host`の非公開の`ROOT`(`OnceLock<Box<Path>>`)。`host::root(path)`が1度だけ入れる | `open(path)`、`list(path)`(同期、非公開) | `FsStore::handles`(同期) | サーバー。`Handler`は`server::Handles`(関数の型)として`FsStore::handles`を持つ |
+| `OpfsStore` | feature `file_store`かつ`target_arch = "wasm32"`(`host::opfs_store`) | `FileSystemDirectoryHandle`。`host::serve`がローカル変数(`Option`)として持つ。`opfs_store::handles`が、空なら`directory`(`getDirectory`)で取って入れ、取れたあとは入れ替えない。取れなかった時は、次に開く時にもう1度取りに行く | `open(root, path)`、`list(root, path)`(非同期、非公開) | `OpfsStore::handles`(非同期、非公開) | ブラウザのdedicated worker agent。`app::Store`は、feature `file_store`が有効な`wasm32`でテストでないとき`OpfsStore` |
+| `FsStore` | feature `server`かつ`cfg(unix)`(`server::host::fs_store`) | `server::host`の非公開の`ROOT`(`OnceLock<Box<Path>>`)。`host::root(path)`が1度だけ入れる | `open(path)`、`list(path)`(同期、非公開) | `FsStore::handles`(同期) | サーバー。`Handler`は`server::Handles`(関数の型)として`FsStore::handles`を持つ |
 | `MemoryStore` | 常に | `MemoryRoot`。呼ぶ側が作って渡す | `MemoryRoot::{open, list}` | `MemoryStore::handles` | `app::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
 
 `FilePath`は、名前(`/`区切りの区間の列)、版、`File`(`Snapshot` / `Log`)からなる。`FilePath::new`が名前を検査し、長さは`NAME_LENGTH_MAX`(52)バイトまでで、各区間に使えるのはASCII英数字、`_`、`-`だけで、空の名前、先頭や末尾の`/`、空の区間、`.`、`..`、それ以外の文字は`InvalidName`になる。`FilePath::join(separator)`は区間を`separator`でつなぎ、`.<version>.<snap|log>`を付ける。`FilePath::split(separator, path)`はその逆で、読めなければ`None`。`Output`は`join('/')`を書き、`Input`は`split('/')`で読む。
@@ -356,7 +356,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 テストは、入力と出力の範囲の広いものを上位に置き、その上位で足りる個別の例示テストは持たない。乱数はseed固定の疑似乱数(`Rng`)で、同じseedは常に同じ入力列になる。
 
 - DocTest(`cargo test --doc`): `issue_id` / `get` / `set` / `delete` / `save` / `discard`の使用例と契約(saveの冪等リトライ、discardのロールバック、setの未確定可視性等)をMemoryStoreで実行する。`open` / `new` / `close` / `compact`は単体例が無意味なため個別DocTestを持たず、`OpfsStore` structのライフサイクル例(handles→new→issue_id→set→save→get→compact→close)で示す。`OpfsStore::handles`は非公開なので、この例は`ignore`でコンパイルしない。
-- MemoryStore: `FileStore`の実装の1つで、テスト専用ではない(`app::Store`は、feature `file_store`が無いかテストのとき`MemoryStore`)。ディスクの代わりに`Vec<u8>`のsnapshot / logを持ち、traitのデフォルト実装をそのまま使う。テストでは`open(identifier)`が`Identifier`ごとのディスクを共有するので、reopenも再現できる。calendarとcoc7thの`Handler`テスト、サーバーのテストでも使う。故障注入は`FaultInjector`がtraitの層で行うので、MemoryStoreに専用のスイッチは持たない。
+- MemoryStore: `FileStore`の実装の1つで、テスト専用ではない(`app::Store`は、feature `file_store`が無いか、`wasm32`でないか、テストのとき`MemoryStore`)。ディスクの代わりに`Vec<u8>`のsnapshot / logを持ち、traitのデフォルト実装をそのまま使う。テストでは`open(identifier)`が`Identifier`ごとのディスクを共有するので、reopenも再現できる。calendarとcoc7thの`Handler`テスト、サーバーのテストでも使う。故障注入は`FaultInjector`がtraitの層で行うので、MemoryStoreに専用のスイッチは持たない。
 - Host unit test(`cargo test`): MemoryStoreと純関数。OPFSには触れない。
 - Opfs integration test([CONTRIBUTING.md](../CONTRIBUTING.md)のBrowser test):実OPFS + dedicated worker agent上で、hostと同じシナリオテスト本体を`OpfsStore`で実行する(シナリオはhostが300 seed×80操作、OPFSとFsが6 seed×40操作)。torn断片は、storeをcloseした上でテストがraw SyncAccessHandleを開いてlog末尾に注入し再現する。
 - Fs integration test(`cargo test --features server --lib`、unix):一時ディレクトリを`ROOT`にした実ファイル上で、hostと同じシナリオテスト本体を`FsStore`で実行する。torn断片は、storeをcloseした上でテストがlogファイルの末尾に直接追記して再現する。
@@ -502,6 +502,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | Test | Target |
 |-|-|
 | `a_reopened_store_inherits_the_pending_diff_of_a_closed_one` | close済みのstoreは`InvalidState`で失敗し、再オープンしたstoreが未保存の差分を引き継いでsaveできる |
+| `handles_take_the_root_once_and_keep_it` | `handles`は空のルートを`directory`で取って入れ、2度目は同じルートを使う |
 
 ## Fs integration tests
 

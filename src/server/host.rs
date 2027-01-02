@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use alloc::{boxed::Box, format, string::String};
 use alloc::{sync::Arc, vec, vec::Vec};
 use core::{
     fmt::{self, Display, Formatter},
@@ -9,10 +7,6 @@ use core::{
     result::Result::{self, Err, Ok},
     time::Duration,
 };
-#[cfg(unix)]
-use std::sync::OnceLock;
-#[cfg(all(test, unix))]
-use std::{env, process};
 use std::{
     eprintln,
     io::{self, ErrorKind, Read, Write},
@@ -20,12 +14,6 @@ use std::{
     sync::Mutex,
     thread::{self, JoinHandle},
     time::{SystemTime, UNIX_EPOCH},
-};
-#[cfg(unix)]
-use std::{
-    fs::{self, File as OsFile, OpenOptions},
-    os::unix::fs::FileExt,
-    path::{Path, PathBuf},
 };
 
 use crate::{
@@ -46,12 +34,6 @@ use crate::{
         session::{self, Cookie, CookieName, CookiePath},
         sync::SyncError,
     },
-};
-#[cfg(unix)]
-use crate::{
-    Version,
-    file_store::{File, FilePath, FileStoreError, Index},
-    parse, stringify,
 };
 
 #[derive(Debug)]
@@ -287,144 +269,342 @@ fn report_error(origin: &str, error: &Error) {
 }
 
 #[cfg(unix)]
-fn classify_io(context: &str, error: io::Error) -> FileStoreError {
-    let message = format!("{}: {}", context, error);
-    match error.kind() {
-        ErrorKind::NotFound => FileStoreError::NotFound(message),
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => FileStoreError::QuotaExceeded(message),
-        ErrorKind::PermissionDenied | ErrorKind::ResourceBusy => {
-            FileStoreError::NoModificationAllowed(message)
-        }
-        ErrorKind::Unsupported => FileStoreError::Unsupported(message),
-        ErrorKind::InvalidInput => FileStoreError::InvalidName(message),
-        _ => FileStoreError::Unknown(message),
-    }
-}
-
-#[cfg(unix)]
-static ROOT: OnceLock<Box<Path>> = OnceLock::new();
-
-#[cfg(unix)]
-pub fn root(path: &Path) -> Result<(), FileStoreError> {
-    fs::create_dir_all(path)
-        .and_then(|()| fs::canonicalize(path))
-        .map_err(|e| classify_io(&format!("root {}", path.display()), e))
-        .and_then(|path| {
-            ROOT.set(path.into_boxed_path())
-                .map_err(|_| FileStoreError::InvalidState(String::from("root is already set")))
-        })
-}
-
-#[cfg(unix)]
-fn locate(path: &FilePath) -> Result<(&'static Path, PathBuf), FileStoreError> {
-    let root =
-        ROOT.get().ok_or_else(|| FileStoreError::InvalidState(String::from("root is not set")))?;
-    Ok((root, root.join(stringify(path))))
-}
-
-#[cfg(unix)]
-fn open(path: &FilePath) -> Result<OsFile, FileStoreError> {
-    let (_, path) = locate(path)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| classify_io("create_dir_all", e))?;
-    }
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|e| classify_io(&format!("open {}", path.display()), e))
-}
-
-#[cfg(unix)]
-fn list(path: &FilePath) -> Result<Vec<Version>, FileStoreError> {
-    let (root, located) = locate(path)?;
-    let directory = located.parent().unwrap_or(root);
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(classify_io(&format!("read_dir {}", directory.display()), error));
-        }
+mod fs_store {
+    use alloc::{boxed::Box, format, string::String, vec::Vec};
+    use core::result::Result::{self, Err, Ok};
+    use std::{
+        fs::{self, File as OsFile, OpenOptions},
+        io::{self, ErrorKind},
+        os::unix::fs::FileExt,
+        path::{Path, PathBuf},
+        sync::OnceLock,
     };
-    Ok(path.versions(entries.filter_map(|entry| {
-        parse(entry.ok()?.path().strip_prefix(root).ok()?.to_str()?.as_bytes())
-    })))
-}
 
-#[cfg(unix)]
-pub struct FsStore {
-    snapshot: OsFile,
-    log:      OsFile,
-    index:    Index,
-}
+    use crate::{
+        Version,
+        file_store::{File, FilePath, FileStore, FileStoreError, Index},
+        parse, stringify,
+    };
 
-#[cfg(unix)]
-impl FsStore {
-    pub fn handles(
-        name: &str,
-        version: Version,
-    ) -> (Version, Result<(OsFile, OsFile), FileStoreError>) {
-        let found = match FilePath::new(name, version, File::Snapshot).and_then(|path| list(&path))
-        {
-            Ok(versions) => version.find(&versions),
-            Err(error) => return (version, Err(error)),
-        };
-        let opened = FilePath::new(name, found, File::Snapshot)
-            .and_then(|path| open(&path))
-            .and_then(|snapshot| Ok((snapshot, open(&FilePath::new(name, found, File::Log)?)?)));
-        (found, opened)
+    fn classify_io(context: &str, error: io::Error) -> FileStoreError {
+        let message = format!("{}: {}", context, error);
+        match error.kind() {
+            ErrorKind::NotFound => FileStoreError::NotFound(message),
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                FileStoreError::QuotaExceeded(message)
+            }
+            ErrorKind::PermissionDenied | ErrorKind::ResourceBusy => {
+                FileStoreError::NoModificationAllowed(message)
+            }
+            ErrorKind::Unsupported => FileStoreError::Unsupported(message),
+            ErrorKind::InvalidInput => FileStoreError::InvalidName(message),
+            _ => FileStoreError::Unknown(message),
+        }
     }
 
-    fn select(&self, file: File) -> &OsFile {
-        match file {
-            File::Snapshot => &self.snapshot,
-            File::Log => &self.log,
+    static ROOT: OnceLock<Box<Path>> = OnceLock::new();
+
+    pub fn root(path: &Path) -> Result<(), FileStoreError> {
+        fs::create_dir_all(path)
+            .and_then(|()| fs::canonicalize(path))
+            .map_err(|e| classify_io(&format!("root {}", path.display()), e))
+            .and_then(|path| {
+                ROOT.set(path.into_boxed_path())
+                    .map_err(|_| FileStoreError::InvalidState(String::from("root is already set")))
+            })
+    }
+
+    fn locate(path: &FilePath) -> Result<(&'static Path, PathBuf), FileStoreError> {
+        let root = ROOT
+            .get()
+            .ok_or_else(|| FileStoreError::InvalidState(String::from("root is not set")))?;
+        Ok((root, root.join(stringify(path))))
+    }
+
+    fn open(path: &FilePath) -> Result<OsFile, FileStoreError> {
+        let (_, path) = locate(path)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| classify_io("create_dir_all", e))?;
+        }
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| classify_io(&format!("open {}", path.display()), e))
+    }
+
+    fn list(path: &FilePath) -> Result<Vec<Version>, FileStoreError> {
+        let (root, located) = locate(path)?;
+        let directory = located.parent().unwrap_or(root);
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(classify_io(&format!("read_dir {}", directory.display()), error));
+            }
+        };
+        Ok(path.versions(entries.filter_map(|entry| {
+            parse(entry.ok()?.path().strip_prefix(root).ok()?.to_str()?.as_bytes())
+        })))
+    }
+
+    pub struct FsStore {
+        snapshot: OsFile,
+        log:      OsFile,
+        index:    Index,
+    }
+
+    impl FsStore {
+        pub fn handles(
+            name: &str,
+            version: Version,
+        ) -> (Version, Result<(OsFile, OsFile), FileStoreError>) {
+            let found =
+                match FilePath::new(name, version, File::Snapshot).and_then(|path| list(&path)) {
+                    Ok(versions) => version.find(&versions),
+                    Err(error) => return (version, Err(error)),
+                };
+            let opened =
+                FilePath::new(name, found, File::Snapshot).and_then(|path| open(&path)).and_then(
+                    |snapshot| Ok((snapshot, open(&FilePath::new(name, found, File::Log)?)?)),
+                );
+            (found, opened)
+        }
+
+        fn select(&self, file: File) -> &OsFile {
+            match file {
+                File::Snapshot => &self.snapshot,
+                File::Log => &self.log,
+            }
+        }
+    }
+
+    impl FileStore for FsStore {
+        type Handle = OsFile;
+
+        fn from_handles((snapshot, log): (OsFile, OsFile)) -> Self {
+            Self { snapshot, log, index: Index::new() }
+        }
+
+        fn index(&self) -> &Index {
+            &self.index
+        }
+
+        fn index_mut(&mut self) -> &mut Index {
+            &mut self.index
+        }
+
+        fn size(&self, file: File) -> Result<u32, FileStoreError> {
+            let length =
+                self.select(file).metadata().map_err(|e| classify_io("metadata", e))?.len();
+            u32::try_from(length)
+                .map_err(|_| FileStoreError::Unknown(format!("size {length} exceeds u32")))
+        }
+
+        fn read_at(&self, file: File, buffer: &mut [u8], at: u32) -> Result<usize, FileStoreError> {
+            self.select(file).read_at(buffer, at as u64).map_err(|e| classify_io("read_at", e))
+        }
+
+        fn write_at(&self, file: File, data: &[u8], at: u32) -> Result<usize, FileStoreError> {
+            self.select(file).write_at(data, at as u64).map_err(|e| classify_io("write_at", e))
+        }
+
+        fn flush(&self, file: File) -> Result<(), FileStoreError> {
+            self.select(file).sync_data().map_err(|e| classify_io("sync_data", e))
+        }
+
+        fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError> {
+            self.select(file).set_len(size as u64).map_err(|e| classify_io("set_len", e))
+        }
+
+        fn close(&self) {}
+    }
+
+    #[cfg(test)]
+    mod fs_tests {
+        use alloc::vec;
+        use std::{env, process};
+
+        use super::*;
+        use crate::{
+            VERSION, block_on,
+            file_store::{
+                Identifier, LogRecord,
+                cases::{self, *},
+            },
+        };
+
+        fn root() -> &'static Path {
+            let _ = super::root(&env::temp_dir().join(format!("app_store_{}", process::id())));
+            ROOT.get().unwrap()
+        }
+
+        fn open() -> impl AsyncFn(Identifier) -> Result<(OsFile, OsFile), FileStoreError> {
+            root();
+            async |identifier: Identifier| {
+                Ok((
+                    super::open(&FilePath::new(
+                        identifier.name,
+                        identifier.version,
+                        File::Snapshot,
+                    )?)?,
+                    super::open(&FilePath::new(identifier.name, identifier.version, File::Log)?)?,
+                ))
+            }
+        }
+
+        fn build(identifier: Identifier) -> Result<FsStore, FileStoreError> {
+            block_on(open()(identifier)).and_then(FsStore::new)
+        }
+
+        async fn tear_log(identifier: Identifier) {
+            let (_, path) =
+                locate(&FilePath::new(identifier.name, identifier.version, File::Log).unwrap())
+                    .unwrap();
+            let file = OpenOptions::new().append(true).open(path).unwrap();
+            let size = file.metadata().unwrap().len();
+            file.write_at(&sever_record(), size).unwrap();
+            file.sync_data().unwrap();
+        }
+
+        #[test]
+        fn versions_list_the_files_beside_a_nested_name() {
+            root();
+            let nested = "fs_beside/user/42/calendar";
+            let versions = |name| {
+                FilePath::new(name, Version([1, 0, 0]), File::Snapshot).and_then(|p| list(&p))
+            };
+            assert_eq!(versions(nested), Ok(Vec::new()));
+            for version in [Version([3, 0, 0]), Version([1, 0, 0]), Version([0, 1, 0])] {
+                build(Identifier { name: nested, version }).unwrap();
+            }
+            build(Identifier {
+                name:    "fs_beside/user/42/calendar-old",
+                version: Version([9, 0, 0]),
+            })
+            .unwrap();
+            assert_eq!(
+                versions(nested),
+                Ok(vec![Version([1, 0, 0]), Version([3, 0, 0]), Version([0, 1, 0])])
+            );
+            assert!(matches!(versions("a/../b"), Err(FileStoreError::InvalidName(_))));
+        }
+
+        #[test]
+        fn open_accepts_nested_names_and_rejects_invalid_ones() {
+            let root = root();
+            let nested =
+                Identifier { name: "fs_names/user/42/calendar", version: Version([1, 0, 0]) };
+            let mut store = build(nested).unwrap();
+            store.set(1, b"n".to_vec());
+            store.save().unwrap();
+            assert!(root.join("fs_names/user/42/calendar.000001.log").is_file());
+            assert_eq!(build(nested).unwrap().get(1), Some(&b"n"[..]));
+
+            for name in ["", "/etc", "a/../b", "./a", "a//b", "a b", "a.b", "日本"] {
+                assert!(
+                    matches!(
+                        FsStore::handles(name, Version([1, 0, 0])).1,
+                        Err(FileStoreError::InvalidName(_))
+                    ),
+                    "{name:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_reopened_store_replays_the_log_and_cuts_a_torn_tail() {
+            root();
+            let identifier = Identifier { name: "fs_reopen/tenant", version: VERSION };
+            let mut store = build(identifier).unwrap();
+            let first = store.issue_id();
+            store.set(first, b"payload".to_vec());
+            store.save().unwrap();
+            store.compact().unwrap();
+            store.set(first + 1, b"second".to_vec());
+            store.save().unwrap();
+            store.close();
+            drop(store);
+
+            block_on(tear_log(identifier));
+            let mut reopened = build(identifier).unwrap();
+            assert_eq!(reopened.get(first), Some(&b"payload"[..]));
+            assert_eq!(reopened.get(first + 1), Some(&b"second"[..]));
+            let torn = reopened.size(File::Log).unwrap();
+            reopened.set(first + 2, b"third".to_vec());
+            reopened.save().unwrap();
+            let record = LogRecord::set(first + 2, b"third".to_vec()).to_bytes().len() as u32;
+            assert_eq!(
+                reopened.size(File::Log).unwrap(),
+                torn - sever_record().len() as u32 + record
+            );
+            drop(reopened);
+
+            let again = build(identifier).unwrap();
+            assert_eq!(snapshot(&again).len(), 3);
+        }
+
+        #[test]
+        fn short_reads_and_writes_are_looped_to_completion() {
+            block_on(cases::trickle_io::<FsStore>(&open(), "fs_short_io"));
+        }
+
+        #[test]
+        fn stalled_io_fails_as_unknown_instead_of_looping() {
+            block_on(cases::stall_io::<FsStore>(&open(), "fs_stalled_io"));
+        }
+
+        #[test]
+        fn every_method_refuses_a_shrunken_log() {
+            block_on(cases::shrink_log::<FsStore>(&open(), "fs_shrunken_log"));
+        }
+
+        #[test]
+        fn save_survives_a_fault_at_every_step() {
+            block_on(cases::sweep::<FsStore>(&open(), "fs_save_sweep", Method::Save));
+        }
+
+        #[test]
+        fn discard_survives_a_fault_at_every_step() {
+            block_on(cases::sweep::<FsStore>(&open(), "fs_discard_sweep", Method::Discard));
+        }
+
+        #[test]
+        fn compact_survives_a_fault_at_every_step() {
+            block_on(cases::sweep::<FsStore>(&open(), "fs_compact_sweep", Method::Compact));
+        }
+
+        #[test]
+        fn a_random_walk_with_faults_matches_the_model() {
+            block_on(cases::walk::<FsStore>(&open(), "fs_model", 6, 40, tear_log));
+        }
+
+        #[test]
+        fn compact_rewrites_an_untouched_snapshot_in_full() {
+            block_on(cases::pin_compact_rewrite::<FsStore>(&open(), "fs_untouched"));
+        }
+
+        /// # names
+        #[test]
+        fn the_versions_of_a_store_are_listed_while_one_is_open() {
+            let versions = async |identifier: Identifier| {
+                list(&FilePath::new(identifier.name, identifier.version, File::Snapshot)?)
+            };
+            block_on(cases::list_versions::<FsStore>(&open(), &versions, "fs_versions"));
+        }
+
+        #[test]
+        fn a_store_is_found_by_the_major_and_minor_of_its_version() {
+            let handles = async |name, version| FsStore::handles(name, version);
+            block_on(cases::find_version::<FsStore>(&open(), &handles, "fs_found"));
         }
     }
 }
 
 #[cfg(unix)]
-impl FileStore for FsStore {
-    type Handle = OsFile;
-
-    fn from_handles((snapshot, log): (OsFile, OsFile)) -> Self {
-        Self { snapshot, log, index: Index::new() }
-    }
-
-    fn index(&self) -> &Index {
-        &self.index
-    }
-
-    fn index_mut(&mut self) -> &mut Index {
-        &mut self.index
-    }
-
-    fn size(&self, file: File) -> Result<u32, FileStoreError> {
-        let length = self.select(file).metadata().map_err(|e| classify_io("metadata", e))?.len();
-        u32::try_from(length)
-            .map_err(|_| FileStoreError::Unknown(format!("size {length} exceeds u32")))
-    }
-
-    fn read_at(&self, file: File, buffer: &mut [u8], at: u32) -> Result<usize, FileStoreError> {
-        self.select(file).read_at(buffer, at as u64).map_err(|e| classify_io("read_at", e))
-    }
-
-    fn write_at(&self, file: File, data: &[u8], at: u32) -> Result<usize, FileStoreError> {
-        self.select(file).write_at(data, at as u64).map_err(|e| classify_io("write_at", e))
-    }
-
-    fn flush(&self, file: File) -> Result<(), FileStoreError> {
-        self.select(file).sync_data().map_err(|e| classify_io("sync_data", e))
-    }
-
-    fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError> {
-        self.select(file).set_len(size as u64).map_err(|e| classify_io("set_len", e))
-    }
-
-    fn close(&self) {}
-}
+pub use fs_store::{FsStore, root};
 
 #[cfg(test)]
 mod tests {
@@ -491,174 +671,5 @@ mod tests {
         let received = exchange(b"GET / HTTP/2\r\n\r\nGET /v1/health HTTP/1.1\r\n\r\n");
         assert_eq!(statuses(&received), ["505"]);
         assert!(received.contains("Connection: close"));
-    }
-}
-
-#[cfg(all(test, unix))]
-mod fs_tests {
-    use super::*;
-    use crate::{
-        VERSION, block_on,
-        file_store::{
-            Identifier, LogRecord,
-            cases::{self, *},
-        },
-    };
-
-    fn root() -> &'static Path {
-        let _ = super::root(&env::temp_dir().join(format!("app_store_{}", process::id())));
-        ROOT.get().unwrap()
-    }
-
-    fn open() -> impl AsyncFn(Identifier) -> Result<(OsFile, OsFile), FileStoreError> {
-        root();
-        async |identifier: Identifier| {
-            Ok((
-                super::open(&FilePath::new(identifier.name, identifier.version, File::Snapshot)?)?,
-                super::open(&FilePath::new(identifier.name, identifier.version, File::Log)?)?,
-            ))
-        }
-    }
-
-    fn build(identifier: Identifier) -> Result<FsStore, FileStoreError> {
-        block_on(open()(identifier)).and_then(FsStore::new)
-    }
-
-    async fn tear_log(identifier: Identifier) {
-        let (_, path) =
-            locate(&FilePath::new(identifier.name, identifier.version, File::Log).unwrap())
-                .unwrap();
-        let file = OpenOptions::new().append(true).open(path).unwrap();
-        let size = file.metadata().unwrap().len();
-        file.write_at(&sever_record(), size).unwrap();
-        file.sync_data().unwrap();
-    }
-
-    #[test]
-    fn versions_list_the_files_beside_a_nested_name() {
-        root();
-        let nested = "fs_beside/user/42/calendar";
-        let versions =
-            |name| FilePath::new(name, Version([1, 0, 0]), File::Snapshot).and_then(|p| list(&p));
-        assert_eq!(versions(nested), Ok(Vec::new()));
-        for version in [Version([3, 0, 0]), Version([1, 0, 0]), Version([0, 1, 0])] {
-            build(Identifier { name: nested, version }).unwrap();
-        }
-        build(Identifier {
-            name:    "fs_beside/user/42/calendar-old",
-            version: Version([9, 0, 0]),
-        })
-        .unwrap();
-        assert_eq!(
-            versions(nested),
-            Ok(vec![Version([1, 0, 0]), Version([3, 0, 0]), Version([0, 1, 0])])
-        );
-        assert!(matches!(versions("a/../b"), Err(FileStoreError::InvalidName(_))));
-    }
-
-    #[test]
-    fn open_accepts_nested_names_and_rejects_invalid_ones() {
-        let root = root();
-        let nested =
-            Identifier { name: "fs_names/user/42/calendar", version: Version([1, 0, 0]) };
-        let mut store = build(nested).unwrap();
-        store.set(1, b"n".to_vec());
-        store.save().unwrap();
-        assert!(root.join("fs_names/user/42/calendar.000001.log").is_file());
-        assert_eq!(build(nested).unwrap().get(1), Some(&b"n"[..]));
-
-        for name in ["", "/etc", "a/../b", "./a", "a//b", "a b", "a.b", "日本"] {
-            assert!(
-                matches!(
-                    FsStore::handles(name, Version([1, 0, 0])).1,
-                    Err(FileStoreError::InvalidName(_))
-                ),
-                "{name:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_reopened_store_replays_the_log_and_cuts_a_torn_tail() {
-        root();
-        let identifier = Identifier { name: "fs_reopen/tenant", version: VERSION };
-        let mut store = build(identifier).unwrap();
-        let first = store.issue_id();
-        store.set(first, b"payload".to_vec());
-        store.save().unwrap();
-        store.compact().unwrap();
-        store.set(first + 1, b"second".to_vec());
-        store.save().unwrap();
-        store.close();
-        drop(store);
-
-        block_on(tear_log(identifier));
-        let mut reopened = build(identifier).unwrap();
-        assert_eq!(reopened.get(first), Some(&b"payload"[..]));
-        assert_eq!(reopened.get(first + 1), Some(&b"second"[..]));
-        let torn = reopened.size(File::Log).unwrap();
-        reopened.set(first + 2, b"third".to_vec());
-        reopened.save().unwrap();
-        let record = LogRecord::set(first + 2, b"third".to_vec()).to_bytes().len() as u32;
-        assert_eq!(reopened.size(File::Log).unwrap(), torn - sever_record().len() as u32 + record);
-        drop(reopened);
-
-        let again = build(identifier).unwrap();
-        assert_eq!(snapshot(&again).len(), 3);
-    }
-
-    #[test]
-    fn short_reads_and_writes_are_looped_to_completion() {
-        block_on(cases::trickle_io::<FsStore>(&open(), "fs_short_io"));
-    }
-
-    #[test]
-    fn stalled_io_fails_as_unknown_instead_of_looping() {
-        block_on(cases::stall_io::<FsStore>(&open(), "fs_stalled_io"));
-    }
-
-    #[test]
-    fn every_method_refuses_a_shrunken_log() {
-        block_on(cases::shrink_log::<FsStore>(&open(), "fs_shrunken_log"));
-    }
-
-    #[test]
-    fn save_survives_a_fault_at_every_step() {
-        block_on(cases::sweep::<FsStore>(&open(), "fs_save_sweep", Method::Save));
-    }
-
-    #[test]
-    fn discard_survives_a_fault_at_every_step() {
-        block_on(cases::sweep::<FsStore>(&open(), "fs_discard_sweep", Method::Discard));
-    }
-
-    #[test]
-    fn compact_survives_a_fault_at_every_step() {
-        block_on(cases::sweep::<FsStore>(&open(), "fs_compact_sweep", Method::Compact));
-    }
-
-    #[test]
-    fn a_random_walk_with_faults_matches_the_model() {
-        block_on(cases::walk::<FsStore>(&open(), "fs_model", 6, 40, tear_log));
-    }
-
-    #[test]
-    fn compact_rewrites_an_untouched_snapshot_in_full() {
-        block_on(cases::pin_compact_rewrite::<FsStore>(&open(), "fs_untouched"));
-    }
-
-    /// # names
-    #[test]
-    fn the_versions_of_a_store_are_listed_while_one_is_open() {
-        let versions = async |identifier: Identifier| {
-            list(&FilePath::new(identifier.name, identifier.version, File::Snapshot)?)
-        };
-        block_on(cases::list_versions::<FsStore>(&open(), &versions, "fs_versions"));
-    }
-
-    #[test]
-    fn a_store_is_found_by_the_major_and_minor_of_its_version() {
-        let handles = async |name, version| FsStore::handles(name, version);
-        block_on(cases::find_version::<FsStore>(&open(), &handles, "fs_found"));
     }
 }
