@@ -129,17 +129,13 @@ pub struct MemoryRoot(Rc<RefCell<BTreeMap<String, MemoryFile>>>);
 | `FsStore` | feature `server`かつ`cfg(unix)`(`server::host::fs_store`) | `server::host`の非公開の`ROOT`(`OnceLock<Box<Path>>`)。`host::root(path)`が1度だけ入れる | `open(path)`、`list(path)`(同期、非公開) | `FsStore::handles`(同期) | サーバー。`Handler`は`server::Handles`(関数の型)として`FsStore::handles`を持つ |
 | `MemoryStore` | 常に | `MemoryRoot`。呼ぶ側が作って渡す | `MemoryRoot::{open, list}` | `MemoryStore::handles` | `app::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
 
-`FilePath`は、名前(`/`区切りの区間の列)、版、`File`(`Snapshot` / `Log`)からなる。`FilePath::new`が名前を検査し、長さは`NAME_LENGTH_MAX`(52)バイトまでで、各区間に使えるのはASCII英数字、`_`、`-`だけで、空の名前、先頭や末尾の`/`、空の区間、`.`、`..`、それ以外の文字は`InvalidName`になる。`FilePath::join(separator)`は区間を`separator`でつなぎ、`.<version>.<snap|log>`を付ける。`FilePath::split(separator, path)`はその逆で、読めなければ`None`。`Output`は`join('/')`を書き、`Input`は`split('/')`で読む。
-
 | 実装 | `user/42/calendar`、版`000001`、`File::Log`の解決 |
 |-|-|
 | `FsStore` | `<ROOT>/user/42/calendar.000001.log`(`stringify(path)`を`ROOT`につなぐ) |
 | `OpfsStore` | OPFSのルート直下のファイル`user.42.calendar.000001.log`(`join('.')`) |
 | `MemoryStore` | `MemoryRoot`のキー`user.42.calendar.000001.log`(`join('.')`) |
 
-`list`は、保存先にあるエントリを`FilePath`として読み、`FilePath::versions`で名前と`File`が同じものの版を、重複を除いて昇順で返す。`OpfsStore`はOPFSのルートの`keys()`を`split('.')`で、`FsStore`はそのファイルのあるディレクトリの`read_dir`を`ROOT`からの相対パスにして`parse`で、`MemoryStore`は`MemoryRoot`のキーを`split('.')`で読む。前の版のファイルが残っているかは、これで分かる。どの版を開くかは`Version::find(self, versions)`が決める。渡された版のうちmajorとminorが`self`と同じ版の最大のものを返し、無ければ`self`をそのまま返す。各実装の`handles`は、snapshotの`FilePath`で`list`を呼び、`Version::find`で版を選び、その版のsnapshotとlogを`create: true`で開いて、選んだ版と開いた結果を返す。clientは`host::serve`(window agentでは`host::start`)が`event::Handler::IDENTIFIER`の`handles`を呼び、選ばれた`Identifier`と結果を`Handler::ready`に渡す。各handlerはその`Identifier`を保持して`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。serverは`handler.rs`の`open`が`server::Handles`を`VERSION`で呼ぶ。
-
-`MemoryRoot::open`は、`MemoryRoot`が`FilePath`ごとに持つ`MemoryFile`を返す。同じ`MemoryRoot`(その複製を含む)から開いたstoreは、同じバイト列を共有する。無いファイルは作る。
+`list`は、保存先にあるエントリを`FilePath`として読み、`FilePath::versions`で名前と`File`が同じものの版を、重複を除いて昇順で返す。`OpfsStore`はOPFSのルートの`keys()`を`split('.')`で、`FsStore`はそのファイルのあるディレクトリの`read_dir`を`ROOT`からの相対パスにして`parse`で、`MemoryStore`は`MemoryRoot`のキーを`split('.')`で読む。前の版のファイルが残っているかは、これで分かる。clientは`host::serve`(window agentでは`host::start`)が`event::Handler::IDENTIFIER`の`handles`を呼び、選ばれた`Identifier`と結果を`Handler::ready`に渡す。各handlerはその`Identifier`を保持して`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。serverは`handler.rs`の`open`が`server::Handles`を`VERSION`で呼ぶ。
 
 # Specification
 
@@ -376,7 +372,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 
 | メソッド | 事後条件(RAM / disk) | 全探索 | シナリオ | 記録 |
 |-|-|-|-|-|
-| `open` | version違いのstoreを分ける(host)。入れ子の名前を受け付けて不正な名前を拒む(Fs) | 対象外(排他ロックの失敗のみ) | | |
+| `open` | version違いのstoreを分ける(host)。入れ子の名前を受け付ける(Fs) | 対象外(排他ロックの失敗のみ) | | |
 | `new`(replay) | logレコード・replayの純関数テスト。tornな尾を持つlogのreplayと、次のsaveによる切除(Fs) | 空欄(読むだけでdiskを変えない。`read_all`を`discard`と共有) | ○(torn注入) | |
 | `pending` / `replay` | 未保存の差分を、reopenしたstoreに積み直す(host。closeしたstoreからの引き継ぎはOPFS) | 対象外(I/Oなし) | | |
 | I/Oヘルパー(`read_all` / `append`) | 1回を3バイトに制限したread / write(trickle)、進捗0のread / write(stall) | 全探索の中で通る | | |
@@ -471,9 +467,8 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | `versions_of_a_store_do_not_share_data` | 同名でversionが違うstoreは別ファイル |
 | `the_versions_of_a_store_are_listed_while_one_is_open` | 同名で版の違うstoreを2つ作り、片方を開いたまま`list`が両方の版を返す。名前の違うstoreの版は返さない |
 | `a_file_name_gives_the_version_only_for_its_own_store` | `FilePath::versions`は、別のstoreの名前、別の`File`、版の無い名前、16進6桁でない版、知らない拡張子のファイル名から版を返さない |
-| `a_path_joins_and_splits_on_either_separator` | `FilePath`は`/`と`.`のどちらの区切りでも`join`と`split`が逆になり、不正な名前と`NAME_LENGTH_MAX`を超える名前は`InvalidName`。最長の名前の`join`は`PATH_LENGTH_MAX`バイトになる |
+| `a_path_rejects_an_invalid_name` | 不正な名前(空文字、先頭や末尾の`/`、空の区間、`.`、`..`、`./`、空白、非ASCII)と`NAME_LENGTH_MAX`を超える名前は`InvalidName`。区切りの混ざったパスは`split`できない |
 | `a_store_is_found_by_the_major_and_minor_of_its_version` | `handles`は、majorとminorが同じ版の最大のものを開き、無ければ渡した版で作る |
-| `find_selects_the_greatest_version_of_the_same_major_and_minor` | `Version::find`は、majorとminorが同じ版の最大のものを選び、無ければ自分の版を保つ |
 | `a_reopened_store_replays_the_pending_diff_exactly` | 再オープンしたstoreに未保存の差分を`replay`すると、元の現在値と未保存の差分が一致し、次の`issue_id`が差分のどのidよりも大きい |
 | `short_reads_and_writes_are_looped_to_completion` | `read_all` / `append`のループ。1回のread / writeを3バイトまでに制限しても、`save` / `compact` / `discard`とreopenの結果が変わらない |
 | `stalled_io_fails_as_unknown_instead_of_looping` | 進捗0を返し続けるread / writeで、`save` / `discard` / `compact`が`Unknown`で失敗し(ループしない)、RAMと未保存の差分が変わらない |
@@ -510,6 +505,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 
 | Test | Target |
 |-|-|
-| `open_accepts_nested_names_and_rejects_invalid_ones` | `user/42/calendar`のような入れ子の名前は下位ディレクトリに保存して読み戻せる。空文字、絶対パス、`..`、`./`、空の区間、空白、`.`、非ASCIIを含む名前は`InvalidName` |
-| `versions_list_the_files_beside_a_nested_name` | `list`は、入れ子の名前のあるディレクトリから、その名前の版だけを昇順で返す。ディレクトリが無ければ空で、不正な名前は`InvalidName` |
+| `open_accepts_nested_names` | `user/42/calendar`のような入れ子の名前は下位ディレクトリに保存して読み戻せる |
+| `root_is_set_once` | `root`の2度目は`InvalidState`で、`ROOT`は入れ替わらない |
+| `versions_list_the_files_beside_a_nested_name` | `list`は、入れ子の名前のあるディレクトリから、その名前の版だけを昇順で返す。ディレクトリが無ければ空 |
 | `a_reopened_store_replays_the_log_and_cuts_a_torn_tail` | compactとsaveを経たstoreのlog末尾にtorn断片を足して開き直すと、確定済みのレコードが読め、次のsaveがtorn断片を切ってから追記する |

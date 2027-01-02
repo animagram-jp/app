@@ -304,6 +304,8 @@ mod fs_store {
 
     static ROOT: OnceLock<Box<Path>> = OnceLock::new();
 
+    /// Sets the directory every `FsStore` file lives under, creating it when
+    /// absent. It is set once per process: a second call is `InvalidState`.
     pub fn root(path: &Path) -> Result<(), FileStoreError> {
         fs::create_dir_all(path)
             .and_then(|()| fs::canonicalize(path))
@@ -357,6 +359,10 @@ mod fs_store {
     }
 
     impl FsStore {
+        /// Opens the snapshot and the log of `name`, creating them when absent, at
+        /// the greatest existing version with the major and minor of `version`, or
+        /// at `version` itself when there is none. Returns that version with the
+        /// handles.
         pub fn handles(
             name: &str,
             version: Version,
@@ -489,11 +495,10 @@ mod fs_store {
                 versions(nested),
                 Ok(vec![Version([1, 0, 0]), Version([3, 0, 0]), Version([0, 1, 0])])
             );
-            assert!(matches!(versions("a/../b"), Err(FileStoreError::InvalidName(_))));
         }
 
         #[test]
-        fn open_accepts_nested_names_and_rejects_invalid_ones() {
+        fn open_accepts_nested_names() {
             let root = root();
             let nested =
                 Identifier { name: "fs_names/user/42/calendar", version: Version([1, 0, 0]) };
@@ -502,16 +507,16 @@ mod fs_store {
             store.save().unwrap();
             assert!(root.join("fs_names/user/42/calendar.000001.log").is_file());
             assert_eq!(build(nested).unwrap().get(1), Some(&b"n"[..]));
+        }
 
-            for name in ["", "/etc", "a/../b", "./a", "a//b", "a b", "a.b", "日本"] {
-                assert!(
-                    matches!(
-                        FsStore::handles(name, Version([1, 0, 0])).1,
-                        Err(FileStoreError::InvalidName(_))
-                    ),
-                    "{name:?}"
-                );
-            }
+        #[test]
+        fn root_is_set_once() {
+            let root = root();
+            assert!(matches!(
+                super::root(&root.join("fs_root_other")),
+                Err(FileStoreError::InvalidState(_))
+            ));
+            assert_eq!(ROOT.get().map(|kept| &**kept), Some(root));
         }
 
         #[test]

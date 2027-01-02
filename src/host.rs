@@ -1913,8 +1913,8 @@ mod opfs_store {
         options
     }
 
-    /// Open `filename` inside `dir` and take its `SyncAccessHandle`
-    /// (an exclusive lock on the file).
+    /// Open `path` under `root`, creating the file when absent, and take its
+    /// `SyncAccessHandle` (an exclusive lock on the file).
     async fn open(
         root: &FileSystemDirectoryHandle,
         path: &FilePath,
@@ -2040,6 +2040,10 @@ mod opfs_store {
     }
 
     impl OpfsStore {
+        /// Opens the snapshot and the log of `name`, creating them when absent, at
+        /// the greatest existing version with the major and minor of `version`, or
+        /// at `version` itself when there is none. Returns that version with the
+        /// handles.
         async fn handles(
             root: &FileSystemDirectoryHandle,
             name: &str,

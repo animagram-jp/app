@@ -173,10 +173,11 @@ pub enum FileStoreError {
     QuotaExceeded(String),
     /// `TypeError` on read/write/truncate: positioned I/O or set_len unsupported.
     Unsupported(String),
-    /// `TypeError` on getFileHandle: not a valid file name.
+    /// A name `FilePath::new` rejects, or `TypeError` on getFileHandle.
     InvalidName(String),
     /// Unrecognized `DOMException` name or unclassifiable value (debug string kept).
     Unknown(String),
+    /// `ErrorKind::NotFound` on the unix host.
     NotFound(String),
     NoModificationAllowed(String),
 }
@@ -228,13 +229,27 @@ impl File {
     }
 }
 
+/// The longest path [`FilePath::join`] produces, in bytes.
+///
+/// ```
+/// # use app::{Version, file_store::{File, FilePath, NAME_LENGTH_MAX, PATH_LENGTH_MAX}};
+/// let longest = "a".repeat(NAME_LENGTH_MAX);
+/// let path = FilePath::new(&longest, Version([1, 0, 0]), File::Snapshot).unwrap();
+/// assert_eq!(path.join('.').len(), PATH_LENGTH_MAX);
+/// assert_eq!(FilePath::split('.', &path.join('.')), Some(path));
+/// ```
 pub const PATH_LENGTH_MAX: usize = 64;
+/// The longest name of a [`FilePath`], in bytes: [`PATH_LENGTH_MAX`] less
+/// the two `.`, the hexadecimal version and the longest extension.
 pub const NAME_LENGTH_MAX: usize = {
     let (snapshot, log) = (File::Snapshot.extension().len(), File::Log.extension().len());
     let extension = if snapshot > log { snapshot } else { log };
     PATH_LENGTH_MAX - ".".len() - size_of::<Version>() * 2 - ".".len() - extension
 };
 
+/// The path of one file of a store: a name of `/`-separated segments, a
+/// version and a [`File`]. `Output` writes `join('/')` and `Input` reads
+/// `split('/')`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FilePath {
     name:    [u8; NAME_LENGTH_MAX],
@@ -243,6 +258,16 @@ pub struct FilePath {
 }
 
 impl FilePath {
+    /// Validates `name`: at most [`NAME_LENGTH_MAX`] bytes, and every
+    /// `/`-separated segment is non-empty ASCII alphanumerics, `_` or `-`.
+    /// Anything else is `InvalidName`.
+    ///
+    /// ```
+    /// # use app::{Version, file_store::{File, FilePath}, parse, stringify};
+    /// let path = FilePath::new("user/42/calendar", Version([1, 0, 0]), File::Log).unwrap();
+    /// assert_eq!(stringify(&path), "user/42/calendar.000001.log");
+    /// assert_eq!(parse::<FilePath>(b"user/42/calendar.000001.log"), Some(path));
+    /// ```
     pub fn new(name: &str, version: Version, file: File) -> Result<Self, FileStoreError> {
         let valid = name.len() <= NAME_LENGTH_MAX
             && name.split('/').all(|segment| {
@@ -264,6 +289,15 @@ impl FilePath {
         str::from_utf8(&self.name[..length]).unwrap_or_default()
     }
 
+    /// Joins the segments of the name with `separator` and appends
+    /// `.<version>.<snap|log>`.
+    ///
+    /// ```
+    /// # use app::{Version, file_store::{File, FilePath}};
+    /// let path = FilePath::new("user/42/calendar", Version([1, 0, 0]), File::Log).unwrap();
+    /// assert_eq!(path.join('.'), "user.42.calendar.000001.log");
+    /// assert_eq!(FilePath::split('.', "user.42.calendar.000001.log"), Some(path));
+    /// ```
     pub fn join(&self, separator: char) -> String {
         let mut path: String = self
             .name()
@@ -277,6 +311,8 @@ impl FilePath {
         path
     }
 
+    /// The inverse of [`FilePath::join`]; `None` when `path` is not a path
+    /// `join(separator)` produces.
     pub fn split(separator: char, path: &str) -> Option<Self> {
         let (rest, extension) = path.rsplit_once('.')?;
         let (name, version) = rest.rsplit_once('.')?;
@@ -292,6 +328,23 @@ impl FilePath {
         Self::new(&name, parse(version.as_bytes())?, file).ok()
     }
 
+    /// The versions among `paths` that share this path's name and [`File`],
+    /// ascending and without duplicates.
+    ///
+    /// ```
+    /// # use app::{Version, file_store::{File, FilePath}};
+    /// let path = FilePath::new("calendar", Version([12, 0, 0]), File::Snapshot).unwrap();
+    /// let names = [
+    ///     "calendar.000100.snap",
+    ///     "calendar.00000c.snap",
+    ///     "calendar.00000c.log",
+    ///     "investigators.00000c.snap",
+    /// ];
+    /// assert_eq!(
+    ///     path.versions(names.iter().filter_map(|name| FilePath::split('.', name))),
+    ///     [Version([12, 0, 0]), Version([0, 1, 0])]
+    /// );
+    /// ```
     pub fn versions(&self, paths: impl Iterator<Item = Self>) -> Vec<Version> {
         let mut versions: Vec<Version> = paths
             .filter(|path| path.name == self.name && path.file == self.file)
@@ -460,6 +513,11 @@ pub struct Identifier {
 }
 
 impl Identifier {
+    /// ```
+    /// # use app::{Version, file_store::Identifier};
+    /// let identifier = Identifier { name: "versions", version: Version([0, 1, 0]) };
+    /// assert_eq!(identifier.file("snap"), "versions.000100.snap");
+    /// ```
     pub fn file(&self, extension: &str) -> String {
         format!("{}.{}.{}", self.name, stringify(&self.version), extension)
     }
@@ -502,7 +560,7 @@ pub trait FileStore: Sized {
 
     /// Issue a fresh id, monotonically increasing for the lifetime of this
     /// process. Across restarts, ids of deleted elements may come out again
-    /// (see [`OpfsStore::new`]).
+    /// (see [`FileStore::new`]).
     ///
     /// ```
     /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
@@ -678,7 +736,7 @@ pub trait FileStore: Sized {
     /// `next_id` is deliberately not rolled back: an id issued before the
     /// rollback may already be in use elsewhere in this process, so the
     /// counter stays monotonic. (A separate concern from the cross-restart
-    /// re-issue accepted in [`OpfsStore::new`].)
+    /// re-issue accepted in [`FileStore::new`].)
     ///
     /// ```
     /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
@@ -787,6 +845,21 @@ impl Clone for MemoryFile {
     }
 }
 
+/// The files of `MemoryStore`, keyed by `FilePath::join('.')`. Stores opened
+/// from one root, or from a clone of it, share the same bytes.
+///
+/// ```
+/// # use app::{VERSION, file_store::{FileStore, MemoryRoot, MemoryStore}};
+/// let root = MemoryRoot::new();
+/// let open = |root: &MemoryRoot| {
+///     MemoryStore::handles(root, "tenant", VERSION).1.and_then(MemoryStore::new).unwrap()
+/// };
+/// let mut store = open(&root);
+/// store.set(1, b"a".to_vec());
+/// store.save().unwrap();
+/// assert_eq!(open(&root.clone()).get(1), Some(&b"a"[..]));
+/// assert_eq!(open(&MemoryRoot::new()).get(1), None);
+/// ```
 #[derive(Clone)]
 pub struct MemoryRoot(Rc<RefCell<BTreeMap<String, MemoryFile>>>);
 
@@ -883,6 +956,20 @@ impl FileStore for MemoryStore {
 }
 
 impl MemoryStore {
+    /// Opens the snapshot and the log of `name`, creating them when absent, at
+    /// the greatest existing version with the major and minor of `version`, or
+    /// at `version` itself when there is none. Returns that version with the
+    /// handles.
+    ///
+    /// ```
+    /// # use app::{Version, file_store::{File, FilePath, MemoryRoot, MemoryStore}};
+    /// let root = MemoryRoot::new();
+    /// for patch in [3, 5] {
+    ///     root.open(&FilePath::new("tenant", Version([patch, 1, 0]), File::Snapshot).unwrap());
+    /// }
+    /// assert_eq!(MemoryStore::handles(&root, "tenant", Version([0, 1, 0])).0, Version([5, 1, 0]));
+    /// assert_eq!(MemoryStore::handles(&root, "tenant", Version([0, 2, 0])).0, Version([0, 2, 0]));
+    /// ```
     pub fn handles(
         root: &MemoryRoot,
         name: &str,
@@ -1891,9 +1978,6 @@ mod memory_tests {
         let root = MemoryRoot::new();
         let first = Identifier { name: "versions", version: Version([1, 0, 0]) };
         let second = Identifier { name: "versions", version: Version([0, 1, 0]) };
-        assert_eq!(second.file("snap"), "versions.000100.snap");
-        assert_eq!(first.file("log"), "versions.000001.log");
-
         let mut store = MemoryStore::handles(&root, first.name, first.version)
             .1
             .and_then(MemoryStore::new)
@@ -1916,16 +2000,6 @@ mod memory_tests {
                 .get(1),
             Some(&b"v1"[..])
         );
-    }
-
-    #[test]
-    fn find_selects_the_greatest_version_of_the_same_major_and_minor() {
-        let version = Version([5, 2, 1]);
-        let versions =
-            [Version([9, 1, 1]), Version([3, 2, 1]), Version([7, 2, 1]), Version([8, 2, 2])];
-        assert_eq!(version.find(&versions), Version([7, 2, 1]));
-        assert_eq!(version.find(&versions[..1]), Version([5, 2, 1]));
-        assert_eq!(version.find(&[]), Version([5, 2, 1]));
     }
 
     /// # new / pending diff
@@ -2050,19 +2124,23 @@ mod memory_tests {
     }
 
     #[test]
-    fn a_path_joins_and_splits_on_either_separator() {
-        let nested = Identifier { name: "user/42/calendar", version: Version([1, 0, 0]) };
-        let path = FilePath::new(nested.name, nested.version, File::Log).unwrap();
-        assert_eq!(stringify(&path), "user/42/calendar.000001.log");
-        assert_eq!(parse::<FilePath>(b"user/42/calendar.000001.log"), Some(path));
-        assert_eq!(path.join('.'), "user.42.calendar.000001.log");
-        assert_eq!(FilePath::split('.', "user.42.calendar.000001.log"), Some(path));
+    fn a_path_rejects_an_invalid_name() {
         assert_eq!(FilePath::split('.', "user/42.calendar.000001.log"), None);
         let longest = "a".repeat(NAME_LENGTH_MAX);
-        let path = FilePath::new(&longest, Version([1, 0, 0]), File::Snapshot).unwrap();
-        assert_eq!(path.join('.').len(), PATH_LENGTH_MAX);
-        assert_eq!(FilePath::split('.', &path.join('.')), Some(path));
-        for name in ["", "/a", "a/", "a//b", ".", "..", "a/../b", "a.b", "a b", &(longest + "a")] {
+        for name in [
+            "",
+            "/a",
+            "a/",
+            "a//b",
+            ".",
+            "..",
+            "a/../b",
+            "./a",
+            "a.b",
+            "a b",
+            "日本",
+            &(longest + "a"),
+        ] {
             assert!(matches!(
                 FilePath::new(name, Version([1, 0, 0]), File::Log),
                 Err(FileStoreError::InvalidName(_))

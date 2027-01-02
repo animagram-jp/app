@@ -490,6 +490,15 @@ pub const VERSION: Version = {
 };
 
 impl Version {
+    /// ```
+    /// # use app::Version;
+    /// let version = Version([5, 2, 1]);
+    /// let versions =
+    ///     [Version([9, 1, 1]), Version([3, 2, 1]), Version([7, 2, 1]), Version([8, 2, 2])];
+    /// assert_eq!(version.find(&versions), Version([7, 2, 1]));
+    /// assert_eq!(version.find(&versions[..1]), Version([5, 2, 1]));
+    /// assert_eq!(version.find(&[]), Version([5, 2, 1]));
+    /// ```
     pub fn find(self, versions: &[Self]) -> Self {
         versions.iter().copied().filter(|found| found.0[1..] == self.0[1..]).max().unwrap_or(self)
     }
