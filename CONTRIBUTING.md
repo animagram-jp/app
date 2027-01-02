@@ -193,7 +193,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Input::{decode, from_bytes}, Output::{encode, to_bytes}, scalar!, json_integer!, wire_enum!, parse, stringify` | - | [Wire format](#wire-format) |
 | | | `Decimal` | - | 小数の10進表記の`Input`と`Output`。出力は小数点以下3桁まで。 |
 | | | `enumerate!` | `crate::bit` | `LIST`を持ち、`Bits`と`Zero`を実装するenumを定義する。 |
-| | | `Version, VERSION, Language, En, ColorScheme` | - | アプリの版、言語、配色。 |
+| | | `Version::find, VERSION, Language, En, ColorScheme` | - | アプリの版、言語、配色。`Version::find`は、渡された版のうちmajorとminorが同じ版の最大のものを返す。 |
 | | | `ALLOCATOR, panic` | `crate::{arena, host}` | wasm32だけ。`panic`は`Error::Panic`と`Command::Reload`を書き出す。 |
 | bit.rs | `bit` | `Unit::{Bit, Byte, boundary, valid}, bits, fill, read, write, read_bytes, write_bytes` | - | `Field`の実装と、`field!` / `composite!`の展開が使う部品。 |
 | | | `Bits, Field, Composite, Zero, field!, composite!, bytes` | - | Building types with fixed memory layouts. |
@@ -201,8 +201,8 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Length, Unit, YEARS, add, sub, shift, diff, days_in_month` | - | カレンダー加減算。 |
 | | | `Youbi, youbi, Format, display` | - | 曜日と、言語別の表示。 |
 | | | `Range, Recurrence` | `crate::bit` | 期間と、その繰り返し。 |
-| file_store.rs | `file_store` | `FileStore, Mount::{open, names, versions}, Identifier::{file, version_in, find}, File, Index, FileStoreError` | - | [FileStore.md](./reference/FileStore.md). `Mount`の関数は`Future`を返す。 |
-| | | `MemoryStore, MemoryHandles, MemoryFile` | - | 永続化されない実装。 |
+| file_store.rs | `file_store` | `FileStore, FilePath::{new, join, split, versions}, PATH_LENGTH_MAX, NAME_LENGTH_MAX, Identifier::file, File, Index, FileStoreError` | - | [FileStore.md](./reference/FileStore.md). `FilePath`は検査済みの名前、版、`File`からなる1ファイルのパスで、`Output`は`/`区切りで書き、`Input`はそれを読む。 |
+| | | `MemoryStore::handles, MemoryRoot::{open, list}, MemoryFile` | - | 永続化されない実装。`MemoryRoot`は`FilePath::join('.')`をキーにファイルを持つ。 |
 | arena.rs | `arena` | `Ring, Arena::{write_ring, read_ring, notify, wait}, ARENA` | `crate::host` | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`notify`と`wait`は、`target_arch = "wasm32"`かつ`target_feature = "atomics"`の時だけコンパイルされる([Build WebAssembly](#build-webassembly)の`file_store`がonのビルド)。`wait`を呼べるのはdedicated worker agentだけ。 |
 | | | `arena_offset, initialize` | - | JavaScriptに公開する関数。 |
 | | | `ArenaError, PanicError` | - | - |
@@ -211,12 +211,13 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Attribute, ClassName, FnName, Keyword, StyleProperty, StyleValue, Unit, EventType, KeyName, PointerButton, FullscreenEvent, VisibilityState, Method, parse_url_search_params` | - | DOMとfetchの語彙。番号はhost.jsの表と一致する。 |
 | | | `ConnectionCommand, Description, Candidate, SdpType, ConnectionState` | - | 接続の語彙。[Meet.md](./reference/Meet.md) |
 | | | `now_in_ms, QUEUE, RUNNING, process_event, flush, emit, report_error` | `crate::{arena, queue}` | wasm側のhost。`process_event`は1フレームを`Queue::process`に渡し、commandsを`flush`する。 |
-| | | `serve, Timer, REOPEN_INTERVAL_IN_MS, REOPEN_ATTEMPTS` | `crate::{arena, event, file_store, queue}` | `target_arch = "wasm32"`かつ`target_feature = "atomics"`の時コンパイルされる。`serve`(async)はイベントループで、処理待ちの開き直しがあれば`Store::open`をawaitして、結果を`Queue::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`QUEUE`をそのworkerで破棄する(`Queue`はそのインスタンスのJS handleを持つため)。`Timer`は、`Command::SetTimeout`をcommandsから抜いて取り込み、イベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
-| | | `OpfsStore, OpfsHandles` | `crate::file_store` | feature `file_store`. `FileStore`のOPFSの実装。 |
+| | | `serve, Timer, REOPEN_INTERVAL_IN_MS, REOPEN_ATTEMPTS` | `crate::{arena, event, file_store, queue}` | `target_arch = "wasm32"`かつ`target_feature = "atomics"`の時コンパイルされる。`serve`(async)はルートをローカル変数に持ち、`handles`で開いた結果を`Queue::start`に渡してからイベントループに入る。処理待ちの開き直しがあれば同じルートで`handles`をawaitして、結果を`Queue::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`QUEUE`をそのworkerで破棄する(`Queue`はそのインスタンスのJS handleを持つため)。`Timer`は、`Command::SetTimeout`をcommandsから抜いて取り込み、イベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
+| | | `OpfsStore` | `crate::file_store` | feature `file_store`. `FileStore`のOPFSの実装。ルートを受け取る関数(`directory`、`open`、`list`、`OpfsStore::handles`)は非公開で、`open`と`list`は`FilePath::join('.')`をOPFSのルート直下のファイル名にする。 |
+| | | `start, Store` | `crate::{event, file_store, queue}` | `Store`は保存に使う実装で、feature `file_store`が有効でテストでないとき`OpfsStore`、それ以外は`MemoryStore`。`start`はwindow agentの入口(async)で、`Queue::IDENTIFIER`のstoreを開いて`Queue::start`に渡す。非公開の`handles`は、渡されたルートが空なら取って入れ(`OpfsStore`では`directory`、`MemoryStore`では新しい`MemoryRoot`)、`OpfsStore::handles`か`MemoryStore::handles`を呼ぶ。取れたルートは入れ替えない。 |
 | | `host::dom` | `Id, Segment, Tag` | - | DOM idの構造。 |
 | | `host::js` | `SOURCE, array, member, object, function, identifiers, namespace, references, methods, literals, address, command, event` | - | テストとdoctestだけが使う。host.jsとarena.jsのソースから語彙と識別子を読み、Rust側の定義と照合する。doctestは`cfg(test)`の無いライブラリをリンクするため、wasm32以外では常にコンパイルされる。 |
 | event.rs | `event` | `Event, Response, FileEvent, ConnectionEvent, WindowEvent, VisualViewportEvent, Opened, BODY_SIZE_MAX, STATUS_*` | `crate::{event::gesture, file_store, host}` | appが受け取るeventの型。`BODY_SIZE_MAX`は`Fetch`と`Response`の本文の上限で、bytesの長さがu16であることから決まる。 |
-| | | `Handler` | `crate::{credential, event::gesture, file_store, host, object, vault}` | アプリのtrait。`type Store: FileStore`を持つ。`Handler::find`は、`Mount::versions`から開くstoreの版を選ぶ既定の実装。`Handler::set`は、レコードを`FileStore`に`set`する既定の実装で、`identifier`が同じレコードをidと`Created`を保って上書きし、無ければ新規に作る。本文が同じなら書かず、渡したレコードの`Head`を保存済みのものに揃える。 |
+| | | `Handler` | `crate::{credential, event::gesture, file_store, host, object, vault}` | アプリのtrait。`type Store: FileStore`を持つ。`const IDENTIFIER`は、hostが開くstoreの`Identifier`。`Handler::set`は、レコードを`FileStore`に`set`する既定の実装で、`identifier`が同じレコードをidと`Created`を保って上書きし、無ければ新規に作る。本文が同じなら書かず、渡したレコードの`Head`を保存済みのものに揃える。 |
 | | | `Keyring, Session, Unlocked, *_REQUEST` | `crate::{credential, host, vault}` | feature `vault`. 端末側のログイン状態と、認証のリクエスト番号。 |
 | | `event::file` | `Read, Progress` | `crate::{event, host::{self, dom}}` | `Read`は`ReadFile`を出し、`FileEvent::Part`を`size`に達するまで連結する。`start`のたびに`request`を進め、進行中の`request`でない`File`は読み飛ばす。結果は`Progress`。 |
 | | `event::store` | `Persistence, open, opened, lost, failed, retryable, startup` | `crate::{event, file_store, host}` | ストアの開閉と失効。 |
@@ -235,7 +236,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | meet.rs | `meet` | `Meet::{start, offer, discard, send, is_open, process_timeout, process_response, process_connection}, Notice, SendError` | `crate::{event, host, server::meet}` | [Meet.md](./reference/Meet.md). feature `meet`. 端末側の接続管理。 |
 | | | `Signal, Payload, decode` | `crate::{host, server::meet}` | signalの符号化と復号。 |
 | | | `split, Assembly, AssemblyError` | - | メッセージの分割と連結。 |
-| queue.rs | `queue` | `Queue::{start, process, run, opened, take_commands}, Store` | `crate::{calendar::handler, coc7th::handler, event::{self, gesture, store}, file_store, host}` | eventsとcommandsの2つのキューを持ち、`Handler::process_*`へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`host::serve`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。`start`は最初の描画のcommandsを積んだ`Queue`を`host::QUEUE`に置き、書き出しはhostに任せる。時刻はhostが読み、`Queue::{process, run, opened}`に渡す。 |
+| queue.rs | `queue` | `Queue::{IDENTIFIER, start, process, run, opened, take_commands}` | `crate::{calendar::handler, coc7th::handler, event::{self, gesture, store}, file_store, host}` | eventsとcommandsの2つのキューを持ち、`Handler::process_*`へevents消費を移譲ループする。保存するアプリに共通の`StoreLost`(ストアの失効)は、ここで`host::serve`への「開き直したい」要求(`reopen`)に変える。開き直しがほかのページの占有(`NoModificationAllowed`)で終わった時は、`Command::Vacancy`を出し、`Event::Vacancy`が届いてページが`visible`の時に同じ要求へ戻す。`start`はhostが開いた結果を`Handler::ready`に渡し、最初の描画のcommandsを積んだ`Queue`を`host::QUEUE`に置き、書き出しはhostに任せる。時刻はhostが読み、`Queue::{process, run, opened}`に渡す。 |
 | coc7th.rs | `coc7th` | `Kind, Entry, Dice` | - | feature `coc7th`. CoC7thアプリ。 |
 | | `coc7th::dice` | `display, roll, percent_roll` | `crate::coc7th` | ダイスの表示とロール。 |
 | coc7th/investigator.rs | `coc7th::investigator` | `Investigator::{draw, draw_label, draw_option}, SkillValue, Specialty, Specialization, Memo` | `crate::{bit, coc7th, host::{self, dom}, object}` | `Investigator`は`object::Body`を実装し、能力値の3つの数値、`SkillValue`(技能ポイントの保存用のbit配置)、`Specialty` / `Specialization`(専門分野と自由記入の技能)、`Memo`を本体に持つ。pageとは互いを参照せず、handlerがpageの位置番号を渡す。DOM idの確定に必要な位置番号は、`object.rs`のオブジェクトと同じくconstジェネリクスで受け取る。 |
@@ -258,7 +259,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | calendar/page.rs | `calendar::page` | `Page::{to_dom, from_dom}, Header, Dialog, StepButton, SurfaceList` | `crate::{calendar::grid, host::dom, object}` | 位置番号と、`dom::Id`と対応する`Page`。 |
 | calendar/handler.rs | `calendar::handler` | `Handler, Band, BandKind, STORE_IDENTIFIER` | `crate::{bit, calendar::{self, appointment, grid, import, page}, event::{self, file, gesture, store}, file_store, host, object, time}` | `Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断は`Handler`が行う。`Handler::set_imported`は、importしたレコードを`Handler::set`で`FileStore`に`set`する。配列(`locations`、`statuses`、`types`、`appointments`)と`identifier`が同じレコードを上書きし、無ければ新規に作る。JSONに無いレコードは残す。同じ`identifier`が別の配列の種別で保存されていれば、何も`set`せずに全体を拒否する。storeが無い間は、保存のチェックボックス、import入力、再読み込みボタンを不活性にする。 |
 | server.rs | `server` | `Principal, Action, Resource, authorize` | - | [Server.md](./reference/Server.md). feature `server`. 認可。 |
-| | | `Open` | `crate::{file_store, server::host}` | feature `server`. `root`の下の`FileStore`を開き、その版を列挙するtrait。 |
+| | | `Handles` | `crate::file_store` | feature `server`. 名前と版からstoreの`Handle`の組を得る関数の型。`Handler`が持つ。 |
 | server/meet.rs | `server::meet` | `Kind, Signal, encode, POLL_SIZE_MAX, MeetError` | `crate::event` | [Meet.md](./reference/Meet.md). feature `meet`. P2Pシグナリングのワイヤ(`Kind` / `Signal`とpollのencode)。 |
 | | | `Board::{post, poll, is_online, sweep}` | - | feature `server`. `target`ごとの待ち行列、寿命、在席。 |
 | server/sync.rs | `server::sync` | `Record, Entry, Flags, Status, Outcome, encode_pull, encode_push, decode_pull, decode_push, *_SIZE_MAX, SyncError` | `crate::{bit, event, file_store, object}` | feature `sync`. 同期レコードのワイヤ。 |
@@ -270,12 +271,12 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Request::access` | `crate::{credential, server::{self, event, meet, sync}}` | セッションの要るリクエストと、その`Action`と`Resource`。 |
 | server/account.rs | `server::account` | `Account<S>, Record, Wrapper, AccountError` | `crate::{credential, file_store, server::{self, event}}` | feature `server`. `Record`(`email, wrappers, created, modified, last_device`)、`Wrapper`(`protocol, identity, verifier, wrapped_root, created`)と、有効化、ログイン、パスワード変更、wrapperの追加。 |
 | | | `parse_allowlist` | `crate::credential` | 有効化を許可するemailの一覧の読み取り。 |
-| server/handler.rs | `server::handler` | `Handler<S: Open>::{admit, process_*}, Config` | `crate::{bit, credential, event, file_store, server::{self, account, event, host, meet, session, sync}}` | feature `server`. pepper、allowlist、各ストア、`Board`を持つ。`admit`と、`event::Request` / `session::Request`の各variantに対応する`process_*`。`Command::Response`(`status`は`event::STATUS_*`)を返す。 |
-| server/queue.rs | `server::queue` | `Queue<S: Open>::{process, run, take_commands}` | `crate::server::{self, event, handler, host, session}` | feature `server`. eventsとcommandsの2つのキューを持つ。`process`が1フレームを`Event::Request`にdecodeし(失敗は`Command::reject`)、`run`がeventsを消費するまで`dispatch`を繰り返す。`Request::Session`は`Handler::admit`(認証と認可)が`Event::Session`(`session`を持つ)として積み直し、`dispatch`が`Handler::process_*`へ移譲する。`process_*`はclientと同じ`(Vec<Event>, Vec<Command>)`を返す。 |
+| server/handler.rs | `server::handler` | `Handler<S: FileStore>::{admit, process_*}, Config` | `crate::{bit, credential, event, file_store, server::{self, account, event, host, meet, session, sync}}` | feature `server`. pepper、allowlist、各ストア、`Board`を持つ。`admit`と、`event::Request` / `session::Request`の各variantに対応する`process_*`。`Command::Response`(`status`は`event::STATUS_*`)を返す。 |
+| server/queue.rs | `server::queue` | `Queue<S: FileStore>::{process, run, take_commands}` | `crate::server::{self, event, handler, host, session}` | feature `server`. eventsとcommandsの2つのキューを持つ。`process`が1フレームを`Event::Request`にdecodeし(失敗は`Command::reject`)、`run`がeventsを消費するまで`dispatch`を繰り返す。`Request::Session`は`Handler::admit`(認証と認可)が`Event::Session`(`session`を持つ)として積み直し、`dispatch`が`Handler::process_*`へ移譲する。`process_*`はclientと同じ`(Vec<Event>, Vec<Command>)`を返す。 |
 | server/host.rs | `server::host` | `Command::{reject, response}` | `crate::{bit, event, server::{account, http, meet, session, sync}}` | feature `server`. `Error / Response { status, cookie, body }`。`cookie`は`None`で変更なし、0...0で消去、それ以外で発行。`reject`は`Error`から`status`を決め、`response`は`http::Response`と`Set-Cookie`へ変換する。 |
 | | | `now, serve, process_event, flush, emit, Config, HostError` | `crate::{event, server::{self, event, http, queue, session}}` | `use std`. `serve`は接続スレッドと、`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとの`Event::Maintain`と接続スレッドの終了の検出。接続ごとに`http::frame`で1リクエストを区切り、`process_event`が`Mutex<Queue>`にフレームを渡してcommandsを受け取る。`flush`が`Connection`ヘッダを付けて`emit`で書き出し、keep-aliveでなければ切断する。区切れないものはここで拒否する。 |
-| | | `FsStore::{open, versions}, FsHandles` | `crate::file_store` | unixだけ。`FileStore`のファイルシステムの実装。 |
-| bin/server.rs | - | `main` | `app::server::{account, handler, host, queue, session}` | 環境変数を読んで`Handler<FsStore>`を開き、`Queue`に渡して`serve`する。 |
+| | | `root, FsStore::handles` | `crate::file_store` | unixだけ。`FileStore`のファイルシステムの実装。`root`はデータディレクトリを非公開の`ROOT`(`OnceLock`)に1度だけ入れる。非公開の`open`と`list`は、`ROOT`の下の`FilePath`だけを扱う。 |
+| bin/server.rs | - | `main` | `app::server::{account, handler, host, queue, session}` | 環境変数を読み、`host::root`でデータディレクトリを定めて`Handler<FsStore>`を開き、`Queue`に渡して`serve`する。 |
 
 以下のPathは、リポジトリのルートを起点とする。JavaScriptのDependencyは、そのファイルからの相対パスで示す。
 
@@ -310,8 +311,8 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 
 ## ホストAPI依存機能の設計
 
-`async Queue::start`の呼ぶ`Handler::ready` は Futureを返し、
-`OpfsStore::open(identifier, create).await` のあと `OpfsStore::new` を呼ぶ。
+`async host::{start, serve}`は`OpfsStore::handles(root, name, version).await`の結果を`Handler::ready`に渡し、
+`Handler::ready`が`OpfsStore::new`を呼ぶ。
 
 この形が使えるのは OPFS が同期ハンドルを返すからであり、一般解ではない。
 接続後も継続的にコールバックが来る WebSocket / WebRTC / WebGPU は外部化し、

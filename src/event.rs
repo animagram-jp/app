@@ -2,7 +2,6 @@ use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
 use core::{
     cmp::PartialEq,
     fmt::Debug,
-    future::Future,
     option::Option::{self, None, Some},
     primitive::{bool, f64, i32, u8, u32, u64},
 };
@@ -16,7 +15,7 @@ use core::{
 use self::gesture::{Gesture, Pointer};
 use crate::{
     ColorScheme,
-    file_store::{self, FileStore, FileStoreError, Mount},
+    file_store::{self, FileStore, FileStoreError},
     host::{
         Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
         VisibilityState,
@@ -72,7 +71,7 @@ pub enum FileEvent {
     Unreadable,
 }
 
-pub type Opened<S> = Result<<S as FileStore>::Handle, FileStoreError>;
+pub type Opened<S> = Result<(<S as FileStore>::Handle, <S as FileStore>::Handle), FileStoreError>;
 
 pub const BODY_SIZE_MAX: usize = u16::MAX as usize;
 
@@ -248,17 +247,8 @@ fn get_credential(allow: Vec<Vec<u8>>) -> Command {
 
 pub trait Handler: Sized {
     type Store: FileStore;
-    fn find(
-        identifier: file_store::Identifier,
-    ) -> impl Future<Output = Result<file_store::Identifier, FileStoreError>>
-    where
-        Self::Store: Mount,
-    {
-        async move {
-            let versions = <Self::Store as Mount>::versions(identifier.name).await?;
-            Ok(identifier.find(&versions))
-        }
-    }
+    const IDENTIFIER: file_store::Identifier;
+
     fn set<B: Body + PartialEq>(store: &mut Self::Store, records: &mut [Record<B>]) -> bool {
         let mut existing = BTreeMap::new();
         for (id, bytes) in store.range(0, u32::MAX) {
@@ -295,6 +285,8 @@ pub trait Handler: Sized {
     }
 
     fn ready(
+        identifier: file_store::Identifier,
+        opened: Opened<Self::Store>,
         viewport_width_in_px: f64,
         viewport_height_in_px: f64,
         rem_in_px: f64,
@@ -302,7 +294,7 @@ pub trait Handler: Sized {
         timezone_offset_minutes: i32,
         color_scheme: ColorScheme,
         query: String,
-    ) -> impl Future<Output = Self>;
+    ) -> Self;
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>);
     fn close(&self) -> Vec<Command>;
     fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>);
@@ -695,7 +687,7 @@ pub mod store {
     use crate::{
         Error,
         event::{Event, Opened},
-        file_store::{self, FileStore, FileStoreError, Mount},
+        file_store::{self, FileStore, FileStoreError},
         host::Command,
         object::{Body, ObjectError, Record},
     };
@@ -712,10 +704,6 @@ pub mod store {
         pub fn saved(self) -> bool {
             !matches!(self, Self::Unsaved)
         }
-    }
-
-    pub async fn open<S: Mount>(identifier: file_store::Identifier) -> Result<S, FileStoreError> {
-        S::open(identifier, true).await.and_then(S::new)
     }
 
     pub fn lost<S: FileStore>(store: &mut Option<S>) -> Vec<(u32, Option<Vec<u8>>)> {

@@ -411,9 +411,8 @@ mod simulation {
 
     use super::*;
     use crate::{
-        Input, Rng, VERSION, block_on,
-        event::store,
-        file_store::{self, MemoryStore},
+        Input, Rng, VERSION,
+        file_store::{self, FileStore, MemoryRoot, MemoryStore},
         server::sync::{Collection, PULL_SIZE_MAX, encode_pull, encode_push},
     };
 
@@ -473,14 +472,19 @@ mod simulation {
         merge: Merge,
         mut edit: impl FnMut(&mut Rng, usize, Identifier, Option<&[u8]>) -> Option<Vec<u8>>,
     ) -> View {
+        let root = MemoryRoot::new();
         let mut rng = Rng::new(seed);
         let store_identifier = file_store::Identifier {
             name:    Box::leak(format!("user/1/replicas_{devices}_{loss}_{seed}").into_boxed_str()),
             version: VERSION,
         };
-        let mut collection =
-            Collection::new(block_on(store::open::<MemoryStore>(store_identifier)).unwrap())
-                .unwrap();
+        let mut collection = Collection::new(
+            MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+        )
+        .unwrap();
         let mut replicas: Vec<Replica> = (0..devices).map(|_| Replica::new()).collect();
         let mut flights: Vec<Option<(Request, Vec<u8>)>> = (0..devices).map(|_| None).collect();
 
@@ -506,7 +510,10 @@ mod simulation {
             if rng.chance(5) {
                 collection.save().unwrap();
                 collection = Collection::new(
-                    block_on(store::open::<MemoryStore>(store_identifier)).unwrap(),
+                    MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+                        .1
+                        .and_then(MemoryStore::new)
+                        .unwrap(),
                 )
                 .unwrap();
             }

@@ -9,8 +9,8 @@ use core::{
 
 use crate::{
     Error, FrameError,
+    file_store::FileStore,
     server::{
-        Open,
         event::{Event, Request},
         handler::Handler,
         host::Command,
@@ -18,13 +18,13 @@ use crate::{
     },
 };
 
-pub struct Queue<S: Open> {
+pub struct Queue<S: FileStore> {
     events:   VecDeque<Event>,
     handler:  Handler<S>,
     commands: Vec<Command>,
 }
 
-impl<S: Open> Queue<S> {
+impl<S: FileStore> Queue<S> {
     pub fn new(handler: Handler<S>) -> Self {
         Self { events: VecDeque::new(), handler, commands: Vec::new() }
     }
@@ -133,7 +133,7 @@ mod tests {
     impl Harness {
         fn new() -> Self {
             let handler = Handler::<MemoryStore>::open(
-                (),
+                crate::server::handles,
                 100,
                 PEPPER.to_vec(),
                 parse_allowlist("alice@example.jp\nbob@example.jp\n"),

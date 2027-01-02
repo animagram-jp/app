@@ -135,7 +135,7 @@ mod tests {
         Output,
         calendar::{appointment::Spatial, handler::Handler, import::import},
         event::store::list,
-        file_store::{MemoryHandles, MemoryStore},
+        file_store::{MemoryFile, MemoryStore},
         object::Identifier,
         time::pack,
     };
@@ -181,7 +181,7 @@ mod tests {
     }
 
     pub(super) fn stored(body: &[u8]) -> MemoryStore {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         assert!(Handler::set_imported(&mut store, import(body, 0).unwrap()).unwrap());
         store
     }
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn a_record_survives_the_byte_round_trip() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         let (tag_key, appointment_key) = (store.issue_id(), store.issue_id());
         let mut tag = Record::new(Tag::new(Parent::Status, 7, "完了"));
         tag.head.stamp(946684800000);
@@ -249,14 +249,18 @@ mod tests {
         assert!(matches!(check(&store), Err(CalendarError::Object(ObjectError::Decode(1)))));
         assert!(matches!(list::<Tag>(&store), Err(ObjectError::Decode(1))));
         assert!(
-            MemoryStore::new(MemoryHandles::new()).unwrap().range(0, u32::MAX).next().is_none()
+            MemoryStore::new((MemoryFile::new(), MemoryFile::new()))
+                .unwrap()
+                .range(0, u32::MAX)
+                .next()
+                .is_none()
         );
-        assert!(check(&MemoryStore::new(MemoryHandles::new()).unwrap()).is_ok());
+        assert!(check(&MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap()).is_ok());
     }
 
     #[test]
     fn tags_follow_position_and_place_none_last_in_store_order() {
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         for (position, title) in [(2, "a"), (0, "b"), (u8::MAX, "c"), (1, "d"), (2, "e"), (0, "f")]
         {
             let id = store.issue_id();
@@ -279,7 +283,7 @@ mod tests {
             day:     pack(0, 0, 0, 0, 2, 13, 2026, 0, 0),
             spatial: Spatial(Identifier([2; 16])),
         };
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         let id = store.issue_id();
         let appointment =
             Appointment::new(&[valid, broken], at(9, 0), at(10, 0), "", &[], Identifier::ZERO, "");
@@ -292,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_reissued_element_id_does_not_revive_a_reference() {
-        let disk = MemoryHandles::new();
+        let disk = (MemoryFile::new(), MemoryFile::new());
         let mut store = MemoryStore::new(disk.clone()).unwrap();
         let (booked, gone) = (store.issue_id(), store.issue_id());
         let mut booking = Record::new(Appointment::new(

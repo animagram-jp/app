@@ -262,7 +262,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | `FileSystemSyncAccessHandle.read / write` | `FileExt::read_at / write_at` |
 | `flush` | `File::sync_data` |
 | `truncate` | `File::set_len` |
-| `Mount::open`(非同期) | `FsStore::open(root, identifier, create)`(同期の固有メソッド) |
+| `open(root, path)`(非同期、ルートは`host::serve`のローカル変数) | `open(path)`(同期、ルートは`host::root`が1度だけ入れる`ROOT`) |
 | `DOMException` 名による分類 | `io::ErrorKind` による分類(`QuotaExceeded` は `StorageFull`) |
 
 | Path | Content |
@@ -271,10 +271,11 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | `{SERVER_DATA_PATH}/session.{version}.{snap,log}` | セッション(ハッシュ、期限) |
 | `{SERVER_DATA_PATH}/user/{user}/{store}.{version}.{snap,log}` | 同期レコード |
 
-- `{version}`は16進6桁(major、minor、patchの順)で、`file_store::Identifier::file`が組む。`handler.rs`の`mount`は、majorとminorが`lib.rs::VERSION`と同じ版のファイルがあればその最大の版を開き、無ければ`VERSION`で作る(`Identifier::find`)。
+- `{store}`は32バイトまで(`STORE_NAME_LENGTH_MAX`)で、`user/{user}/{store}`が`file_store::NAME_LENGTH_MAX`(52)バイトに収まることを`handler.rs`がコンパイル時に確かめる。
+- `{version}`は16進6桁(major、minor、patchの順)で、`file_store::FilePath`が組む。`handler.rs`の`open`が呼ぶ`FsStore::handles`は、majorとminorが`lib.rs::VERSION`と同じ版のファイルがあればその最大の版を開き、無ければ`VERSION`で作る(`Version::find`)。
 - 変更を伴うリクエストの応答前に `save` する。`compact` は起動時と`SERVER_COMPACT_INTERVAL_SECONDS`ごと。
 - 単一 writer なので、バックアップは `compact` 直後の snapshot を別ホストへ複製する。
-- OPFS の `SyncAccessHandle` が持つ排他ロックに相当するものは置いていない。単一プロセスで、`Handler` が同じ store を 1 度しか mount しないことで単一 writer を守る。
+- OPFS の `SyncAccessHandle` が持つ排他ロックに相当するものは置いていない。単一プロセスで、`Handler` が同じ store を 1 度しか開かないことで単一 writer を守る。
 - `file_store.rs` の `cases`(故障注入の sweep、モデル walk、torn tail)を `MemoryStore` / `OpfsStore` / `FsStore` で回す。
 
 ## 並行モデル

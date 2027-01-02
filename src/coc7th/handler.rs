@@ -18,7 +18,7 @@ use crate::{
         self, Event, FileEvent, Handler as _, Keyring, Opened, file,
         store::{self, Persistence},
     },
-    file_store::{self, FileStore, Mount},
+    file_store::{self, FileStore},
     host::{Attribute, Command, ElementEvent, EventType},
     object::{self, Form, Identifier, List, Preservation, Record, Toast, ToastPart},
 };
@@ -126,7 +126,7 @@ impl<S: FileStore> Handler<S> {
     }
 }
 
-impl<S: Mount> Handler<S> {
+impl<S: FileStore> Handler<S> {
     fn import(&mut self, body: &[u8]) -> Vec<Command> {
         let imported = match import::import(body, self.now_in_ms) {
             Ok(imported) => imported,
@@ -199,10 +199,13 @@ impl<S: Mount> Handler<S> {
     }
 }
 
-impl<S: Mount> event::Handler for Handler<S> {
+impl<S: FileStore> event::Handler for Handler<S> {
     type Store = S;
+    const IDENTIFIER: file_store::Identifier = CHARACTER_STORE_IDENTIFIER;
 
-    async fn ready(
+    fn ready(
+        identifier: file_store::Identifier,
+        opened: Opened<S>,
         _viewport_width_in_px: f64,
         _viewport_height_in_px: f64,
         _rem_in_px: f64,
@@ -226,14 +229,8 @@ impl<S: Mount> event::Handler for Handler<S> {
             startup: Vec::new(),
             store_identifier: CHARACTER_STORE_IDENTIFIER,
         };
-        let opened = match Self::find(CHARACTER_STORE_IDENTIFIER).await {
-            Ok(identifier) => {
-                handler.store_identifier = identifier;
-                store::open::<S>(identifier).await
-            }
-            Err(error) => Err(error),
-        };
-        match opened {
+        handler.store_identifier = identifier;
+        match opened.and_then(S::new) {
             Ok(store) => handler.investigators = Some(store),
             Err(error) => handler.startup.push(Error::FileStore(error)),
         }
@@ -383,17 +380,12 @@ mod tests {
 
     use wasm_bindgen_test::*;
 
-    #[cfg(feature = "file_store")]
-    use super::handler_tests::find_version;
-    #[cfg(feature = "file_store")]
-    use crate::host::OpfsStore;
     use crate::{
         Output,
         arena::{ARENA, Ring, initialize},
         coc7th::page::Page,
-        host::{EventType, js, process_event},
+        host::{EventType, js, process_event, start},
         object::ToastPart,
-        queue::Queue,
     };
 
     const CLICK: u8 = 3;
@@ -402,7 +394,7 @@ mod tests {
     async fn process_event_emits_one_frame_per_command() {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
-        Queue::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
+        start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
         process_event();
         while ARENA.read_ring(Ring::COMMAND, |_| ()).is_some() {}
 
@@ -429,12 +421,6 @@ mod tests {
         }
         assert_eq!(command_identifiers, [js::command("JS_FN")]);
     }
-
-    #[cfg(feature = "file_store")]
-    #[wasm_bindgen_test]
-    async fn a_store_is_found_by_the_major_and_minor_of_its_version() {
-        find_version::<OpfsStore>("opfs_found").await;
-    }
 }
 
 #[cfg(test)]
@@ -446,14 +432,13 @@ mod handler_tests {
     use crate::{
         En, Input, Output, Rng, Version,
         bit::Zero,
-        block_on,
         coc7th::investigator::{Profile, Section},
         credential,
         event::{
             CREATE_CREDENTIAL_REQUEST, GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST,
             REGISTER_REQUEST, Response, WRAPPER_REQUEST,
         },
-        file_store::{FileStoreError, MemoryStore, Mount},
+        file_store::{FileStoreError, MemoryRoot, MemoryStore},
         host::{Flags, FnName, KeyName, Method, dom, states},
         object::{Authentication, Created, Modified},
         time::{Zone, from_unix_timestamp_in_ms},
@@ -490,34 +475,9 @@ mod handler_tests {
         written
     }
 
-    pub(super) async fn find_version<S: Mount>(name: &'static str) {
-        let identifiers = [[3, 1, 0], [5, 1, 0], [4, 2, 0]]
-            .map(|version| file_store::Identifier { name, version: Version(version) });
-        for identifier in identifiers {
-            store::open::<S>(identifier).await.unwrap().close();
-        }
-        let find = async |name, version| {
-            <Handler<S> as event::Handler>::find(file_store::Identifier { name, version })
-                .await
-                .unwrap()
-                .version
-        };
-
-        assert_eq!(find(name, Version([9, 1, 0])).await, identifiers[1].version);
-        assert_eq!(find(name, Version([0, 1, 0])).await, identifiers[1].version);
-        assert_eq!(find(name, Version([4, 2, 0])).await, identifiers[2].version);
-        assert_eq!(find(name, Version([4, 3, 0])).await, Version([4, 3, 0]));
-        assert_eq!(find(name, Version([5, 1, 1])).await, Version([5, 1, 1]));
-        assert_eq!(find(&name[1..], identifiers[0].version).await, identifiers[0].version);
-    }
-
-    #[test]
-    fn a_store_is_found_by_the_major_and_minor_of_its_version() {
-        block_on(find_version::<MemoryStore>("found"));
-    }
-
     #[test]
     fn a_store_of_another_patch_version_is_opened_and_occupied() {
+        let root = MemoryRoot::new();
         let [patch, minor, major] = CHARACTER_STORE_IDENTIFIER.version.0;
         let version = Version([patch.wrapping_add(1), minor, major]);
         let found = file_store::Identifier { version, ..CHARACTER_STORE_IDENTIFIER };
@@ -526,32 +486,17 @@ mod handler_tests {
             ..found
         };
         for identifier in [found, apart] {
-            block_on(MemoryStore::open(identifier, true)).unwrap();
+            MemoryStore::handles(&root, identifier.name, identifier.version).1.unwrap();
         }
-        let mut handler = block_on(Handler::<MemoryStore>::ready(
-            0.0,
-            0.0,
-            16.0,
-            0,
-            0,
-            ColorScheme::Light,
-            String::new(),
-        ));
+        let mut handler = ready(&root);
         let (_, commands) = handler.initial_draw();
         assert_eq!(commands[0], store::occupancy(found));
     }
 
     #[test]
     fn the_initial_draw_tags_the_language_and_reveals_the_body() {
-        let mut handler = block_on(Handler::<MemoryStore>::ready(
-            0.0,
-            0.0,
-            16.0,
-            0,
-            0,
-            ColorScheme::Light,
-            String::new(),
-        ));
+        let root = MemoryRoot::new();
+        let mut handler = ready(&root);
         let (events, commands) = handler.initial_draw();
         assert!(
             matches!(events.as_slice(), [Event::StoreAttached(identifier)] if identifier.name == CHARACTER_STORE_IDENTIFIER.name)
@@ -615,15 +560,8 @@ mod handler_tests {
 
     #[test]
     fn choosing_a_language_tags_the_document() {
-        let mut handler = block_on(Handler::<MemoryStore>::ready(
-            0.0,
-            0.0,
-            16.0,
-            0,
-            0,
-            ColorScheme::Light,
-            String::new(),
-        ));
+        let root = MemoryRoot::new();
+        let mut handler = ready(&root);
         let english = Language::En(En::Gb);
         let commands = process_element(
             &mut handler,
@@ -656,15 +594,8 @@ mod handler_tests {
 
     #[test]
     fn other_targets_and_events_change_nothing() {
-        let mut handler = block_on(Handler::<MemoryStore>::ready(
-            0.0,
-            0.0,
-            16.0,
-            0,
-            0,
-            ColorScheme::Light,
-            String::new(),
-        ));
+        let root = MemoryRoot::new();
+        let mut handler = ready(&root);
         assert!(
             process_element(&mut handler, EventType::Click, Page::Sheet.to_dom(), "").1.is_empty()
         );
@@ -691,8 +622,15 @@ mod handler_tests {
         read(handler, SAMPLE)
     }
 
-    fn ready() -> Handler<MemoryStore> {
-        block_on(Handler::<MemoryStore>::ready(
+    fn ready(root: &MemoryRoot) -> Handler<MemoryStore> {
+        let (version, opened) = MemoryStore::handles(
+            root,
+            CHARACTER_STORE_IDENTIFIER.name,
+            CHARACTER_STORE_IDENTIFIER.version,
+        );
+        Handler::<MemoryStore>::ready(
+            crate::file_store::Identifier { version, ..CHARACTER_STORE_IDENTIFIER },
+            opened,
             0.0,
             0.0,
             16.0,
@@ -700,7 +638,7 @@ mod handler_tests {
             0,
             ColorScheme::Light,
             String::new(),
-        ))
+        )
     }
 
     #[test]
@@ -740,7 +678,7 @@ mod handler_tests {
 
     #[test]
     fn choosing_a_file_requests_its_contents_and_nothing_is_fetched_on_the_initial_draw() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let (_, commands) = handler.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         assert!(
@@ -759,7 +697,7 @@ mod handler_tests {
 
     #[test]
     fn a_file_read_part_by_part_is_imported_once_its_size_is_reached() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let (head, tail) = SAMPLE.as_bytes().split_at(20);
         let part =
             |bytes: &[u8]| FileEvent::Part { size: SAMPLE.len() as u32, bytes: bytes.to_vec() };
@@ -791,7 +729,7 @@ mod handler_tests {
             )
         };
         let at = |now_in_ms: i64| from_unix_timestamp_in_ms(now_in_ms, Zone::ZERO);
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         read(&mut handler, 946684800000, &sheet("a"));
         let commands = read(&mut handler, 946771200000, &sheet("b"));
         for (field, date) in [(Profile::Created, "2000-01-01"), (Profile::Modified, "2000-01-02")] {
@@ -819,7 +757,7 @@ mod handler_tests {
             let bytes = SHEET.as_bytes().to_vec();
             handler.process_file(request, FileEvent::Part { size: bytes.len() as u32, bytes }).1
         };
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         read(&mut handler, 946684800000);
         handler.save();
         assert!(handler.preservation.saved());
@@ -835,7 +773,7 @@ mod handler_tests {
 
     #[test]
     fn an_imported_sheet_stays_unsaved_until_the_sync_checkbox_saves_it() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let (events, commands) = read_sample(&mut handler);
         assert!(events.is_empty());
         let [
@@ -914,7 +852,7 @@ mod handler_tests {
 
     #[test]
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         read_sample(&mut handler);
         process_element(
             &mut handler,
@@ -951,7 +889,7 @@ mod handler_tests {
 
     #[test]
     fn an_unreadable_file_is_reported_and_a_read_started_earlier_is_ignored() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let earlier = start(&mut handler);
         let request = start(&mut handler);
         assert!(handler.process_file(earlier, FileEvent::Unreadable).1.is_empty());
@@ -964,15 +902,8 @@ mod handler_tests {
 
     #[test]
     fn closing_the_handler_releases_the_store() {
-        let mut handler = block_on(Handler::<MemoryStore>::ready(
-            0.0,
-            0.0,
-            16.0,
-            0,
-            0,
-            ColorScheme::Light,
-            String::new(),
-        ));
+        let root = MemoryRoot::new();
+        let mut handler = ready(&root);
         assert!(handler.save().0.is_empty());
         assert!(handler.close().is_empty());
         let (events, commands) = handler.save();
@@ -988,7 +919,8 @@ mod handler_tests {
     }
     #[test]
     fn a_store_attached_again_lists_its_saved_investigators() {
-        let mut handler = ready();
+        let root = MemoryRoot::new();
+        let mut handler = ready(&root);
         read_sample(&mut handler);
         process_element(
             &mut handler,
@@ -996,7 +928,13 @@ mod handler_tests {
             Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
             "",
         );
-        let disk = block_on(MemoryStore::open(CHARACTER_STORE_IDENTIFIER, true)).unwrap();
+        let disk = MemoryStore::handles(
+            &root,
+            CHARACTER_STORE_IDENTIFIER.name,
+            CHARACTER_STORE_IDENTIFIER.version,
+        )
+        .1
+        .unwrap();
 
         handler.close();
         handler.process_lost();
@@ -1007,17 +945,16 @@ mod handler_tests {
 
     #[test]
     fn a_lost_store_is_replaced_and_the_pending_change_survives() {
-        let mut handler = block_on(Handler::<MemoryStore>::ready(
-            0.0,
-            0.0,
-            16.0,
-            0,
-            0,
-            ColorScheme::Light,
-            String::new(),
-        ));
+        let root = MemoryRoot::new();
+        let mut handler = ready(&root);
         handler.investigators.as_mut().unwrap().set(1, b"kept".to_vec());
-        let disk = block_on(MemoryStore::open(CHARACTER_STORE_IDENTIFIER, true)).unwrap();
+        let disk = MemoryStore::handles(
+            &root,
+            CHARACTER_STORE_IDENTIFIER.name,
+            CHARACTER_STORE_IDENTIFIER.version,
+        )
+        .1
+        .unwrap();
 
         handler.close();
         let (events, _) = handler.save();
@@ -1041,10 +978,17 @@ mod handler_tests {
     }
 
     fn walk(seed: u64) {
+        let root = MemoryRoot::new();
         let preservation = Preservation::<{ Header::Preservation.number()[0] }>::to_dom();
         let mut rng = Rng::new(seed);
-        let mut handler = ready();
-        let disk = block_on(MemoryStore::open(CHARACTER_STORE_IDENTIFIER, true)).unwrap();
+        let mut handler = ready(&root);
+        let disk = MemoryStore::handles(
+            &root,
+            CHARACTER_STORE_IDENTIFIER.name,
+            CHARACTER_STORE_IDENTIFIER.version,
+        )
+        .1
+        .unwrap();
         let mut disabled = [true, true];
         let mut imported: Vec<Identifier> = Vec::new();
         let mut read_while_lost = false;
@@ -1127,6 +1071,7 @@ mod handler_tests {
 
     #[test]
     fn the_keyring_follows_the_dialog_the_form_and_the_session_responses() {
+        let memory = MemoryRoot::new();
         let (email, password) = ("a@example.jp", "passphrase");
         let stretch = credential::stretch(email, password).unwrap();
         let wrap_key = credential::wrap_key(&stretch);
@@ -1156,15 +1101,7 @@ mod handler_tests {
             [(200, accepted.clone(), true), (200, vec![1, 2, 3], false), (401, vec![], false)];
         for seed in 0..8 {
             let mut rng = Rng::new(seed);
-            let mut handler = block_on(Handler::<MemoryStore>::ready(
-                0.0,
-                0.0,
-                16.0,
-                0,
-                0,
-                ColorScheme::Light,
-                String::new(),
-            ));
+            let mut handler = ready(&memory);
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
             for &authentication in Authentication::list() {
                 dom.push((
@@ -1374,6 +1311,7 @@ mod handler_tests {
 
     #[test]
     fn a_password_activates_and_a_passkey_wraps_its_root_for_a_later_login() {
+        let memory = MemoryRoot::new();
         let identity = vec![5u8; 16];
         let output = [6u8; credential::KEY_LENGTH];
         let stretch = credential::extract(&output);
@@ -1401,17 +1339,7 @@ mod handler_tests {
             vault::wrap_root(wrap_key, root).unwrap().encode(&mut body);
             body
         };
-        let new_handler = || {
-            block_on(Handler::<MemoryStore>::ready(
-                0.0,
-                0.0,
-                16.0,
-                0,
-                0,
-                ColorScheme::Light,
-                String::new(),
-            ))
-        };
+        let new_handler = || ready(&memory);
 
         let mut handler = new_handler();
         let commands = submit(&mut handler, "create=on&email=a%40example.jp");

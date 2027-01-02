@@ -303,12 +303,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Err(error) = fs::create_dir_all(&data_directory) {
+    if let Err(error) = host::root(&data_directory) {
         eprintln!("SERVER_DATA_PATH: {error}");
         return ExitCode::from(2);
     }
     let handler = match Handler::<FsStore>::open(
-        data_directory,
+        FsStore::handles,
         now(),
         pepper,
         allowlist,

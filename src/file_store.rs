@@ -23,14 +23,11 @@ use core::{
     clone::Clone,
     cmp::PartialEq,
     fmt::{self, Display, Formatter},
-    future::{Future, ready},
     option::Option::{self, None, Some},
     primitive::{u8, u32},
     result::Result::{self, Ok},
     slice::Iter,
 };
-#[cfg(test)]
-use std::thread_local;
 
 use crate::{Input, Output, Version, WireError, parse, stringify};
 
@@ -180,7 +177,6 @@ pub enum FileStoreError {
     InvalidName(String),
     /// Unrecognized `DOMException` name or unclassifiable value (debug string kept).
     Unknown(String),
-    /// `NotFoundError` on `getFileHandle` without `create`: no entry with that name.
     NotFound(String),
     NoModificationAllowed(String),
 }
@@ -217,10 +213,108 @@ impl WireError for FileStoreError {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum File {
     Snapshot,
     Log,
+}
+
+impl File {
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Snapshot => "snap",
+            Self::Log => "log",
+        }
+    }
+}
+
+pub const PATH_LENGTH_MAX: usize = 64;
+pub const NAME_LENGTH_MAX: usize = {
+    let (snapshot, log) = (File::Snapshot.extension().len(), File::Log.extension().len());
+    let extension = if snapshot > log { snapshot } else { log };
+    PATH_LENGTH_MAX - ".".len() - size_of::<Version>() * 2 - ".".len() - extension
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilePath {
+    name:    [u8; NAME_LENGTH_MAX],
+    version: Version,
+    file:    File,
+}
+
+impl FilePath {
+    pub fn new(name: &str, version: Version, file: File) -> Result<Self, FileStoreError> {
+        let valid = name.len() <= NAME_LENGTH_MAX
+            && name.split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            });
+        if !valid {
+            return Err(FileStoreError::InvalidName(format!("store name: {name}")));
+        }
+        let mut bytes = [0; NAME_LENGTH_MAX];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        Ok(Self { name: bytes, version, file })
+    }
+
+    fn name(&self) -> &str {
+        let length = self.name.iter().position(|byte| *byte == 0).unwrap_or(NAME_LENGTH_MAX);
+        str::from_utf8(&self.name[..length]).unwrap_or_default()
+    }
+
+    pub fn join(&self, separator: char) -> String {
+        let mut path: String = self
+            .name()
+            .chars()
+            .map(|character| if character == '/' { separator } else { character })
+            .collect();
+        path.push('.');
+        path.push_str(&stringify(&self.version));
+        path.push('.');
+        path.push_str(self.file.extension());
+        path
+    }
+
+    pub fn split(separator: char, path: &str) -> Option<Self> {
+        let (rest, extension) = path.rsplit_once('.')?;
+        let (name, version) = rest.rsplit_once('.')?;
+        let file = [File::Snapshot, File::Log].into_iter().find(|f| f.extension() == extension)?;
+        let name: String = name
+            .chars()
+            .map(|character| match character {
+                character if character == separator => '/',
+                '/' => '.',
+                character => character,
+            })
+            .collect();
+        Self::new(&name, parse(version.as_bytes())?, file).ok()
+    }
+
+    pub fn versions(&self, paths: impl Iterator<Item = Self>) -> Vec<Version> {
+        let mut versions: Vec<Version> = paths
+            .filter(|path| path.name == self.name && path.file == self.file)
+            .map(|path| path.version)
+            .collect();
+        versions.sort();
+        versions.dedup();
+        versions
+    }
+}
+
+impl Output for FilePath {
+    fn encode(&self, output: &mut Vec<u8>) {
+        output.extend_from_slice(self.join('/').as_bytes());
+    }
+}
+
+impl Input<'_> for FilePath {
+    fn decode(input: &mut &[u8]) -> Option<Self> {
+        let path = Self::split('/', str::from_utf8(input).ok()?)?;
+        *input = &[];
+        Some(path)
+    }
 }
 
 pub struct Index {
@@ -369,27 +463,12 @@ impl Identifier {
     pub fn file(&self, extension: &str) -> String {
         format!("{}.{}.{}", self.name, stringify(&self.version), extension)
     }
-
-    pub fn version_in(name: &str, file: &str) -> Option<Version> {
-        let (version, _) = file.strip_prefix(name)?.strip_prefix('.')?.rsplit_once('.')?;
-        parse(version.as_bytes())
-    }
-
-    pub fn find(self, versions: &[Version]) -> Self {
-        let version = versions
-            .iter()
-            .copied()
-            .filter(|version| version.0[1..] == self.version.0[1..])
-            .max()
-            .unwrap_or(self.version);
-        Self { version, ..self }
-    }
 }
 
 pub trait FileStore: Sized {
     type Handle;
 
-    fn from_handle(handle: Self::Handle) -> Self;
+    fn from_handles(handles: (Self::Handle, Self::Handle)) -> Self;
     fn index(&self) -> &Index;
     fn index_mut(&mut self) -> &mut Index;
     fn size(&self, file: File) -> Result<u32, FileStoreError>;
@@ -402,8 +481,8 @@ pub trait FileStore: Sized {
     /// `next_id` is restored from the highest id in `memory`, so ids of
     /// deleted elements can be issued again after a restart. Accepted by
     /// design: ids are never held as independent external references
-    fn new(handle: Self::Handle) -> Result<Self, FileStoreError> {
-        let mut store = Self::from_handle(handle);
+    fn new(handles: (Self::Handle, Self::Handle)) -> Result<Self, FileStoreError> {
+        let mut store = Self::from_handles(handles);
         let snapshot_bytes = read_all(&store, File::Snapshot)?;
         let log_bytes = read_all(&store, File::Log)?;
         // The validated prefix length is the best available truth for the
@@ -426,8 +505,8 @@ pub trait FileStore: Sized {
     /// (see [`OpfsStore::new`]).
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// let first  = store.issue_id();
     /// let second = store.issue_id();
     /// assert!(first < second);
@@ -463,8 +542,8 @@ pub trait FileStore: Sized {
     /// and unsaved mutations are visible immediately.
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// assert_eq!(store.get(9999), None); // absent id
     /// # Ok::<(), app::file_store::FileStoreError>(())
     /// ```
@@ -485,8 +564,8 @@ pub trait FileStore: Sized {
     /// the disk; durability requires an explicit `save()`.
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// store.set(1, b"v".to_vec());
     /// assert_eq!(store.get(1), Some(&b"v"[..])); // visible before any save
     /// # Ok::<(), app::file_store::FileStoreError>(())
@@ -507,8 +586,8 @@ pub trait FileStore: Sized {
     /// into a tombstone record.
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// store.set(1, b"v".to_vec());
     /// store.delete(1);
     /// assert_eq!(store.get(1), None); // gone from memory, disk untouched
@@ -534,8 +613,8 @@ pub trait FileStore: Sized {
     /// advance, so the same `save()` can be retried as-is.
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// store.set(1, b"v".to_vec());
     /// if store.save().is_err() {
     ///     store.save()?; // the pending diff survives a failed save; retrying is safe
@@ -602,8 +681,8 @@ pub trait FileStore: Sized {
     /// re-issue accepted in [`OpfsStore::new`].)
     ///
     /// ```
-    /// # use app::file_store::{FileStore, MemoryHandles, MemoryStore};
-    /// # let mut store = MemoryStore::new(MemoryHandles::new())?;
+    /// # use app::file_store::{FileStore, MemoryFile, MemoryStore};
+    /// # let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new()))?;
     /// store.set(1, b"draft".to_vec());
     /// store.discard()?;               // unsaved set is rolled back
     /// assert_eq!(store.get(1), None);
@@ -690,26 +769,6 @@ pub trait FileStore: Sized {
     }
 }
 
-pub trait Mount: FileStore {
-    fn open(
-        identifier: Identifier,
-        create: bool,
-    ) -> impl Future<Output = Result<Self::Handle, FileStoreError>>;
-
-    fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>>;
-
-    fn versions(name: &str) -> impl Future<Output = Result<Vec<Version>, FileStoreError>> {
-        async move {
-            let names = Self::names().await?;
-            let mut versions: Vec<Version> =
-                names.iter().filter_map(|file| Identifier::version_in(name, file)).collect();
-            versions.sort();
-            versions.dedup();
-            Ok(versions)
-        }
-    }
-}
-
 struct MemoryFileState {
     bytes: Vec<u8>,
 }
@@ -717,7 +776,7 @@ struct MemoryFileState {
 pub struct MemoryFile(Rc<RefCell<MemoryFileState>>, Cell<bool>);
 
 impl MemoryFile {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self(Rc::new(RefCell::new(MemoryFileState { bytes: Vec::new() })), Cell::new(false))
     }
 }
@@ -729,20 +788,20 @@ impl Clone for MemoryFile {
 }
 
 #[derive(Clone)]
-pub struct MemoryHandles {
-    snapshot: MemoryFile,
-    log:      MemoryFile,
-}
+pub struct MemoryRoot(Rc<RefCell<BTreeMap<String, MemoryFile>>>);
 
-impl MemoryHandles {
+impl MemoryRoot {
     pub fn new() -> Self {
-        Self { snapshot: MemoryFile::new(), log: MemoryFile::new() }
+        Self(Rc::new(RefCell::new(BTreeMap::new())))
     }
-}
 
-#[cfg(test)]
-thread_local! {
-    static DISKS: RefCell<BTreeMap<String, MemoryHandles>> = const { RefCell::new(BTreeMap::new()) };
+    pub fn open(&self, path: &FilePath) -> MemoryFile {
+        self.0.borrow_mut().entry(path.join('.')).or_insert_with(MemoryFile::new).clone()
+    }
+
+    pub fn list(&self, path: &FilePath) -> Vec<Version> {
+        path.versions(self.0.borrow().keys().filter_map(|key| FilePath::split('.', key)))
+    }
 }
 
 pub struct MemoryStore {
@@ -768,10 +827,10 @@ impl MemoryStore {
 }
 
 impl FileStore for MemoryStore {
-    type Handle = MemoryHandles;
+    type Handle = MemoryFile;
 
-    fn from_handle(handle: MemoryHandles) -> Self {
-        Self { snapshot: handle.snapshot, log: handle.log, index: Index::new() }
+    fn from_handles((snapshot, log): (MemoryFile, MemoryFile)) -> Self {
+        Self { snapshot, log, index: Index::new() }
     }
 
     fn index(&self) -> &Index {
@@ -824,46 +883,19 @@ impl FileStore for MemoryStore {
 }
 
 impl MemoryStore {
-    pub fn handles(identifier: Identifier, create: bool) -> Result<MemoryHandles, FileStoreError> {
-        let key = identifier.file("mem");
-        #[cfg(test)]
-        let handles = DISKS.with(|disks| {
-            let mut disks = disks.borrow_mut();
-            if !create && !disks.contains_key(&key) {
-                return Err(FileStoreError::NotFound(key));
-            }
-            Ok(disks.entry(key).or_insert_with(MemoryHandles::new).clone())
+    pub fn handles(
+        root: &MemoryRoot,
+        name: &str,
+        version: Version,
+    ) -> (Version, Result<(MemoryFile, MemoryFile), FileStoreError>) {
+        let found = match FilePath::new(name, version, File::Snapshot) {
+            Ok(path) => version.find(&root.list(&path)),
+            Err(error) => return (version, Err(error)),
+        };
+        let opened = FilePath::new(name, found, File::Snapshot).and_then(|snapshot| {
+            Ok((root.open(&snapshot), root.open(&FilePath::new(name, found, File::Log)?)))
         });
-        #[cfg(not(test))]
-        let handles =
-            if create { Ok(MemoryHandles::new()) } else { Err(FileStoreError::NotFound(key)) };
-        handles
-    }
-}
-
-impl Mount for MemoryStore {
-    fn open(
-        identifier: Identifier,
-        create: bool,
-    ) -> impl Future<Output = Result<MemoryHandles, FileStoreError>> {
-        ready(Self::handles(identifier, create))
-    }
-
-    fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
-        #[cfg(test)]
-        let names = DISKS.with(|disks| disks.borrow().keys().cloned().collect());
-        #[cfg(not(test))]
-        let names = Vec::new();
-        ready(Ok(names))
-    }
-}
-
-#[cfg(test)]
-impl MemoryHandles {
-    pub fn count_committed(&self) -> usize {
-        let snapshot = self.snapshot.0.borrow();
-        let log = self.log.0.borrow();
-        build_memory(&snapshot.bytes, &log.bytes).0.len()
+        (found, opened)
     }
 }
 
@@ -898,7 +930,7 @@ pub mod cases {
     use alloc::boxed::Box;
 
     use super::*;
-    use crate::{Rng, VERSION, event::store};
+    use crate::{Rng, VERSION};
 
     pub const ID_LIMIT: u32 = u32::MAX;
 
@@ -1017,25 +1049,19 @@ pub mod cases {
         }
     }
 
-    impl<S: Mount> Mount for FaultInjector<S> {
-        fn open(
-            identifier: Identifier,
-            create: bool,
-        ) -> impl Future<Output = Result<S::Handle, FileStoreError>> {
-            S::open(identifier, create)
-        }
-
-        fn names() -> impl Future<Output = Result<Vec<String>, FileStoreError>> {
-            S::names()
-        }
+    async fn build<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        identifier: Identifier,
+    ) -> Result<S, FileStoreError> {
+        open(identifier).await.and_then(S::new)
     }
 
     impl<S: FileStore> FileStore for FaultInjector<S> {
         type Handle = S::Handle;
 
-        fn from_handle(handle: S::Handle) -> Self {
+        fn from_handles(handles: (S::Handle, S::Handle)) -> Self {
             Self {
-                inner:           S::from_handle(handle),
+                inner:           S::from_handles(handles),
                 calls:           RefCell::new(Vec::new()),
                 at:              Cell::new(None),
                 fail_writes_to:  Cell::new(None),
@@ -1121,9 +1147,12 @@ pub mod cases {
 
     /// # i/o helpers and the single-writer premise
     /// `read_all` / `append` must loop on short reads and writes.
-    pub async fn trickle_io<S: Mount>(name: &str) {
+    pub async fn trickle_io<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        name: &str,
+    ) {
         let identifier = derive_identifier(name, 0);
-        let (mut store, layout) = arrange::<S>(identifier, false).await;
+        let (mut store, layout) = arrange::<S>(open, identifier, false).await;
         store.chunk.set(Some(3));
         store.save().unwrap();
         store.compact().unwrap();
@@ -1132,16 +1161,19 @@ pub mod cases {
         store.chunk.set(None);
         store.close();
 
-        let reopened = store::open::<S>(identifier).await.unwrap();
+        let reopened = build::<S>(open, identifier).await.unwrap();
         assert_eq!(snapshot(&reopened), layout.current);
         reopened.close();
     }
 
     /// A read or write that reports no progress ends in `Unknown`, never in
     /// a loop, and leaves RAM and the pending diff alone.
-    pub async fn stall_io<S: Mount>(name: &str) {
+    pub async fn stall_io<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        name: &str,
+    ) {
         let identifier = derive_identifier(name, 0);
-        let (mut store, layout) = arrange::<S>(identifier, false).await;
+        let (mut store, layout) = arrange::<S>(open, identifier, false).await;
         store.stall.set(true);
         for method in [Method::Save, Method::Discard, Method::Compact] {
             let result = invoke(method, &mut store);
@@ -1153,7 +1185,7 @@ pub mod cases {
         store.save().unwrap();
         store.close();
 
-        let reopened = store::open::<S>(identifier).await.unwrap();
+        let reopened = build::<S>(open, identifier).await.unwrap();
         assert_eq!(snapshot(&reopened), layout.current);
         reopened.close();
     }
@@ -1161,8 +1193,11 @@ pub mod cases {
     /// A log shorter than `log_end` means someone else wrote to it. Every
     /// method reports that and none of them repairs it by extending the file
     /// (which would zero-fill) or by writing anything else.
-    pub async fn shrink_log<S: Mount>(name: &str) {
-        let (mut store, layout) = arrange::<S>(derive_identifier(name, 0), false).await;
+    pub async fn shrink_log<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        name: &str,
+    ) {
+        let (mut store, layout) = arrange::<S>(open, derive_identifier(name, 0), false).await;
         let log_end = store.index().log_end;
         assert!(log_end > 0);
         store.truncate(File::Log, log_end - 1).unwrap();
@@ -1248,8 +1283,12 @@ pub mod cases {
         }
     }
 
-    async fn arrange<S: Mount>(identifier: Identifier, ghost: bool) -> (FaultInjector<S>, Layout) {
-        let mut store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
+    async fn arrange<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        identifier: Identifier,
+        ghost: bool,
+    ) -> (FaultInjector<S>, Layout) {
+        let mut store = build::<FaultInjector<S>>(open, identifier).await.unwrap();
         apply(&mut store, &[LogRecord::set(1, b"s1".to_vec()), LogRecord::set(2, b"s2".to_vec())]);
         store.save().unwrap();
         store.compact().unwrap();
@@ -1312,7 +1351,8 @@ pub mod cases {
         sites
     }
 
-    async fn verify<S: Mount>(
+    async fn verify<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
         identifier: Identifier,
         method: Method,
         site: (usize, Hit),
@@ -1320,7 +1360,7 @@ pub mod cases {
         ghost: bool,
     ) {
         let context = format!("{method:?} (ghost {ghost}) fault {site:?} then {afterwards:?}");
-        let (mut store, layout) = arrange::<S>(identifier, ghost).await;
+        let (mut store, layout) = arrange::<S>(open, identifier, ghost).await;
         store.calls.borrow_mut().clear();
         store.at.set(Some(site));
         let result = invoke(method, &mut store);
@@ -1346,7 +1386,7 @@ pub mod cases {
         }
         store.close();
 
-        let reopened = store::open::<S>(identifier).await.unwrap();
+        let reopened = build::<S>(open, identifier).await.unwrap();
         let seen = snapshot(&reopened);
         reopened.close();
         match afterwards {
@@ -1399,13 +1439,17 @@ pub mod cases {
     ///
     /// `save` and `compact` run twice: once from a clean log, once with an
     /// unconfirmed batch lying past `log_end`, which they must cut off.
-    pub async fn sweep<S: Mount>(name: &str, method: Method) {
+    pub async fn sweep<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        name: &str,
+        method: Method,
+    ) {
         let ghosts: &[bool] =
             if matches!(method, Method::Discard) { &[false] } else { &[false, true] };
         let mut number = 0;
         for &ghost in ghosts {
             number += 1;
-            let (mut dry, _) = arrange::<S>(derive_identifier(name, number), ghost).await;
+            let (mut dry, _) = arrange::<S>(open, derive_identifier(name, number), ghost).await;
             dry.calls.borrow_mut().clear();
             invoke(method, &mut dry).unwrap();
             let calls = dry.calls.take();
@@ -1418,8 +1462,15 @@ pub mod cases {
                         continue;
                     }
                     number += 1;
-                    verify::<S>(derive_identifier(name, number), method, site, afterwards, ghost)
-                        .await;
+                    verify::<S>(
+                        open,
+                        derive_identifier(name, number),
+                        method,
+                        site,
+                        afterwards,
+                        ghost,
+                    )
+                    .await;
                 }
             }
         }
@@ -1470,7 +1521,8 @@ pub mod cases {
         }
     }
 
-    pub async fn walk<S: Mount>(
+    pub async fn walk<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
         name: &str,
         seeds: u64,
         steps: usize,
@@ -1482,7 +1534,7 @@ pub mod cases {
                 name:    Box::leak(format!("{name}_{seed}").into_boxed_str()),
                 version: VERSION,
             };
-            let mut store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
+            let mut store = build::<FaultInjector<S>>(open, identifier).await.unwrap();
             let mut model = Model::reopen(snapshot(&store), Vec::new());
             for step in 0..steps {
                 let context = format!("seed {seed} step {step}");
@@ -1577,7 +1629,7 @@ pub mod cases {
                         if rng.chance(30) {
                             tear(identifier).await;
                         }
-                        store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
+                        store = build::<FaultInjector<S>>(open, identifier).await.unwrap();
                         model = Model::reopen(model.committed, model.ghost);
                     }
                 }
@@ -1588,32 +1640,60 @@ pub mod cases {
     }
 
     /// # recorded behavior
-    pub async fn list_versions<S: Mount>(name: &'static str) {
+    pub async fn list_versions<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        versions: &impl AsyncFn(Identifier) -> Result<Vec<Version>, FileStoreError>,
+        name: &'static str,
+    ) {
         let identifiers = [
             Identifier { name, version: Version([255, 0, 0]) },
             Identifier { name, version: Version([0, 1, 0]) },
         ];
-        store::open::<S>(identifiers[0]).await.unwrap().close();
-        let held = store::open::<S>(identifiers[1]).await.unwrap();
+        build::<S>(open, identifiers[0]).await.unwrap().close();
+        let held = build::<S>(open, identifiers[1]).await.unwrap();
 
-        assert_eq!(S::versions(name).await.unwrap(), identifiers.map(|i| i.version));
-        assert!(S::versions(&name[1..]).await.unwrap().is_empty());
-        let names = S::names().await.unwrap();
-        assert!(
-            names
-                .iter()
-                .any(|file| Identifier::version_in(name, file) == Some(identifiers[1].version))
-        );
-        assert!(names.is_sorted());
+        assert_eq!(versions(identifiers[0]).await.unwrap(), identifiers.map(|i| i.version));
+        let other = Identifier { name: &name[1..], version: VERSION };
+        assert!(versions(other).await.unwrap().is_empty());
 
         held.close();
     }
 
+    pub async fn find_version<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        handles: &impl AsyncFn(
+            &'static str,
+            Version,
+        ) -> (Version, Result<(S::Handle, S::Handle), FileStoreError>),
+        name: &'static str,
+    ) {
+        let identifiers = [[3, 1, 0], [5, 1, 0], [4, 2, 0]]
+            .map(|version| Identifier { name, version: Version(version) });
+        for identifier in identifiers {
+            build::<S>(open, identifier).await.unwrap().close();
+        }
+        let find = async |name, version| {
+            let (found, opened) = handles(name, version).await;
+            opened.and_then(S::new).unwrap().close();
+            found
+        };
+
+        assert_eq!(find(name, Version([9, 1, 0])).await, identifiers[1].version);
+        assert_eq!(find(name, Version([0, 1, 0])).await, identifiers[1].version);
+        assert_eq!(find(name, Version([4, 2, 0])).await, identifiers[2].version);
+        assert_eq!(find(name, Version([4, 3, 0])).await, Version([4, 3, 0]));
+        assert_eq!(find(name, Version([5, 1, 1])).await, Version([5, 1, 1]));
+        assert_eq!(find(&name[1..], identifiers[0].version).await, identifiers[0].version);
+    }
+
     /// `compact` has no delta path, so a snapshot nobody touched is still
     /// truncated and rewritten in full.
-    pub async fn pin_compact_rewrite<S: Mount>(name: &'static str) {
+    pub async fn pin_compact_rewrite<S: FileStore>(
+        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        name: &'static str,
+    ) {
         let identifier = derive_identifier(name, 0);
-        let mut store = store::open::<FaultInjector<S>>(identifier).await.unwrap();
+        let mut store = build::<FaultInjector<S>>(open, identifier).await.unwrap();
 
         // 1. ids 1..=100 compacted: the snapshot holds them, the log is empty.
         for _ in 1..=100 {
@@ -1664,7 +1744,7 @@ pub mod cases {
         assert!(log.is_empty());
         store.close();
 
-        let reopened = store::open::<S>(identifier).await.unwrap();
+        let reopened = build::<S>(open, identifier).await.unwrap();
         assert_eq!(snapshot(&reopened).len(), 102);
         reopened.close();
     }
@@ -1673,7 +1753,7 @@ pub mod cases {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod memory_tests {
     use super::{cases::*, *};
-    use crate::{Rng, block_on, event::store};
+    use crate::{Rng, block_on};
 
     fn handcraft_record(operation: u8, id: u32, data: &[u8]) -> Vec<u8> {
         let mut record = Vec::new();
@@ -1690,9 +1770,21 @@ mod memory_tests {
         records.iter().flat_map(|record| record.to_bytes()).collect()
     }
 
-    async fn tear_log(identifier: Identifier) {
-        let disk = MemoryStore::open(identifier, true).await.unwrap();
-        disk.log.0.borrow_mut().bytes.extend_from_slice(&sever_record());
+    fn open(
+        root: &MemoryRoot,
+    ) -> impl AsyncFn(Identifier) -> Result<(MemoryFile, MemoryFile), FileStoreError> {
+        async move |identifier: Identifier| {
+            Ok((
+                root.open(&FilePath::new(identifier.name, identifier.version, File::Snapshot)?),
+                root.open(&FilePath::new(identifier.name, identifier.version, File::Log)?),
+            ))
+        }
+    }
+
+    async fn tear_log(root: &MemoryRoot, identifier: Identifier) {
+        let log =
+            root.open(&FilePath::new(identifier.name, identifier.version, File::Log).unwrap());
+        log.0.borrow_mut().bytes.extend_from_slice(&sever_record());
     }
 
     /// # log record
@@ -1794,42 +1886,46 @@ mod memory_tests {
         }
     }
 
-    /// # open
-    #[test]
-    fn open_creates_a_missing_store_only_when_asked() {
-        let identifier = Identifier { name: "absent", version: Version([7, 0, 0]) };
-        for _ in 0..2 {
-            assert!(matches!(
-                block_on(MemoryStore::open(identifier, false)),
-                Err(FileStoreError::NotFound(_))
-            ));
-        }
-        assert!(block_on(MemoryStore::open(identifier, true)).is_ok());
-        assert!(block_on(MemoryStore::open(identifier, false)).is_ok());
-    }
-
     #[test]
     fn versions_of_a_store_do_not_share_data() {
+        let root = MemoryRoot::new();
         let first = Identifier { name: "versions", version: Version([1, 0, 0]) };
         let second = Identifier { name: "versions", version: Version([0, 1, 0]) };
         assert_eq!(second.file("snap"), "versions.000100.snap");
         assert_eq!(first.file("log"), "versions.000001.log");
 
-        let mut store = block_on(store::open::<MemoryStore>(first)).unwrap();
+        let mut store = MemoryStore::handles(&root, first.name, first.version)
+            .1
+            .and_then(MemoryStore::new)
+            .unwrap();
         store.set(1, b"v1".to_vec());
         store.save().unwrap();
-        assert!(block_on(store::open::<MemoryStore>(second)).unwrap().get(1).is_none());
-        assert_eq!(block_on(store::open::<MemoryStore>(first)).unwrap().get(1), Some(&b"v1"[..]));
+        assert!(
+            MemoryStore::handles(&root, second.name, second.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap()
+                .get(1)
+                .is_none()
+        );
+        assert_eq!(
+            MemoryStore::handles(&root, first.name, first.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap()
+                .get(1),
+            Some(&b"v1"[..])
+        );
     }
 
     #[test]
     fn find_selects_the_greatest_version_of_the_same_major_and_minor() {
-        let identifier = Identifier { name: "find", version: Version([5, 2, 1]) };
+        let version = Version([5, 2, 1]);
         let versions =
             [Version([9, 1, 1]), Version([3, 2, 1]), Version([7, 2, 1]), Version([8, 2, 2])];
-        assert_eq!(identifier.find(&versions).version, Version([7, 2, 1]));
-        assert_eq!(identifier.find(&versions[..1]).version, Version([5, 2, 1]));
-        assert_eq!(identifier.find(&[]).version, Version([5, 2, 1]));
+        assert_eq!(version.find(&versions), Version([7, 2, 1]));
+        assert_eq!(version.find(&versions[..1]), Version([5, 2, 1]));
+        assert_eq!(version.find(&[]), Version([5, 2, 1]));
     }
 
     /// # new / pending diff
@@ -1837,7 +1933,7 @@ mod memory_tests {
     fn a_reopened_store_replays_the_pending_diff_exactly() {
         for seed in 0..500 {
             let mut rng = Rng::new(seed);
-            let disk = MemoryHandles::new();
+            let disk = (MemoryFile::new(), MemoryFile::new());
             let mut store = MemoryStore::new(disk.clone()).unwrap();
             for _ in 0..rng.below(4) {
                 apply(&mut store, &fuzz_records(&mut rng));
@@ -1857,71 +1953,120 @@ mod memory_tests {
     /// # i/o helpers and the single-writer premise
     #[test]
     fn short_reads_and_writes_are_looped_to_completion() {
-        block_on(cases::trickle_io::<MemoryStore>("short_io"));
+        block_on(cases::trickle_io::<MemoryStore>(&open(&MemoryRoot::new()), "short_io"));
     }
 
     #[test]
     fn stalled_io_fails_as_unknown_instead_of_looping() {
-        block_on(cases::stall_io::<MemoryStore>("stalled_io"));
+        block_on(cases::stall_io::<MemoryStore>(&open(&MemoryRoot::new()), "stalled_io"));
     }
 
     #[test]
     fn every_method_refuses_a_shrunken_log() {
-        block_on(cases::shrink_log::<MemoryStore>("shrunken_log"));
+        block_on(cases::shrink_log::<MemoryStore>(&open(&MemoryRoot::new()), "shrunken_log"));
     }
 
     /// # save
     #[test]
     fn save_survives_a_fault_at_every_step() {
-        block_on(cases::sweep::<MemoryStore>("save_sweep", Method::Save));
+        block_on(cases::sweep::<MemoryStore>(
+            &open(&MemoryRoot::new()),
+            "save_sweep",
+            Method::Save,
+        ));
     }
 
     /// # discard
     #[test]
     fn discard_survives_a_fault_at_every_step() {
-        block_on(cases::sweep::<MemoryStore>("discard_sweep", Method::Discard));
+        block_on(cases::sweep::<MemoryStore>(
+            &open(&MemoryRoot::new()),
+            "discard_sweep",
+            Method::Discard,
+        ));
     }
 
     /// # compact
     #[test]
     fn compact_survives_a_fault_at_every_step() {
-        block_on(cases::sweep::<MemoryStore>("compact_sweep", Method::Compact));
+        block_on(cases::sweep::<MemoryStore>(
+            &open(&MemoryRoot::new()),
+            "compact_sweep",
+            Method::Compact,
+        ));
     }
 
     /// # scenario
     #[test]
     fn a_random_walk_with_faults_matches_the_model() {
-        block_on(cases::walk::<MemoryStore>("model", 300, 80, tear_log));
+        let root = MemoryRoot::new();
+        let tear = async |identifier| tear_log(&root, identifier).await;
+        block_on(cases::walk::<MemoryStore>(&open(&root), "model", 300, 80, tear));
     }
 
     /// # recorded behavior
     #[test]
     fn compact_rewrites_an_untouched_snapshot_in_full() {
-        block_on(cases::pin_compact_rewrite::<MemoryStore>("untouched"));
+        block_on(cases::pin_compact_rewrite::<MemoryStore>(&open(&MemoryRoot::new()), "untouched"));
     }
 
     /// # names
     #[test]
     fn the_versions_of_a_store_are_listed_while_one_is_open() {
-        block_on(cases::list_versions::<MemoryStore>("versions"));
+        let root = MemoryRoot::new();
+        let versions = async |identifier: Identifier| {
+            FilePath::new(identifier.name, identifier.version, File::Snapshot)
+                .map(|path| root.list(&path))
+        };
+        block_on(cases::list_versions::<MemoryStore>(&open(&root), &versions, "versions"));
+    }
+
+    #[test]
+    fn a_store_is_found_by_the_major_and_minor_of_its_version() {
+        let root = MemoryRoot::new();
+        let handles = async |name, version| MemoryStore::handles(&root, name, version);
+        block_on(cases::find_version::<MemoryStore>(&open(&root), &handles, "found"));
     }
 
     #[test]
     fn a_file_name_gives_the_version_only_for_its_own_store() {
         let version = Version([12, 0, 0]);
-        assert_eq!(Identifier::version_in("calendar", "calendar.00000c.snap"), Some(version));
-        assert_eq!(Identifier::version_in("calendar", "calendar.00000c.log"), Some(version));
-        assert_eq!(Identifier::version_in("calendar", "calendar_2.00000c.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar"), None);
-        assert_eq!(Identifier::version_in("calendar", "investigators.00000c.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar.0.5.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar.0000c.snap"), None);
-        assert_eq!(Identifier::version_in("calendar", "calendar.000000c.snap"), None);
         let identifier = Identifier { name: "calendar", version };
-        assert_eq!(
-            Identifier::version_in(identifier.name, &identifier.file("snap")),
-            Some(identifier.version)
-        );
+        let path = FilePath::new(identifier.name, identifier.version, File::Snapshot).unwrap();
+        let list = |names: &[&str]| {
+            path.versions(names.iter().filter_map(|name| FilePath::split('.', name)))
+        };
+        assert_eq!(path.join('.'), "calendar.00000c.snap");
+        assert_eq!(list(&["calendar.00000c.snap"]), [version]);
+        assert!(list(&["calendar.00000c.log"]).is_empty());
+        assert!(list(&["calendar_2.00000c.snap"]).is_empty());
+        assert!(list(&["calendar.snap"]).is_empty());
+        assert!(list(&["calendar"]).is_empty());
+        assert!(list(&["investigators.00000c.snap"]).is_empty());
+        assert!(list(&["calendar.0.5.snap"]).is_empty());
+        assert!(list(&["calendar.0000c.snap"]).is_empty());
+        assert!(list(&["calendar.000000c.snap"]).is_empty());
+        assert!(list(&["calendar.00000c.mem"]).is_empty());
+    }
+
+    #[test]
+    fn a_path_joins_and_splits_on_either_separator() {
+        let nested = Identifier { name: "user/42/calendar", version: Version([1, 0, 0]) };
+        let path = FilePath::new(nested.name, nested.version, File::Log).unwrap();
+        assert_eq!(stringify(&path), "user/42/calendar.000001.log");
+        assert_eq!(parse::<FilePath>(b"user/42/calendar.000001.log"), Some(path));
+        assert_eq!(path.join('.'), "user.42.calendar.000001.log");
+        assert_eq!(FilePath::split('.', "user.42.calendar.000001.log"), Some(path));
+        assert_eq!(FilePath::split('.', "user/42.calendar.000001.log"), None);
+        let longest = "a".repeat(NAME_LENGTH_MAX);
+        let path = FilePath::new(&longest, Version([1, 0, 0]), File::Snapshot).unwrap();
+        assert_eq!(path.join('.').len(), PATH_LENGTH_MAX);
+        assert_eq!(FilePath::split('.', &path.join('.')), Some(path));
+        for name in ["", "/a", "a/", "a//b", ".", "..", "a/../b", "a.b", "a b", &(longest + "a")] {
+            assert!(matches!(
+                FilePath::new(name, Version([1, 0, 0]), File::Log),
+                Err(FileStoreError::InvalidName(_))
+            ));
+        }
     }
 }
