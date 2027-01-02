@@ -472,14 +472,14 @@ mod simulation {
         merge: Merge,
         mut edit: impl FnMut(&mut Rng, usize, Identifier, Option<&[u8]>) -> Option<Vec<u8>>,
     ) -> View {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let mut rng = Rng::new(seed);
         let store_identifier = file_store::Identifier {
             name:    Box::leak(format!("user/1/replicas_{devices}_{loss}_{seed}").into_boxed_str()),
             version: VERSION,
         };
         let mut collection = Collection::new(
-            MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+            MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -510,10 +510,14 @@ mod simulation {
             if rng.chance(5) {
                 collection.save().unwrap();
                 collection = Collection::new(
-                    MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
-                        .1
-                        .and_then(MemoryStore::new)
-                        .unwrap(),
+                    MemoryStore::handles(
+                        &root_path,
+                        store_identifier.name,
+                        store_identifier.version,
+                    )
+                    .1
+                    .and_then(MemoryStore::new)
+                    .unwrap(),
                 )
                 .unwrap();
             }

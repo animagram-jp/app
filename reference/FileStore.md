@@ -111,8 +111,8 @@ pub struct MemoryStore {
 
 | 実装 | 条件 | ルート | ファイル単位の関数 | store単位の関数 | 使う場所 |
 |-|-|-|-|-|-|
-| `OpfsStore` | feature `file_store`かつ`target_arch = "wasm32"`(`host::opfs_store`) | `FileSystemDirectoryHandle`。`host::serve`がローカル変数(`Option`)として持つ。`opfs_store::handles`が、空なら`directory`(`getDirectory`)で取って入れ、取れたあとは入れ替えない。取れなかった時は、次に開く時にもう1度取りに行く | `open(root, path)`、`list(root, path)`(非同期、非公開) | `OpfsStore::handles`(非同期、非公開) | ブラウザのdedicated worker agent。`host::Store`は、feature `file_store`が有効な`wasm32`でテストでないとき`OpfsStore` |
-| `FsStore` | feature `server`かつ`cfg(unix)`(`server::host::fs_store`) | `server::host`の非公開の`ROOT`(`OnceLock<Box<Path>>`)。`host::root(path)`が1度だけ入れる | `open(path)`、`list(path)`(同期、非公開) | `FsStore::handles`(同期) | サーバー。`Handler`は`server::Handles`(関数の型)として`FsStore::handles`を持つ |
+| `OpfsStore` | feature `file_store`かつ`target_arch = "wasm32"`(`host::opfs_store`) | `FileSystemDirectoryHandle`。`host::serve`がローカル変数(`Option`)として持つ。`opfs_store::handles`が、空なら`root_path`(`getDirectory`)で取って入れ、取れたあとは入れ替えない。取れなかった時は、次に開く時にもう1度取りに行く | `open(root_path, path)`、`list(root_path, path)`(非同期、非公開) | `OpfsStore::handles`(非同期、非公開) | ブラウザのdedicated worker agent。`host::Store`は、feature `file_store`が有効な`wasm32`でテストでないとき`OpfsStore` |
+| `FsStore` | feature `server`かつ`cfg(unix)`(`server::host::fs_store`) | `server::host`の非公開の`ROOT`(`OnceLock<Box<Path>>`)。`host::set_root(path)`が1度だけ入れる | `open(path)`、`list(path)`(同期、非公開) | `FsStore::handles`(同期) | サーバー。`Handler`は`server::Handles`(関数の型)として`FsStore::handles`を持つ |
 | `MemoryStore` | 常に | `MemoryRoot`。呼ぶ側が作って渡す | `MemoryRoot::{open, list}` | `MemoryStore::handles` | `host::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
 
 | 実装 | `user/42/calendar`、版`000001`、`File::Log`の解決 |
@@ -234,7 +234,7 @@ whatwg/fs specによれば、`FileSystemSyncAccessHandle`系メソッドが投�
 - host.jsは`navigator.locks`を使う。`Occupancy`は共有モードで取得してページが終わるまで持ち、`Vacancy`は排他モードで取得できた時に`Event::Vacancy`を書いて手放す。`Vacancy`を出したページは、同じ名前の`Occupancy`をやめる。`navigator.locks`が無い時(secure contextでない時)は何もせず、`Event::Vacancy`は届かない。
 - `InvalidState`が`close()`後の経路で発生する場合は、close済みhandleへの誤操作というプログラムバグを疑う(テスト: `a_reopened_store_inherits_the_pending_diff_of_a_closed_one`)。
 
-| `FileStoreError`バリアント | OPFS実装(`classify` / `classify_get_file_handle`) | Fs実装(`classify_io` / `locate`) | 共通ロジック |
+| `FileStoreError`バリアント | OPFS実装(`classify` / `classify_get_file_handle`) | Fs実装(`classify` / `locate`) | 共通ロジック |
 |-|-|-|-|
 | `InvalidState` | `InvalidStateError`(close済み、または変更処理そのものの原因不明な失敗の両方を含む) | 出さない(`FsStore::close`は何もしない) | |
 | `QuotaExceeded` | `QuotaExceededError` | `ErrorKind::StorageFull` / `ErrorKind::QuotaExceeded` | |
@@ -253,7 +253,7 @@ whatwg/fs specによれば、`FileSystemSyncAccessHandle`系メソッドが投�
 |-|-|-|-|
 | `LogRecord::from_bytes` | checksum不一致/op不明/buffer不足 | `None`を返すのみ(副作用なし) | 呼び出し元(`apply_log`)が該当レコード以降を無視する。エラー原因の区別は不要(壊れている＝無視、の一択) |
 | `apply_log` / `build_memory` | (呼び出し先の`from_bytes`が`None`を返した時点で走査終了) | `memory`はそこまでの適用結果を保持(部分適用は許容される設計) | 対処不要。仕様通りの動作 |
-| `directory` / `OpfsStore::handles` | `WorkerGlobalScope`取得失敗/`getDirectory`失敗/`list`失敗/`open`(snapshot・log)失敗 | `Err(FileStoreError)`を呼び出し元に返す。`Handle`の組は未生成 | `Handler::ready`は渡されたエラーを`startup`に積んでstore無しで起動する。`InvalidState` / `NoModificationAllowed`なら`event::store::startup`が`Event::StoreLost`を出し、上記の開き直しに入る |
+| `root_path` / `OpfsStore::handles` | `WorkerGlobalScope`取得失敗/`getDirectory`失敗/`list`失敗/`open`(snapshot・log)失敗 | `Err(FileStoreError)`を呼び出し元に返す。`Handle`の組は未生成 | `Handler::ready`は渡されたエラーを`startup`に積んでstore無しで起動する。`InvalidState` / `NoModificationAllowed`なら`event::store::startup`が`Event::StoreLost`を出し、上記の開き直しに入る |
 | `FileStore::new` | `read_all`(snapshot・log)失敗 | `Err(FileStoreError)`を呼び出し元に返す。ハンドルは受け取り済みで、indexは未構築 | `open`と同じ(`event::store::open`が両方をまとめて呼ぶ) |
 | `FileStore::save` | `size`失敗/修復`truncate`失敗/`append`(write失敗/flush失敗)/物理サイズ<`log_end`(単一writer前提の破れ) | `unsaved` / `deleted`はclearされず、`log_end`も進まない。logの`log_end`以降にtornバイトが残りうるが、そこは確定領域外で、次回saveの修復で切除される(open時のreplayも無視する) | `Err`を受けたcallerは、再度`save()`を呼び直せる(冪等)。ブラウザ側は`event::store::failed`で`Command::Error`を出し、`InvalidState` / `NoModificationAllowed`なら開き直す。torn残留の後ろに追記して確定データが読めなくなる事故は、`log_end`への修復により構造的に起きない |
 | `FileStore::discard` | `read_all`(snapshot・log)失敗/物理サイズ<`log_end` | `memory` / `unsaved` / `deleted`は失敗前のまま(途中で`memory`への代入をしない)。ディスクには書かないので、ディスクの状態にも影響しない | 原因を見て、再度`discard()`を呼び直せる |
@@ -289,7 +289,7 @@ whatwg/fs specによれば、`FileSystemSyncAccessHandle`系メソッドが投�
 | `flush(file) -> Result<(), E>` | `flush` | `sync_data`(fdatasync) | fdatasyncはappendによるサイズ変化も永続化対象に含む(POSIX定義)のでlog追記に十分 |
 | `truncate(file, size: u32) -> Result<(), E>` | `truncate_with_u32` | `set_len` | |
 | `close()` | `close`(spec上例外なし) | 何もしない。ファイルは`FsStore`のdropで閉じる | 「closeはfsyncしない」原則の下、flush済みならcloseのエラーは無視できる |
-| `open`(trait外のファイル取得) | `open(root, path)`: `getFileHandle`(`create: true`) + `createSyncAccessHandle`(非同期、排他ロック内蔵) | `open(path)`: `locate`で`ROOT`の下のパスを作り、親ディレクトリを`create_dir_all`で作り、`OpenOptions`(read、write、create)で開く(同期) | 共通化していない |
+| `open`(trait外のファイル取得) | `open(root_path, path)`: `getFileHandle`(`create: true`) + `createSyncAccessHandle`(非同期、排他ロック内蔵) | `open(path)`: `locate`で`ROOT`の下のパスを作り、親ディレクトリを`create_dir_all`で作り、`OpenOptions`(read、write、create)で開く(同期) | 共通化していない |
 
 パスは`<ROOT>/<name>.<version>.{snap|log}`。`name`は`/`区切りの入れ子を許す(`user/42/calendar`は`<ROOT>/user/42/calendar.<version>.log`)。名前の検査は`FilePath::new`が行う。`ROOT`は`host::root(path)`が`create_dir_all`と`canonicalize`のあと1度だけ入れ、2度目は`InvalidState`を返す。`ROOT`が入る前の`open`と`list`も`InvalidState`を返す。
 
@@ -455,7 +455,7 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | Test | Target |
 |-|-|
 | `a_reopened_store_inherits_the_pending_diff_of_a_closed_one` | close済みのstoreは`InvalidState`で失敗し、再オープンしたstoreが未保存の差分を引き継いでsaveできる |
-| `handles_take_the_root_once_and_keep_it` | `handles`は空のルートを`directory`で取って入れ、2度目は同じルートを使う |
+| `handles_take_the_root_once_and_keep_it` | `handles`は空のルートを`root_path`で取って入れ、2度目は同じルートを使う |
 
 ## Fs integration tests
 
@@ -464,6 +464,6 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 | Test | Target |
 |-|-|
 | `open_accepts_nested_names` | `user/42/calendar`のような入れ子の名前は下位ディレクトリに保存して読み戻せる |
-| `root_is_set_once` | `root`の2度目は`InvalidState`で、`ROOT`は入れ替わらない |
+| `root_is_set_once` | `set_root`の2度目は`InvalidState`で、`ROOT`は入れ替わらない |
 | `versions_list_the_files_beside_a_nested_name` | `list`は、入れ子の名前のあるディレクトリから、その名前の版だけを昇順で返す。ディレクトリが無ければ空 |
 | `a_reopened_store_replays_the_log_and_cuts_a_torn_tail` | compactとsaveを経たstoreのlog末尾にtorn断片を足して開き直すと、確定済みのレコードが読め、次のsaveがtorn断片を切ってから追記する |

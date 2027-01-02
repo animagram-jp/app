@@ -26,9 +26,9 @@ use std::thread_local;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 use crate::Version;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-use crate::file_store::{FileStore, FileStoreError};
+use crate::file_store::Opened;
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
-use crate::file_store::{MemoryFile, MemoryRoot, MemoryStore};
+use crate::file_store::{MemoryRoot, MemoryStore};
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 #[derive(Clone, Debug, PartialEq)]
@@ -57,12 +57,7 @@ pub fn authorize(principal: &Principal, action: Action, resource: &Resource) -> 
 }
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-pub type Handles<S> =
-    fn(
-        &str,
-        Version,
-    )
-        -> (Version, Result<(<S as FileStore>::Handle, <S as FileStore>::Handle), FileStoreError>);
+pub type Handles<S> = fn(&str, Version) -> (Version, Opened<S>);
 
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 thread_local! {
@@ -70,9 +65,6 @@ thread_local! {
 }
 
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
-pub(crate) fn handles(
-    name: &str,
-    version: Version,
-) -> (Version, Result<(MemoryFile, MemoryFile), FileStoreError>) {
-    MEMORY.with(|root| MemoryStore::handles(root, name, version))
+pub(crate) fn handles(name: &str, version: Version) -> (Version, Opened<MemoryStore>) {
+    MEMORY.with(|root_path| MemoryStore::handles(root_path, name, version))
 }

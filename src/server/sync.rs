@@ -510,9 +510,9 @@ mod collection_tests {
 
     #[test]
     fn push_assigns_versions_and_reports_conflicts() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let mut collection = Collection::new(
-            MemoryStore::handles(&root, "user/1/push", VERSION)
+            MemoryStore::handles(&root_path, "user/1/push", VERSION)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -556,9 +556,9 @@ mod collection_tests {
 
     #[test]
     fn push_rejects_an_oversized_ciphertext() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let mut collection = Collection::new(
-            MemoryStore::handles(&root, "user/1/limits", VERSION)
+            MemoryStore::handles(&root_path, "user/1/limits", VERSION)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -579,9 +579,9 @@ mod collection_tests {
 
     #[test]
     fn push_answers_the_leading_entries_up_to_the_size_limit() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let mut collection = Collection::new(
-            MemoryStore::handles(&root, "user/1/outcomes", VERSION)
+            MemoryStore::handles(&root_path, "user/1/outcomes", VERSION)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -603,9 +603,9 @@ mod collection_tests {
 
     #[test]
     fn the_largest_record_is_within_the_size_limit_in_each_direction() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let mut collection = Collection::new(
-            MemoryStore::handles(&root, "user/1/largest", VERSION)
+            MemoryStore::handles(&root_path, "user/1/largest", VERSION)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -629,9 +629,9 @@ mod collection_tests {
 
     #[test]
     fn pull_returns_records_in_version_order_up_to_the_size_limit() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let mut collection = Collection::new(
-            MemoryStore::handles(&root, "user/1/pull", VERSION)
+            MemoryStore::handles(&root_path, "user/1/pull", VERSION)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -661,11 +661,11 @@ mod collection_tests {
 
     #[test]
     fn a_reopened_collection_keeps_records_and_rejects_corrupt_ones() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let store_identifier =
             file_store::Identifier { name: "user/1/reopen", version: VERSION };
         let mut collection = Collection::new(
-            MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+            MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -676,7 +676,7 @@ mod collection_tests {
         collection.save().unwrap();
 
         let reopened = Collection::new(
-            MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+            MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -687,7 +687,7 @@ mod collection_tests {
         assert_eq!(reopened.pull(1, usize::MAX).0.len(), 1);
 
         let mut store =
-            MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+            MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap();
@@ -695,7 +695,7 @@ mod collection_tests {
         store.save().unwrap();
         assert_eq!(
             Collection::new(
-                MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+                MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
                     .1
                     .and_then(MemoryStore::new)
                     .unwrap()
@@ -705,7 +705,7 @@ mod collection_tests {
         );
 
         let mut store =
-            MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+            MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap();
@@ -723,7 +723,7 @@ mod collection_tests {
         store.save().unwrap();
         assert_eq!(
             Collection::new(
-                MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+                MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
                     .1
                     .and_then(MemoryStore::new)
                     .unwrap()
@@ -735,7 +735,7 @@ mod collection_tests {
 
     #[test]
     fn two_devices_converge() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         for seed in 0..60 {
             let mut rng = Rng::new(seed);
             let store_identifier = file_store::Identifier {
@@ -743,7 +743,7 @@ mod collection_tests {
                 version: VERSION,
             };
             let mut collection = Collection::new(
-                MemoryStore::handles(&root, store_identifier.name, store_identifier.version)
+                MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
                     .1
                     .and_then(MemoryStore::new)
                     .unwrap(),
@@ -813,7 +813,7 @@ mod collection_tests {
                     collection.save().unwrap();
                     collection = Collection::new(
                         MemoryStore::handles(
-                            &root,
+                            &root_path,
                             store_identifier.name,
                             store_identifier.version,
                         )

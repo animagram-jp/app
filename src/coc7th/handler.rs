@@ -15,10 +15,10 @@ use crate::{
         page::{Dialog, Header, INVESTIGATOR_OPTIONS, MainSection, Page},
     },
     event::{
-        self, Event, FileEvent, Handler as _, Keyring, Opened, file,
+        self, Event, FileEvent, Handler as _, Keyring, file,
         store::{self, Persistence},
     },
-    file_store::{self, FileStore},
+    file_store::{self, FileStore, Opened},
     host::{Attribute, Command, ElementEvent, EventType},
     object::{self, Form, Identifier, List, Preservation, Record, Toast, ToastPart},
 };
@@ -477,7 +477,7 @@ mod handler_tests {
 
     #[test]
     fn a_store_of_another_patch_version_is_opened_and_occupied() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let [patch, minor, major] = CHARACTER_STORE_IDENTIFIER.version.0;
         let version = Version([patch.wrapping_add(1), minor, major]);
         let found = file_store::Identifier { version, ..CHARACTER_STORE_IDENTIFIER };
@@ -486,17 +486,17 @@ mod handler_tests {
             ..found
         };
         for identifier in [found, apart] {
-            MemoryStore::handles(&root, identifier.name, identifier.version).1.unwrap();
+            MemoryStore::handles(&root_path, identifier.name, identifier.version).1.unwrap();
         }
-        let mut handler = ready(&root);
+        let mut handler = ready(&root_path);
         let (_, commands) = handler.initial_draw();
         assert_eq!(commands[0], store::occupancy(found));
     }
 
     #[test]
     fn the_initial_draw_tags_the_language_and_reveals_the_body() {
-        let root = MemoryRoot::new();
-        let mut handler = ready(&root);
+        let root_path = MemoryRoot::new();
+        let mut handler = ready(&root_path);
         let (events, commands) = handler.initial_draw();
         assert!(
             matches!(events.as_slice(), [Event::StoreAttached(identifier)] if identifier.name == CHARACTER_STORE_IDENTIFIER.name)
@@ -560,8 +560,8 @@ mod handler_tests {
 
     #[test]
     fn choosing_a_language_tags_the_document() {
-        let root = MemoryRoot::new();
-        let mut handler = ready(&root);
+        let root_path = MemoryRoot::new();
+        let mut handler = ready(&root_path);
         let english = Language::En(En::Gb);
         let commands = process_element(
             &mut handler,
@@ -594,8 +594,8 @@ mod handler_tests {
 
     #[test]
     fn other_targets_and_events_change_nothing() {
-        let root = MemoryRoot::new();
-        let mut handler = ready(&root);
+        let root_path = MemoryRoot::new();
+        let mut handler = ready(&root_path);
         assert!(
             process_element(&mut handler, EventType::Click, Page::Sheet.to_dom(), "").1.is_empty()
         );
@@ -622,9 +622,9 @@ mod handler_tests {
         read(handler, SAMPLE)
     }
 
-    fn ready(root: &MemoryRoot) -> Handler<MemoryStore> {
+    fn ready(root_path: &MemoryRoot) -> Handler<MemoryStore> {
         let (version, opened) = MemoryStore::handles(
-            root,
+            root_path,
             CHARACTER_STORE_IDENTIFIER.name,
             CHARACTER_STORE_IDENTIFIER.version,
         );
@@ -902,8 +902,8 @@ mod handler_tests {
 
     #[test]
     fn closing_the_handler_releases_the_store() {
-        let root = MemoryRoot::new();
-        let mut handler = ready(&root);
+        let root_path = MemoryRoot::new();
+        let mut handler = ready(&root_path);
         assert!(handler.save().0.is_empty());
         assert!(handler.close().is_empty());
         let (events, commands) = handler.save();
@@ -919,8 +919,8 @@ mod handler_tests {
     }
     #[test]
     fn a_store_attached_again_lists_its_saved_investigators() {
-        let root = MemoryRoot::new();
-        let mut handler = ready(&root);
+        let root_path = MemoryRoot::new();
+        let mut handler = ready(&root_path);
         read_sample(&mut handler);
         process_element(
             &mut handler,
@@ -929,7 +929,7 @@ mod handler_tests {
             "",
         );
         let disk = MemoryStore::handles(
-            &root,
+            &root_path,
             CHARACTER_STORE_IDENTIFIER.name,
             CHARACTER_STORE_IDENTIFIER.version,
         )
@@ -945,11 +945,11 @@ mod handler_tests {
 
     #[test]
     fn a_lost_store_is_replaced_and_the_pending_change_survives() {
-        let root = MemoryRoot::new();
-        let mut handler = ready(&root);
+        let root_path = MemoryRoot::new();
+        let mut handler = ready(&root_path);
         handler.investigators.as_mut().unwrap().set(1, b"kept".to_vec());
         let disk = MemoryStore::handles(
-            &root,
+            &root_path,
             CHARACTER_STORE_IDENTIFIER.name,
             CHARACTER_STORE_IDENTIFIER.version,
         )
@@ -978,12 +978,12 @@ mod handler_tests {
     }
 
     fn walk(seed: u64) {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let preservation = Preservation::<{ Header::Preservation.number()[0] }>::to_dom();
         let mut rng = Rng::new(seed);
-        let mut handler = ready(&root);
+        let mut handler = ready(&root_path);
         let disk = MemoryStore::handles(
-            &root,
+            &root_path,
             CHARACTER_STORE_IDENTIFIER.name,
             CHARACTER_STORE_IDENTIFIER.version,
         )
@@ -1071,7 +1071,7 @@ mod handler_tests {
 
     #[test]
     fn the_keyring_follows_the_dialog_the_form_and_the_session_responses() {
-        let memory = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let (email, password) = ("a@example.jp", "passphrase");
         let stretch = credential::stretch(email, password).unwrap();
         let wrap_key = credential::wrap_key(&stretch);
@@ -1101,7 +1101,7 @@ mod handler_tests {
             [(200, accepted.clone(), true), (200, vec![1, 2, 3], false), (401, vec![], false)];
         for seed in 0..8 {
             let mut rng = Rng::new(seed);
-            let mut handler = ready(&memory);
+            let mut handler = ready(&root_path);
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
             for &authentication in Authentication::list() {
                 dom.push((
@@ -1311,7 +1311,7 @@ mod handler_tests {
 
     #[test]
     fn a_password_activates_and_a_passkey_wraps_its_root_for_a_later_login() {
-        let memory = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let identity = vec![5u8; 16];
         let output = [6u8; credential::KEY_LENGTH];
         let stretch = credential::extract(&output);
@@ -1339,7 +1339,7 @@ mod handler_tests {
             vault::wrap_root(wrap_key, root).unwrap().encode(&mut body);
             body
         };
-        let new_handler = || ready(&memory);
+        let new_handler = || ready(&root_path);
 
         let mut handler = new_handler();
         let commands = submit(&mut handler, "create=on&email=a%40example.jp");

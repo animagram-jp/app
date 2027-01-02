@@ -834,6 +834,8 @@ pub trait FileStore: Sized {
     }
 }
 
+pub type Opened<S> = Result<(<S as FileStore>::Handle, <S as FileStore>::Handle), FileStoreError>;
+
 struct MemoryFileState {
     bytes: Vec<u8>,
 }
@@ -857,14 +859,14 @@ impl Clone for MemoryFile {
 ///
 /// ```
 /// # use app::{VERSION, file_store::{FileStore, MemoryRoot, MemoryStore}};
-/// let root = MemoryRoot::new();
-/// let open = |root: &MemoryRoot| {
-///     MemoryStore::handles(root, "tenant", VERSION).1.and_then(MemoryStore::new).unwrap()
+/// let root_path = MemoryRoot::new();
+/// let open = |root_path: &MemoryRoot| {
+///     MemoryStore::handles(root_path, "tenant", VERSION).1.and_then(MemoryStore::new).unwrap()
 /// };
-/// let mut store = open(&root);
+/// let mut store = open(&root_path);
 /// store.set(1, b"a".to_vec());
 /// store.save().unwrap();
-/// assert_eq!(open(&root.clone()).get(1), Some(&b"a"[..]));
+/// assert_eq!(open(&root_path.clone()).get(1), Some(&b"a"[..]));
 /// assert_eq!(open(&MemoryRoot::new()).get(1), None);
 /// ```
 #[derive(Clone)]
@@ -898,29 +900,29 @@ impl MemoryStore {
     ///
     /// ```
     /// # use app::{Version, file_store::{File, FilePath, MemoryRoot, MemoryStore}};
-    /// let root = MemoryRoot::new();
+    /// let root_path = MemoryRoot::new();
     /// for patch in [3, 5] {
-    ///     root.open(&FilePath::new("tenant", Version([patch, 1, 0]), File::Snapshot).unwrap());
+    ///     root_path.open(&FilePath::new("tenant", Version([patch, 1, 0]), File::Snapshot).unwrap());
     /// }
-    /// assert_eq!(MemoryStore::handles(&root, "tenant", Version([0, 1, 0])).0, Version([5, 1, 0]));
-    /// assert_eq!(MemoryStore::handles(&root, "tenant", Version([0, 2, 0])).0, Version([0, 2, 0]));
+    /// assert_eq!(MemoryStore::handles(&root_path, "tenant", Version([0, 1, 0])).0, Version([5, 1, 0]));
+    /// assert_eq!(MemoryStore::handles(&root_path, "tenant", Version([0, 2, 0])).0, Version([0, 2, 0]));
     /// ```
     pub fn handles(
-        root: &MemoryRoot,
+        root_path: &MemoryRoot,
         name: &str,
         version: Version,
-    ) -> (Version, Result<(MemoryFile, MemoryFile), FileStoreError>) {
+    ) -> (Version, Opened<Self>) {
         let found = match FilePath::new(name, version, File::Snapshot) {
-            Ok(path) => version.find(&root.list(&path)),
+            Ok(path) => version.find(&root_path.list(&path)),
             Err(error) => return (version, Err(error)),
         };
         let opened = FilePath::new(name, found, File::Snapshot).and_then(|snapshot| {
-            Ok((root.open(&snapshot), root.open(&FilePath::new(name, found, File::Log)?)))
+            Ok((root_path.open(&snapshot), root_path.open(&FilePath::new(name, found, File::Log)?)))
         });
         (found, opened)
     }
 
-    fn select(&self, file: File) -> &MemoryFile {
+    fn handle(&self, file: File) -> &MemoryFile {
         match file {
             File::Snapshot => &self.snapshot,
             File::Log => &self.log,
@@ -928,7 +930,7 @@ impl MemoryStore {
     }
 
     fn ensure_open(&self, file: File) -> Result<(), FileStoreError> {
-        if self.select(file).1.get() {
+        if self.handle(file).1.get() {
             return Err(FileStoreError::InvalidState(String::from("closed")));
         }
         Ok(())
@@ -952,12 +954,12 @@ impl FileStore for MemoryStore {
 
     fn size(&self, file: File) -> Result<u32, FileStoreError> {
         self.ensure_open(file)?;
-        Ok(self.select(file).0.borrow().bytes.len() as u32)
+        Ok(self.handle(file).0.borrow().bytes.len() as u32)
     }
 
     fn read_at(&self, file: File, buffer: &mut [u8], at: u32) -> Result<usize, FileStoreError> {
         self.ensure_open(file)?;
-        let state = self.select(file).0.borrow();
+        let state = self.handle(file).0.borrow();
         let start = (at as usize).min(state.bytes.len());
         let count = buffer.len().min(state.bytes.len() - start);
         buffer[..count].copy_from_slice(&state.bytes[start..start + count]);
@@ -966,7 +968,7 @@ impl FileStore for MemoryStore {
 
     fn write_at(&self, file: File, data: &[u8], at: u32) -> Result<usize, FileStoreError> {
         self.ensure_open(file)?;
-        let mut state = self.select(file).0.borrow_mut();
+        let mut state = self.handle(file).0.borrow_mut();
         let end = at as usize + data.len();
         if state.bytes.len() < end {
             state.bytes.resize(end, 0);
@@ -981,7 +983,7 @@ impl FileStore for MemoryStore {
 
     fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError> {
         self.ensure_open(file)?;
-        self.select(file).0.borrow_mut().bytes.resize(size as usize, 0);
+        self.handle(file).0.borrow_mut().bytes.resize(size as usize, 0);
         Ok(())
     }
 
@@ -1135,7 +1137,7 @@ pub mod cases {
     }
 
     async fn build<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         identifier: Identifier,
     ) -> Result<S, FileStoreError> {
         open(identifier).await.and_then(S::new)
@@ -1233,7 +1235,7 @@ pub mod cases {
     /// # i/o helpers and the single-writer premise
     /// `read_all` / `append` must loop on short reads and writes.
     pub async fn trickle_io<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         name: &str,
     ) {
         let identifier = derive_identifier(name, 0);
@@ -1253,10 +1255,7 @@ pub mod cases {
 
     /// A read or write that reports no progress ends in `Unknown`, never in
     /// a loop, and leaves RAM and the pending diff alone.
-    pub async fn stall_io<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
-        name: &str,
-    ) {
+    pub async fn stall_io<S: FileStore>(open: &impl AsyncFn(Identifier) -> Opened<S>, name: &str) {
         let identifier = derive_identifier(name, 0);
         let (mut store, layout) = arrange::<S>(open, identifier, false).await;
         store.stall.set(true);
@@ -1279,7 +1278,7 @@ pub mod cases {
     /// method reports that and none of them repairs it by extending the file
     /// (which would zero-fill) or by writing anything else.
     pub async fn shrink_log<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         name: &str,
     ) {
         let (mut store, layout) = arrange::<S>(open, derive_identifier(name, 0), false).await;
@@ -1369,7 +1368,7 @@ pub mod cases {
     }
 
     async fn arrange<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         identifier: Identifier,
         ghost: bool,
     ) -> (FaultInjector<S>, Layout) {
@@ -1437,7 +1436,7 @@ pub mod cases {
     }
 
     async fn verify<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         identifier: Identifier,
         method: Method,
         site: (usize, Hit),
@@ -1525,7 +1524,7 @@ pub mod cases {
     /// `save` and `compact` run twice: once from a clean log, once with an
     /// unconfirmed batch lying past `log_end`, which they must cut off.
     pub async fn sweep<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         name: &str,
         method: Method,
     ) {
@@ -1607,7 +1606,7 @@ pub mod cases {
     }
 
     pub async fn walk<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         name: &str,
         seeds: u64,
         steps: usize,
@@ -1726,7 +1725,7 @@ pub mod cases {
 
     /// # recorded behavior
     pub async fn list_versions<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         versions: &impl AsyncFn(Identifier) -> Result<Vec<Version>, FileStoreError>,
         name: &'static str,
     ) {
@@ -1745,11 +1744,8 @@ pub mod cases {
     }
 
     pub async fn find_version<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
-        handles: &impl AsyncFn(
-            &'static str,
-            Version,
-        ) -> (Version, Result<(S::Handle, S::Handle), FileStoreError>),
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
+        handles: &impl AsyncFn(&'static str, Version) -> (Version, Opened<S>),
         name: &'static str,
     ) {
         let identifiers = [[3, 1, 0], [5, 1, 0], [4, 2, 0]]
@@ -1774,7 +1770,7 @@ pub mod cases {
     /// `compact` has no delta path, so a snapshot nobody touched is still
     /// truncated and rewritten in full.
     pub async fn pin_compact_rewrite<S: FileStore>(
-        open: &impl AsyncFn(Identifier) -> Result<(S::Handle, S::Handle), FileStoreError>,
+        open: &impl AsyncFn(Identifier) -> Opened<S>,
         name: &'static str,
     ) {
         let identifier = derive_identifier(name, 0);
@@ -1855,20 +1851,22 @@ mod memory_tests {
         records.iter().flat_map(|record| record.to_bytes()).collect()
     }
 
-    fn open(
-        root: &MemoryRoot,
-    ) -> impl AsyncFn(Identifier) -> Result<(MemoryFile, MemoryFile), FileStoreError> {
+    fn open(root_path: &MemoryRoot) -> impl AsyncFn(Identifier) -> Opened<MemoryStore> {
         async move |identifier: Identifier| {
             Ok((
-                root.open(&FilePath::new(identifier.name, identifier.version, File::Snapshot)?),
-                root.open(&FilePath::new(identifier.name, identifier.version, File::Log)?),
+                root_path.open(&FilePath::new(
+                    identifier.name,
+                    identifier.version,
+                    File::Snapshot,
+                )?),
+                root_path.open(&FilePath::new(identifier.name, identifier.version, File::Log)?),
             ))
         }
     }
 
-    async fn tear_log(root: &MemoryRoot, identifier: Identifier) {
+    async fn tear_log(root_path: &MemoryRoot, identifier: Identifier) {
         let log =
-            root.open(&FilePath::new(identifier.name, identifier.version, File::Log).unwrap());
+            root_path.open(&FilePath::new(identifier.name, identifier.version, File::Log).unwrap());
         log.0.borrow_mut().bytes.extend_from_slice(&sever_record());
     }
 
@@ -1973,17 +1971,17 @@ mod memory_tests {
 
     #[test]
     fn versions_of_a_store_do_not_share_data() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let first = Identifier { name: "versions", version: Version([1, 0, 0]) };
         let second = Identifier { name: "versions", version: Version([0, 1, 0]) };
-        let mut store = MemoryStore::handles(&root, first.name, first.version)
+        let mut store = MemoryStore::handles(&root_path, first.name, first.version)
             .1
             .and_then(MemoryStore::new)
             .unwrap();
         store.set(1, b"v1".to_vec());
         store.save().unwrap();
         assert!(
-            MemoryStore::handles(&root, second.name, second.version)
+            MemoryStore::handles(&root_path, second.name, second.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap()
@@ -1991,7 +1989,7 @@ mod memory_tests {
                 .is_none()
         );
         assert_eq!(
-            MemoryStore::handles(&root, first.name, first.version)
+            MemoryStore::handles(&root_path, first.name, first.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap()
@@ -2071,9 +2069,9 @@ mod memory_tests {
     /// # scenario
     #[test]
     fn a_random_walk_with_faults_matches_the_model() {
-        let root = MemoryRoot::new();
-        let tear = async |identifier| tear_log(&root, identifier).await;
-        block_on(cases::walk::<MemoryStore>(&open(&root), "model", 300, 80, tear));
+        let root_path = MemoryRoot::new();
+        let tear = async |identifier| tear_log(&root_path, identifier).await;
+        block_on(cases::walk::<MemoryStore>(&open(&root_path), "model", 300, 80, tear));
     }
 
     /// # recorded behavior
@@ -2085,19 +2083,19 @@ mod memory_tests {
     /// # names
     #[test]
     fn the_versions_of_a_store_are_listed_while_one_is_open() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let versions = async |identifier: Identifier| {
             FilePath::new(identifier.name, identifier.version, File::Snapshot)
-                .map(|path| root.list(&path))
+                .map(|path| root_path.list(&path))
         };
-        block_on(cases::list_versions::<MemoryStore>(&open(&root), &versions, "versions"));
+        block_on(cases::list_versions::<MemoryStore>(&open(&root_path), &versions, "versions"));
     }
 
     #[test]
     fn a_store_is_found_by_the_major_and_minor_of_its_version() {
-        let root = MemoryRoot::new();
-        let handles = async |name, version| MemoryStore::handles(&root, name, version);
-        block_on(cases::find_version::<MemoryStore>(&open(&root), &handles, "found"));
+        let root_path = MemoryRoot::new();
+        let handles = async |name, version| MemoryStore::handles(&root_path, name, version);
+        block_on(cases::find_version::<MemoryStore>(&open(&root_path), &handles, "found"));
     }
 
     #[test]

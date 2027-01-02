@@ -15,7 +15,7 @@ use core::{
 use self::gesture::{Gesture, Pointer};
 use crate::{
     ColorScheme,
-    file_store::{self, FileStore, FileStoreError},
+    file_store::{self, FileStore, Opened},
     host::{
         Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
         VisibilityState,
@@ -70,8 +70,6 @@ pub enum FileEvent {
     Part { size: u32, bytes: Vec<u8> },
     Unreadable,
 }
-
-pub type Opened<S> = Result<(<S as FileStore>::Handle, <S as FileStore>::Handle), FileStoreError>;
 
 pub const BODY_SIZE_MAX: usize = u16::MAX as usize;
 
@@ -686,8 +684,8 @@ pub mod store {
 
     use crate::{
         Error,
-        event::{Event, Opened},
-        file_store::{self, FileStore, FileStoreError},
+        event::Event,
+        file_store::{self, FileStore, FileStoreError, Opened},
         host::Command,
         object::{Body, ObjectError, Record},
     };

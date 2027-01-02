@@ -19,11 +19,11 @@ use crate::event::{
 use crate::{
     ColorScheme, Error, FrameError, Input,
     event::{
-        Event, Handler as _, Opened, WindowEvent,
+        Event, Handler as _, WindowEvent,
         gesture::{Pointer, Thresholds, detect_device},
         store,
     },
-    file_store::{self, FileStoreError},
+    file_store::{self, FileStoreError, Opened},
     host::{Command, EventType, PointerButton, QUEUE, RUNNING, Store, VisibilityState},
 };
 

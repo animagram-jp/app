@@ -29,11 +29,11 @@ use crate::{
         page::{Dialog, Header, Page, StepButton, SurfaceList},
     },
     event::{
-        self, Event, FileEvent, Handler as _, Keyring, Opened, file,
+        self, Event, FileEvent, Handler as _, Keyring, file,
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
-    file_store::{self, FileStore},
+    file_store::{self, FileStore, Opened},
     host::{Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit},
     object::{
         self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
@@ -1819,7 +1819,7 @@ mod tests {
 
     #[test]
     fn ready_follows_the_local_date() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let new_millennium = 946_684_800_000;
         for (now, offset, expected) in [
             (new_millennium, 0, (2000, 1, 1)),
@@ -1829,7 +1829,7 @@ mod tests {
             (new_millennium + 900 * 60_000, 540, (2000, 1, 2)),
         ] {
             let (version, opened) =
-                MemoryStore::handles(&root, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version);
+                MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version);
             let handler = Handler::<MemoryStore>::ready(
                 crate::file_store::Identifier { version, ..STORE_IDENTIFIER },
                 opened,
@@ -4476,7 +4476,7 @@ mod tests {
 
     #[test]
     fn a_locked_store_at_startup_is_opened_again_without_fetching() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let mut handler =
             Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         handler
@@ -4489,7 +4489,8 @@ mod tests {
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         assert!(!handler.attached);
 
-        let opened = MemoryStore::handles(&root, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version).1;
+        let opened =
+            MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version).1;
         let (events, commands) = handler.process_opened(opened);
         assert!(
             matches!(events.as_slice(), [Event::StoreAttached(identifier)] if identifier.name == STORE_IDENTIFIER.name)

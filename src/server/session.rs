@@ -440,10 +440,10 @@ mod tests {
 
     #[test]
     fn an_issued_token_authenticates_until_revoked() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let identifier = file_store::Identifier { name: "session", version: VERSION };
         let mut sessions = Session::new(
-            MemoryStore::handles(&root, identifier.name, identifier.version)
+            MemoryStore::handles(&root_path, identifier.name, identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -470,10 +470,10 @@ mod tests {
 
     #[test]
     fn purge_removes_expired_sessions_and_the_rest_survive_reopen() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let identifier = file_store::Identifier { name: "session", version: VERSION };
         let mut sessions = Session::new(
-            MemoryStore::handles(&root, identifier.name, identifier.version)
+            MemoryStore::handles(&root_path, identifier.name, identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -485,7 +485,7 @@ mod tests {
         sessions.save().unwrap();
 
         let mut reopened = Session::new(
-            MemoryStore::handles(&root, identifier.name, identifier.version)
+            MemoryStore::handles(&root_path, identifier.name, identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -532,13 +532,13 @@ mod tests {
 
     #[test]
     fn revoke_user_drops_every_device() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let identifier = file_store::Identifier {
             name:    "session_revoke_user_drops_every_device",
             version: VERSION,
         };
         let mut sessions = Session::new(
-            MemoryStore::handles(&root, identifier.name, identifier.version)
+            MemoryStore::handles(&root_path, identifier.name, identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -555,18 +555,18 @@ mod tests {
 
     #[test]
     fn open_rejects_a_corrupt_record() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let identifier = file_store::Identifier {
             name:    "session_open_rejects_a_corrupt_record",
             version: VERSION,
         };
-        let mut store = MemoryStore::handles(&root, identifier.name, identifier.version)
+        let mut store = MemoryStore::handles(&root_path, identifier.name, identifier.version)
             .1
             .and_then(MemoryStore::new)
             .unwrap();
         store.set(1, alloc::vec![1, 2, 3]);
         store.save().unwrap();
-        let store = MemoryStore::handles(&root, identifier.name, identifier.version)
+        let store = MemoryStore::handles(&root_path, identifier.name, identifier.version)
             .1
             .and_then(MemoryStore::new)
             .unwrap();

@@ -262,7 +262,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 | `FileSystemSyncAccessHandle.read / write` | `FileExt::read_at / write_at` |
 | `flush` | `File::sync_data` |
 | `truncate` | `File::set_len` |
-| `open(root, path)`(非同期、ルートは`host::serve`のローカル変数) | `open(path)`(同期、ルートは`host::root`が1度だけ入れる`ROOT`) |
+| `open(root_path, path)`(非同期、ルートは`host::serve`のローカル変数) | `open(path)`(同期、ルートは`host::set_root`が1度だけ入れる`ROOT`) |
 | `DOMException` 名による分類 | `io::ErrorKind` による分類(`QuotaExceeded` は `StorageFull`) |
 
 | Path | Content |

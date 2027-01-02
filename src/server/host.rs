@@ -282,11 +282,11 @@ mod fs_store {
 
     use crate::{
         Version,
-        file_store::{File, FilePath, FileStore, FileStoreError, Index},
+        file_store::{File, FilePath, FileStore, FileStoreError, Index, Opened},
         parse, stringify,
     };
 
-    fn classify_io(context: &str, error: io::Error) -> FileStoreError {
+    fn classify(context: &str, error: io::Error) -> FileStoreError {
         let message = format!("{}: {}", context, error);
         match error.kind() {
             ErrorKind::NotFound => FileStoreError::NotFound(message),
@@ -306,10 +306,13 @@ mod fs_store {
 
     /// Sets the directory every `FsStore` file lives under, creating it when
     /// absent. It is set once per process: a second call is `InvalidState`.
-    pub fn root(path: &Path) -> Result<(), FileStoreError> {
+    pub fn set_root(path: &Path) -> Result<(), FileStoreError> {
         fs::create_dir_all(path)
-            .and_then(|()| fs::canonicalize(path))
-            .map_err(|e| classify_io(&format!("root {}", path.display()), e))
+            .map_err(|e| classify(&format!("create_dir_all {}", path.display()), e))
+            .and_then(|()| {
+                fs::canonicalize(path)
+                    .map_err(|e| classify(&format!("canonicalize {}", path.display()), e))
+            })
             .and_then(|path| {
                 ROOT.set(path.into_boxed_path())
                     .map_err(|_| FileStoreError::InvalidState(String::from("root is already set")))
@@ -326,7 +329,7 @@ mod fs_store {
     fn open(path: &FilePath) -> Result<OsFile, FileStoreError> {
         let (_, path) = locate(path)?;
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| classify_io("create_dir_all", e))?;
+            fs::create_dir_all(parent).map_err(|e| classify("create_dir_all", e))?;
         }
         OpenOptions::new()
             .read(true)
@@ -334,7 +337,7 @@ mod fs_store {
             .create(true)
             .truncate(false)
             .open(&path)
-            .map_err(|e| classify_io(&format!("open {}", path.display()), e))
+            .map_err(|e| classify(&format!("open {}", path.display()), e))
     }
 
     fn list(path: &FilePath) -> Result<Vec<Version>, FileStoreError> {
@@ -344,7 +347,7 @@ mod fs_store {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => {
-                return Err(classify_io(&format!("read_dir {}", directory.display()), error));
+                return Err(classify(&format!("read_dir {}", directory.display()), error));
             }
         };
         Ok(path.versions(entries.filter_map(|entry| {
@@ -363,10 +366,7 @@ mod fs_store {
         /// the greatest existing version with the major and minor of `version`, or
         /// at `version` itself when there is none. Returns that version with the
         /// handles.
-        pub fn handles(
-            name: &str,
-            version: Version,
-        ) -> (Version, Result<(OsFile, OsFile), FileStoreError>) {
+        pub fn handles(name: &str, version: Version) -> (Version, Opened<Self>) {
             let found =
                 match FilePath::new(name, version, File::Snapshot).and_then(|path| list(&path)) {
                     Ok(versions) => version.find(&versions),
@@ -379,7 +379,7 @@ mod fs_store {
             (found, opened)
         }
 
-        fn select(&self, file: File) -> &OsFile {
+        fn handle(&self, file: File) -> &OsFile {
             match file {
                 File::Snapshot => &self.snapshot,
                 File::Log => &self.log,
@@ -403,26 +403,25 @@ mod fs_store {
         }
 
         fn size(&self, file: File) -> Result<u32, FileStoreError> {
-            let length =
-                self.select(file).metadata().map_err(|e| classify_io("metadata", e))?.len();
+            let length = self.handle(file).metadata().map_err(|e| classify("metadata", e))?.len();
             u32::try_from(length)
                 .map_err(|_| FileStoreError::Unknown(format!("size {length} exceeds u32")))
         }
 
         fn read_at(&self, file: File, buffer: &mut [u8], at: u32) -> Result<usize, FileStoreError> {
-            self.select(file).read_at(buffer, at as u64).map_err(|e| classify_io("read_at", e))
+            self.handle(file).read_at(buffer, at as u64).map_err(|e| classify("read_at", e))
         }
 
         fn write_at(&self, file: File, data: &[u8], at: u32) -> Result<usize, FileStoreError> {
-            self.select(file).write_at(data, at as u64).map_err(|e| classify_io("write_at", e))
+            self.handle(file).write_at(data, at as u64).map_err(|e| classify("write_at", e))
         }
 
         fn flush(&self, file: File) -> Result<(), FileStoreError> {
-            self.select(file).sync_data().map_err(|e| classify_io("sync_data", e))
+            self.handle(file).sync_data().map_err(|e| classify("sync_data", e))
         }
 
         fn truncate(&self, file: File, size: u32) -> Result<(), FileStoreError> {
-            self.select(file).set_len(size as u64).map_err(|e| classify_io("set_len", e))
+            self.handle(file).set_len(size as u64).map_err(|e| classify("set_len", e))
         }
 
         fn close(&self) {}
@@ -443,11 +442,11 @@ mod fs_store {
         };
 
         fn root() -> &'static Path {
-            let _ = super::root(&env::temp_dir().join(format!("app_store_{}", process::id())));
+            let _ = super::set_root(&env::temp_dir().join(format!("app_store_{}", process::id())));
             ROOT.get().unwrap()
         }
 
-        fn open() -> impl AsyncFn(Identifier) -> Result<(OsFile, OsFile), FileStoreError> {
+        fn open() -> impl AsyncFn(Identifier) -> Opened<FsStore> {
             root();
             async |identifier: Identifier| {
                 Ok((
@@ -513,7 +512,7 @@ mod fs_store {
         fn root_is_set_once() {
             let root = root();
             assert!(matches!(
-                super::root(&root.join("fs_root_other")),
+                super::set_root(&root.join("fs_root_other")),
                 Err(FileStoreError::InvalidState(_))
             ));
             assert_eq!(ROOT.get().map(|kept| &**kept), Some(root));
@@ -609,7 +608,7 @@ mod fs_store {
 }
 
 #[cfg(unix)]
-pub use fs_store::{FsStore, root};
+pub use fs_store::{FsStore, set_root};
 
 #[cfg(test)]
 mod tests {

@@ -303,7 +303,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if let Err(error) = host::root(&data_directory) {
+    if let Err(error) = host::set_root(&data_directory) {
         eprintln!("SERVER_DATA_PATH: {error}");
         return ExitCode::from(2);
     }

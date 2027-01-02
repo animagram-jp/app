@@ -398,9 +398,9 @@ mod tests {
     }
 
     fn open(name: &'static str) -> Account<MemoryStore> {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         Account::new(
-            MemoryStore::handles(&root, name, VERSION).1.and_then(MemoryStore::new).unwrap(),
+            MemoryStore::handles(&root_path, name, VERSION).1.and_then(MemoryStore::new).unwrap(),
             PEPPER,
         )
         .unwrap()
@@ -652,12 +652,12 @@ mod tests {
 
     #[test]
     fn accounts_survive_reopen() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let identifier =
             file_store::Identifier { name: "account_accounts_survive_reopen", version: VERSION };
         let key = [1u8; 32];
         let mut accounts = Account::new(
-            MemoryStore::handles(&root, identifier.name, identifier.version)
+            MemoryStore::handles(&root_path, identifier.name, identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -672,7 +672,7 @@ mod tests {
         accounts.save().unwrap();
 
         let mut reopened = Account::new(
-            MemoryStore::handles(&root, identifier.name, identifier.version)
+            MemoryStore::handles(&root_path, identifier.name, identifier.version)
                 .1
                 .and_then(MemoryStore::new)
                 .unwrap(),
@@ -686,18 +686,18 @@ mod tests {
 
     #[test]
     fn open_rejects_a_corrupt_record() {
-        let root = MemoryRoot::new();
+        let root_path = MemoryRoot::new();
         let identifier = file_store::Identifier {
             name:    "account_open_rejects_a_corrupt_record",
             version: VERSION,
         };
-        let mut store = MemoryStore::handles(&root, identifier.name, identifier.version)
+        let mut store = MemoryStore::handles(&root_path, identifier.name, identifier.version)
             .1
             .and_then(MemoryStore::new)
             .unwrap();
         store.set(3, alloc::vec![1]);
         store.save().unwrap();
-        let store = MemoryStore::handles(&root, identifier.name, identifier.version)
+        let store = MemoryStore::handles(&root_path, identifier.name, identifier.version)
             .1
             .and_then(MemoryStore::new)
             .unwrap();
