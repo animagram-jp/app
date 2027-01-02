@@ -134,7 +134,7 @@ pub struct MemoryHandles {
 | 実装 | 条件 | ハンドルの取得 | 使う場所 |
 |-|-|-|-|
 | `OpfsStore` | feature `file_store` | `Mount::open`(非同期) | ブラウザのdedicated worker agent。`app::Store`は、feature `file_store`が有効でテストでないとき`OpfsStore` |
-| `FsStore` | `cfg(unix)` | 同期の固有メソッド`FsStore::open(root, identifier, create)`と`FsStore::versions(root, identifier)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー(`server::Open`経由) |
+| `FsStore` | feature `server`かつ`cfg(unix)` | 同期の固有メソッド`FsStore::open(root, identifier, create)`と`FsStore::versions(root, identifier)`。`Mount`の実装は`cfg(all(test, unix))`だけにあり、rootをスレッドローカルから読む | サーバー(`server::Open`経由) |
 | `MemoryStore` | 常に | `MemoryStore::handles(identifier, create)`と、それを包む`Mount::open` | `app::Store`の残りの場合(feature `file_store`無し、またはテスト)と、サーバーのテスト |
 
 `Mount::names`は、保存先にあるエントリの名前を昇順で返す。`OpfsStore`はOPFSのルートの`keys()`、`FsStore`(テスト)はrootの`read_dir`、`MemoryStore`はテストで保持している名前(テスト以外は空)。`Mount::versions(name)`は、その名前から`Identifier::version_in`で`<name>.<version>.<拡張子>`の`<version>`を`Version`として読み、読めない名前を除いたうえで、重複を除いて昇順で返す。前の版のファイルが残っているかは、これで分かる。どの版を開くかは`Identifier::find`が決める。渡された版のうちmajorとminorが`identifier`と同じ版の最大のものを`identifier`の版と入れ替えて返し、無ければ`identifier`をそのまま返す。`event::Handler::find`は`Mount::versions`を渡す。serverは`handler.rs`の`mount`が`server::Open::versions`を渡し、`FsStore::versions`が`identifier`の名前のあるディレクトリから版を読む。各handlerは`ready`で`event::Handler::find`を呼び、返った`Identifier`を保持して`store::open`、`store::startup`、`store::failed`に渡すので、patchだけが違う版のファイルはそのまま開き、tenancyの名前も開いたファイルの版になる。
@@ -359,11 +359,11 @@ fsyncがErrを返した時点で、page cache上の該当データは破棄さ�
 - MemoryStore: `FileStore`の実装の1つで、テスト専用ではない(`app::Store`は、feature `file_store`が無いかテストのとき`MemoryStore`)。ディスクの代わりに`Vec<u8>`のsnapshot / logを持ち、traitのデフォルト実装をそのまま使う。テストでは`open(identifier)`が`Identifier`ごとのディスクを共有するので、reopenも再現できる。calendarとcoc7thの`Handler`テスト、サーバーのテストでも使う。故障注入は`FaultInjector`がtraitの層で行うので、MemoryStoreに専用のスイッチは持たない。
 - Host unit test(`cargo test`): MemoryStoreと純関数。OPFSには触れない。
 - Opfs integration test([CONTRIBUTING.md](../CONTRIBUTING.md)のBrowser test):実OPFS + dedicated worker agent上で、hostと同じシナリオテスト本体を`OpfsStore`で実行する(シナリオはhostが300 seed×80操作、OPFSとFsが6 seed×40操作)。torn断片は、storeをcloseした上でテストがraw SyncAccessHandleを開いてlog末尾に注入し再現する。
-- Fs integration test(`cargo test`、unix):一時ディレクトリの実ファイル上で、hostと同じシナリオテスト本体を`FsStore`で実行する。torn断片は、storeをcloseした上でテストがlogファイルの末尾に直接追記して再現する。
+- Fs integration test(`cargo test --features server --lib`、unix):一時ディレクトリの実ファイル上で、hostと同じシナリオテスト本体を`FsStore`で実行する。torn断片は、storeをcloseした上でテストがlogファイルの末尾に直接追記して再現する。
 
 ## テストマップ
 
-メソッドごとに同じ種類の検査を並べ、空欄を見える形にする。`src/file_store.rs`の`cases`モジュール(バックエンド非依存の本体)と、`memory_tests`(host / MemoryStore)・`opfs_tests`(実OPFS)・`fs_tests`(実ファイル/FsStore)の並びはこの表の順。
+メソッドごとに同じ種類の検査を並べ、空欄を見える形にする。`src/file_store.rs`の`cases`モジュール(バックエンド非依存の本体)と`memory_tests`(host / MemoryStore)、`src/host.rs`の`opfs_tests`(実OPFS)、`src/server/host.rs`の`fs_tests`(実ファイル/FsStore)の並びはこの表の順。
 
 列(検査の種類)が何を確かめるかは次のとおり。
 

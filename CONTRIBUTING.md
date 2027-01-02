@@ -202,8 +202,6 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Youbi, youbi, Format, display` | - | 曜日と、言語別の表示。 |
 | | | `Range, Recurrence` | `crate::bit` | 期間と、その繰り返し。 |
 | file_store.rs | `file_store` | `FileStore, Mount::{open, names, versions}, Identifier::{file, version_in, find}, File, Index, FileStoreError` | - | [FileStore.md](./reference/FileStore.md). `Mount`の関数は`Future`を返す。 |
-| | | `OpfsStore, OpfsHandles` | - | feature `file_store`. OPFSの実装。 |
-| | | `FsStore::{open, versions}, FsHandles` | - | unixだけ。ファイルシステムの実装。 |
 | | | `MemoryStore, MemoryHandles, MemoryFile` | - | 永続化されない実装。 |
 | arena.rs | `arena` | `Ring, Arena::{write_ring, read_ring, notify, wait}, ARENA` | `crate::host` | JavaScriptとappが共有するメモリのレイアウトと、event / commandのリングバッファ。`notify`と`wait`は、`target_arch = "wasm32"`かつ`target_feature = "atomics"`の時だけコンパイルされる([Build WebAssembly](#build-webassembly)の`file_store`がonのビルド)。`wait`を呼べるのはdedicated worker agentだけ。 |
 | | | `arena_offset, initialize` | - | JavaScriptに公開する関数。 |
@@ -214,6 +212,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `ConnectionCommand, Description, Candidate, SdpType, ConnectionState` | - | 接続の語彙。[Meet.md](./reference/Meet.md) |
 | | | `now_in_ms, QUEUE, RUNNING, process_event, flush, emit, report_error` | `crate::{arena, queue}` | wasm側のhost。`process_event`は1フレームを`Queue::process`に渡し、commandsを`flush`する。 |
 | | | `serve, Timer, REOPEN_INTERVAL_IN_MS, REOPEN_ATTEMPTS` | `crate::{arena, event, file_store, queue}` | `target_arch = "wasm32"`かつ`target_feature = "atomics"`の時コンパイルされる。`serve`(async)はイベントループで、処理待ちの開き直しがあれば`Store::open`をawaitして、結果を`Queue::opened`に渡す。ロック競合(`NoModificationAllowed`)は`REOPEN_INTERVAL_IN_MS`間隔で`REOPEN_ATTEMPTS`回まで、イベント待ちのタイムアウトとして開き直す。`PageHide`で抜けると、`QUEUE`をそのworkerで破棄する(`Queue`はそのインスタンスのJS handleを持つため)。`Timer`は、`Command::SetTimeout`をcommandsから抜いて取り込み、イベント待ちのタイムアウトとして期限を迎えたものを`Event::Timeout`にする。 |
+| | | `OpfsStore, OpfsHandles` | `crate::file_store` | feature `file_store`. `FileStore`のOPFSの実装。 |
 | | `host::dom` | `Id, Segment, Tag` | - | DOM idの構造。 |
 | | `host::js` | `SOURCE, array, member, object, function, identifiers, namespace, references, methods, literals, address, command, event` | - | テストとdoctestだけが使う。host.jsとarena.jsのソースから語彙と識別子を読み、Rust側の定義と照合する。doctestは`cfg(test)`の無いライブラリをリンクするため、wasm32以外では常にコンパイルされる。 |
 | event.rs | `event` | `Event, Response, FileEvent, ConnectionEvent, WindowEvent, VisualViewportEvent, Opened, BODY_SIZE_MAX, STATUS_*` | `crate::{event::gesture, file_store, host}` | appが受け取るeventの型。`BODY_SIZE_MAX`は`Fetch`と`Response`の本文の上限で、bytesの長さがu16であることから決まる。 |
@@ -259,7 +258,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | calendar/page.rs | `calendar::page` | `Page::{to_dom, from_dom}, Header, Dialog, StepButton, SurfaceList` | `crate::{calendar::grid, host::dom, object}` | 位置番号と、`dom::Id`と対応する`Page`。 |
 | calendar/handler.rs | `calendar::handler` | `Handler, Band, BandKind, STORE_IDENTIFIER` | `crate::{bit, calendar::{self, appointment, grid, import, page}, event::{self, file, gesture, store}, file_store, host, object, time}` | `Calendar`のような集約を持たず、`event::store::{ids, list}`と`calendar::tags`で`FileStore`を走査して読み書きする。編集も削除もモーダルではメモリ操作で、save / discardの判断は`Handler`が行う。`Handler::set_imported`は、importしたレコードを`Handler::set`で`FileStore`に`set`する。配列(`locations`、`statuses`、`types`、`appointments`)と`identifier`が同じレコードを上書きし、無ければ新規に作る。JSONに無いレコードは残す。同じ`identifier`が別の配列の種別で保存されていれば、何も`set`せずに全体を拒否する。storeが無い間は、保存のチェックボックス、import入力、再読み込みボタンを不活性にする。 |
 | server.rs | `server` | `Principal, Action, Resource, authorize` | - | [Server.md](./reference/Server.md). feature `server`. 認可。 |
-| | | `Open` | `crate::file_store` | feature `server`. `root`の下の`FileStore`を開き、その版を列挙するtrait。 |
+| | | `Open` | `crate::{file_store, server::host}` | feature `server`. `root`の下の`FileStore`を開き、その版を列挙するtrait。 |
 | server/meet.rs | `server::meet` | `Kind, Signal, encode, POLL_SIZE_MAX, MeetError` | `crate::event` | [Meet.md](./reference/Meet.md). feature `meet`. P2Pシグナリングのワイヤ(`Kind` / `Signal`とpollのencode)。 |
 | | | `Board::{post, poll, is_online, sweep}` | - | feature `server`. `target`ごとの待ち行列、寿命、在席。 |
 | server/sync.rs | `server::sync` | `Record, Entry, Flags, Status, Outcome, encode_pull, encode_push, decode_pull, decode_push, *_SIZE_MAX, SyncError` | `crate::{bit, event, file_store, object}` | feature `sync`. 同期レコードのワイヤ。 |
@@ -274,8 +273,9 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | server/handler.rs | `server::handler` | `Handler<S: Open>::{admit, process_*}, Config` | `crate::{bit, credential, event, file_store, server::{self, account, event, host, meet, session, sync}}` | feature `server`. pepper、allowlist、各ストア、`Board`を持つ。`admit`と、`event::Request` / `session::Request`の各variantに対応する`process_*`。`Command::Response`(`status`は`event::STATUS_*`)を返す。 |
 | server/queue.rs | `server::queue` | `Queue<S: Open>::{process, run, take_commands}` | `crate::server::{self, event, handler, host, session}` | feature `server`. eventsとcommandsの2つのキューを持つ。`process`が1フレームを`Event::Request`にdecodeし(失敗は`Command::reject`)、`run`がeventsを消費するまで`dispatch`を繰り返す。`Request::Session`は`Handler::admit`(認証と認可)が`Event::Session`(`session`を持つ)として積み直し、`dispatch`が`Handler::process_*`へ移譲する。`process_*`はclientと同じ`(Vec<Event>, Vec<Command>)`を返す。 |
 | server/host.rs | `server::host` | `Command::{reject, response}` | `crate::{bit, event, server::{account, http, meet, session, sync}}` | feature `server`. `Error / Response { status, cookie, body }`。`cookie`は`None`で変更なし、0...0で消去、それ以外で発行。`reject`は`Error`から`status`を決め、`response`は`http::Response`と`Set-Cookie`へ変換する。 |
-| | | `now, serve, process_event, flush, emit, Config, HostError` | `crate::{event, file_store, server::{self, event, http, queue, session}}` | `use std`. `serve`は接続スレッドと、`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとの`Event::Maintain`と接続スレッドの終了の検出。接続ごとに`http::frame`で1リクエストを区切り、`process_event`が`Mutex<Queue>`にフレームを渡してcommandsを受け取る。`flush`が`Connection`ヘッダを付けて`emit`で書き出し、keep-aliveでなければ切断する。区切れないものはここで拒否する。 |
-| bin/server.rs | - | `main` | `app::{file_store, server::{account, handler, host, queue, session}}` | 環境変数を読んで`Handler<FsStore>`を開き、`Queue`に渡して`serve`する。 |
+| | | `now, serve, process_event, flush, emit, Config, HostError` | `crate::{event, server::{self, event, http, queue, session}}` | `use std`. `serve`は接続スレッドと、`SERVER_MAINTAIN_INTERVAL_SECONDS`ごとの`Event::Maintain`と接続スレッドの終了の検出。接続ごとに`http::frame`で1リクエストを区切り、`process_event`が`Mutex<Queue>`にフレームを渡してcommandsを受け取る。`flush`が`Connection`ヘッダを付けて`emit`で書き出し、keep-aliveでなければ切断する。区切れないものはここで拒否する。 |
+| | | `FsStore::{open, versions}, FsHandles` | `crate::file_store` | unixだけ。`FileStore`のファイルシステムの実装。 |
+| bin/server.rs | - | `main` | `app::server::{account, handler, host, queue, session}` | 環境変数を読んで`Handler<FsStore>`を開き、`Queue`に渡して`serve`する。 |
 
 以下のPathは、リポジトリのルートを起点とする。JavaScriptのDependencyは、そのファイルからの相対パスで示す。
 

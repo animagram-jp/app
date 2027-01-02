@@ -31,7 +31,7 @@ use crate::{
 };
 
 #[cfg(all(feature = "file_store", not(test)))]
-pub(crate) type Store = crate::file_store::OpfsStore;
+pub(crate) type Store = crate::host::OpfsStore;
 #[cfg(not(all(feature = "file_store", not(test))))]
 pub(crate) type Store = crate::file_store::MemoryStore;
 

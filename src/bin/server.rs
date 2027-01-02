@@ -7,15 +7,12 @@ use core::{
 };
 use std::{env, fs, path::PathBuf, process::ExitCode, sync::Mutex};
 
-use app::{
-    file_store::FsStore,
-    server::{
-        account::parse_allowlist,
-        handler::{self, Handler},
-        host::{self, now, serve},
-        queue::Queue,
-        session::{CookieName, CookiePath},
-    },
+use app::server::{
+    account::parse_allowlist,
+    handler::{self, Handler},
+    host::{self, FsStore, now, serve},
+    queue::Queue,
+    session::{CookieName, CookiePath},
 };
 
 const PEPPER_LENGTH_MIN: usize = 32;

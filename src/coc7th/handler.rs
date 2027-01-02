@@ -386,7 +386,7 @@ mod tests {
     #[cfg(feature = "file_store")]
     use super::handler_tests::find_version;
     #[cfg(feature = "file_store")]
-    use crate::file_store::OpfsStore;
+    use crate::host::OpfsStore;
     use crate::{
         Output,
         arena::{ARENA, Ring, initialize},

@@ -43,7 +43,7 @@ feature `server`でコンパイルする、サーバー側アプリケーショ�
 │ │ │  ├ account.rs  session.rs                    │ │ │
 │ │ │  ├ meet.rs  (in-memory, lifetime)            │ │ │
 │ │ │  ├ sync.rs  (Collection)                     │ │ │
-│ │ │  └ file_store.rs  (FsStore)                  │ │ │
+│ │ │  └ file_store.rs  (FileStore)                │ │ │
 │ │ └──────────────────────────────────────────────┘ │ │
 │ └──────────────────────────────────────────────────┘ │
 │  FsStore (std::fs)   now (SystemTime)                │
@@ -255,7 +255,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 
 # FileStore
 
-`file_store.rs` の `FsStore`(`std::fs`、unix)を使う。`OpfsStore` との対応は次のとおり。
+`host.rs` の `FsStore`(`std::fs`、unix)を使う。`OpfsStore` との対応は次のとおり。
 
 | app(OPFS) | server(std::fs) |
 |-|-|
@@ -275,7 +275,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - 変更を伴うリクエストの応答前に `save` する。`compact` は起動時と`SERVER_COMPACT_INTERVAL_SECONDS`ごと。
 - 単一 writer なので、バックアップは `compact` 直後の snapshot を別ホストへ複製する。
 - OPFS の `SyncAccessHandle` が持つ排他ロックに相当するものは置いていない。単一プロセスで、`Handler` が同じ store を 1 度しか mount しないことで単一 writer を守る。
-- `file_store.rs` のテストは同じ `cases`(故障注入の sweep、モデル walk、torn tail)を `MemoryStore` / `OpfsStore` / `FsStore` で回す。
+- `file_store.rs` の `cases`(故障注入の sweep、モデル walk、torn tail)を `MemoryStore` / `OpfsStore` / `FsStore` で回す。
 
 ## 並行モデル
 

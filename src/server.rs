@@ -27,12 +27,12 @@ use std::path::PathBuf;
 use crate::Version;
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 use crate::block_on;
-#[cfg(all(feature = "server", unix))]
-use crate::file_store::FsStore;
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 use crate::file_store::{self, FileStore, FileStoreError};
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
 use crate::file_store::{MemoryStore, Mount};
+#[cfg(all(feature = "server", unix))]
+use crate::server::host::FsStore;
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 #[derive(Clone, Debug, PartialEq)]
