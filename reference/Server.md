@@ -275,7 +275,7 @@ stretch ─▶ 以降はパスワードと同じ (authentication_key, wrap_key)
 - `{version}`は16進6桁(major、minor、patchの順)で、`file_store::FilePath`が組む。`handler.rs`の`open`が呼ぶ`FsStore::handles`は、majorとminorが`lib.rs::VERSION`と同じ版のファイルがあればその最大の版を開き、無ければ`VERSION`で作る(`Version::find`)。
 - 変更を伴うリクエストの応答前に `save` する。`compact` は起動時と`SERVER_COMPACT_INTERVAL_SECONDS`ごと。
 - 単一 writer なので、バックアップは `compact` 直後の snapshot を別ホストへ複製する。
-- OPFS の `SyncAccessHandle` が持つ排他ロックに相当するものは置いていない。単一プロセスで、`Handler` が同じ store を 1 度しか開かないことで単一 writer を守る。
+- OPFSの`SyncAccessHandle`が持つ排他ロックに相当するものは置いていない。単一プロセスで、`Handler`が同じstoreを1度しか開かないことで単一writerを守る。
 - `file_store.rs` の `cases`(故障注入の sweep、モデル walk、torn tail)を `MemoryStore` / `OpfsStore` / `FsStore` で回す。
 
 ## 並行モデル

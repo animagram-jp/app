@@ -42,20 +42,39 @@ curl -fsSL -H "Accept: application/vnd.github.raw+json" "https://api.github.com/
 
 # Commands
 
-- Setup: `rustup toolchain install && rustup toolchain install nightly --profile minimal --component rustfmt && cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" --locked`
-- Formatting: `cargo +nightly fmt`
-- Check: `cargo clippy --all-targets --all-features`, `cargo clippy --all-features --test host`
-- Check (wasm): `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort`
-- npm package install: `npm ci --prefix reference --ignore-scripts`
+## Setup
+
+```bash
+rustup toolchain install
+rustup toolchain install nightly --profile minimal --component rustfmt
+cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')" --locked
+npm ci --prefix reference --ignore-scripts
+```
+
+## Format
+
+```bash
+cargo +nightly fmt
+```
+
+## Check
+
+```bash
+cargo +nightly fmt --check
+cargo clippy --locked --all-targets --all-features
+cargo clippy --locked --all-features --test host
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory" cargo clippy --locked --lib --all-features --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort
+```
 
 ## Test
 
 ```bash
-cargo test --doc # docTest
-cargo test --lib # unit test
-cargo test --features calendar --lib # calendar feature
-cargo test --no-default-features --features coc7th --lib # unit test (no file_store feature)
-cargo test --features server --lib # server feature (sync, meet, account, session, http, event, queue, handler, host)
+cargo test --doc --locked --all-features # docTest
+cargo test --lib --locked # unit test
+cargo test --lib --locked --features calendar # calendar feature
+cargo test --lib --locked --no-default-features --features coc7th # unit test (no file_store feature)
+cargo test --lib --locked --features server # server feature (sync, meet, account, session, http, event, queue, handler, host)
+cargo build --locked --features server --bin server
 ```
 
 ## Browser test
@@ -64,10 +83,9 @@ cargo test --features server --lib # server feature (sync, meet, account, sessio
 - [Mozilla: geckodriver](https://github.com/mozilla/geckodriver/releases)
 
 ```bash
-geckodriver --port 8000 & RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-memory -Clink-arg=--shared-memory -Clink-arg=--max-memory=134217728 -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base" GECKODRIVER_REMOTE=http://127.0.0.1:8000 WASM_BINDGEN_TEST_TIMEOUT=60 cargo test --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --lib --tests
-
-GECKODRIVER_REMOTE=http://127.0.0.1:8000 cargo test --test host # host.js on a page (tests/host.rs)
-
+geckodriver --port 8000 &
+RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Ctarget-feature=+atomics,+bulk-memory -Clink-arg=--import-memory -Clink-arg=--shared-memory -Clink-arg=--max-memory=134217728 -Clink-arg=--export=__wasm_init_tls -Clink-arg=--export=__tls_size -Clink-arg=--export=__tls_align -Clink-arg=--export=__tls_base" GECKODRIVER_REMOTE=http://127.0.0.1:8000 WASM_BINDGEN_TEST_TIMEOUT=60 cargo test --locked --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --lib --tests
+GECKODRIVER_REMOTE=http://127.0.0.1:8000 cargo test --locked --test host # host.js on a page (tests/host.rs)
 pkill -f "geckodriver --port 8000"
 ```
 

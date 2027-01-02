@@ -57,7 +57,7 @@ jobs:
 
             - name: "cargo test"
               run: |
-                  cargo test --doc --locked
+                  cargo test --doc --locked --all-features
                   RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked
                   RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked --features calendar
                   RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked --no-default-features --features coc7th
@@ -95,6 +95,13 @@ jobs:
                   GECKODRIVER: "geckodriver"
                   WASM_BINDGEN_TEST_TIMEOUT: "60"
               run: cargo test --locked --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --lib --tests
+
+            - name: "cargo test (tests/host.rs)"
+              env:
+                  GECKODRIVER_REMOTE: "http://127.0.0.1:8000"
+              run: |
+                  geckodriver --port 8000 &
+                  cargo test --locked --test host
 
     codeql:
         permissions:
