@@ -2,7 +2,6 @@ use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
     cmp::PartialEq,
-    future::Future,
     iter::Iterator,
     marker::{Copy, PhantomData},
     mem::replace,
@@ -15,12 +14,11 @@ use crate::{
     ColorScheme, Error, Language,
     bit::Zero,
     event::{
-        ConnectionEvent, Event, FileEvent, Keyring, Login, Opened, Response, VisualViewportEvent,
-        file,
+        ConnectionEvent, Event, FileEvent, Keyring, Login, Response, VisualViewportEvent, file,
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
-    file_store::{self, FileStore, FileStoreError, Mount},
+    file_store::{self, FileStore, Opened},
     host::{
         Attribute, Command, ElementEvent, EventType, FullscreenEvent, VisibilityState, dom::Id,
     },
@@ -194,18 +192,9 @@ impl<S: FileStore, K: Kinds, P: Layout, E: Content> State<S, K, P, E> {
         (events, commands)
     }
 
-    pub async fn open(&mut self, found: Result<file_store::Identifier, FileStoreError>)
-    where
-        S: Mount,
-    {
-        let opened = match found {
-            Ok(identifier) => {
-                self.identifier = identifier;
-                store::open::<S>(identifier).await
-            }
-            Err(error) => Err(error),
-        };
-        match opened {
+    pub fn open(&mut self, identifier: file_store::Identifier, opened: Opened<S>) {
+        self.identifier = identifier;
+        match opened.and_then(S::new) {
             Ok(store) => self.store = Some(store),
             Err(error) => self.startup.push(Error::FileStore(error)),
         }
@@ -559,6 +548,7 @@ pub trait Handler: Sized {
     type Kind: Kinds;
     type Page: Layout;
     type Entry: Content;
+    const IDENTIFIER: file_store::Identifier;
 
     fn state(&mut self) -> &mut State<Self::Store, Self::Kind, Self::Page, Self::Entry>;
     fn redraw(&mut self) -> Vec<Command>;
@@ -566,15 +556,6 @@ pub trait Handler: Sized {
 
     fn editing(&self) -> bool {
         false
-    }
-
-    fn find(
-        identifier: file_store::Identifier,
-    ) -> impl Future<Output = Result<file_store::Identifier, FileStoreError>>
-    where
-        Self::Store: Mount,
-    {
-        async move { Ok(identifier.find(&<Self::Store as Mount>::versions(identifier.name).await?)) }
     }
 
     fn set<B: Body + PartialEq>(store: &mut Self::Store, records: &mut [Record<B>]) -> bool {
@@ -613,6 +594,8 @@ pub trait Handler: Sized {
     }
 
     fn ready(
+        identifier: file_store::Identifier,
+        opened: Opened<Self::Store>,
         viewport_width_in_px: f64,
         viewport_height_in_px: f64,
         rem_in_px: f64,
@@ -620,7 +603,7 @@ pub trait Handler: Sized {
         timezone_offset_minutes: i32,
         color_scheme: ColorScheme,
         query: String,
-    ) -> impl Future<Output = Self>;
+    ) -> Self;
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>);
     fn close(&mut self) -> Vec<Command> {
         self.state().close();

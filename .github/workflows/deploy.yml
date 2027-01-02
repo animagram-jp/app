@@ -51,13 +51,13 @@ jobs:
                   rustup component add llvm-tools-preview
 
             - name: "install cargo-llvm-cov"
-              uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+              uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
               with:
                   tool: "cargo-llvm-cov"
 
             - name: "cargo test"
               run: |
-                  cargo test --doc --locked
+                  cargo test --doc --locked --all-features
                   RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked
                   RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked --features calendar
                   RUSTC_BOOTSTRAP=1 cargo llvm-cov --branch --no-report --lib --locked --no-default-features --features coc7th
@@ -66,7 +66,7 @@ jobs:
                   cargo build --locked --features server --bin server
 
             - name: "upload coverage"
-              uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+              uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
               with:
                   files: "lcov.info"
                   use_oidc: true
@@ -95,6 +95,13 @@ jobs:
                   GECKODRIVER: "geckodriver"
                   WASM_BINDGEN_TEST_TIMEOUT: "60"
               run: cargo test --locked --target wasm32-unknown-unknown -Zbuild-std=std,panic_abort --lib --tests
+
+            - name: "cargo test (tests/host.rs)"
+              env:
+                  GECKODRIVER_REMOTE: "http://127.0.0.1:8000"
+              run: |
+                  geckodriver --port 8000 &
+                  cargo test --locked --test host
 
     codeql:
         permissions:
@@ -143,7 +150,7 @@ jobs:
                   cargo install wasm-bindgen-cli --version "$version" --locked
 
             - name: "install cargo-about"
-              uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+              uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
               with:
                   tool: "cargo-about"
 

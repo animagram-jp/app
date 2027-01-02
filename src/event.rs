@@ -22,7 +22,7 @@ use crate::{
     vault::{self, Root, VaultError},
 };
 use crate::{
-    file_store::{self, FileStore, FileStoreError},
+    file_store,
     host::{
         Candidate, Command, ConnectionState, Description, ElementEvent, FullscreenEvent,
         VisibilityState,
@@ -69,8 +69,6 @@ pub enum FileEvent {
     Part { size: u32, bytes: Vec<u8> },
     Unreadable,
 }
-
-pub type Opened<S> = Result<<S as FileStore>::Handle, FileStoreError>;
 
 pub const BODY_SIZE_MAX: usize = u16::MAX as usize;
 
@@ -760,8 +758,8 @@ pub mod store {
 
     use crate::{
         Error,
-        event::{Event, Opened},
-        file_store::{self, FileStore, FileStoreError, Mount},
+        event::Event,
+        file_store::{self, FileStore, FileStoreError, Opened},
         host::Command,
         object::{Body, ObjectError, Record},
     };
@@ -778,10 +776,6 @@ pub mod store {
         pub fn saved(self) -> bool {
             !matches!(self, Self::Unsaved)
         }
-    }
-
-    pub async fn open<S: Mount>(identifier: file_store::Identifier) -> Result<S, FileStoreError> {
-        S::open(identifier, true).await.and_then(S::new)
     }
 
     pub fn lost<S: FileStore>(store: &mut Option<S>) -> Vec<(u32, Option<Vec<u8>>)> {

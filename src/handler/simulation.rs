@@ -14,7 +14,7 @@ use crate::{
     event::{
         GET_CREDENTIAL_REQUEST, LOGIN_REQUEST, LOGOUT_REQUEST, STATUS_OK, STATUS_UNAUTHORIZED,
     },
-    file_store::{MemoryHandles, MemoryStore},
+    file_store::{MemoryFile, MemoryStore, duplicate},
     host::{
         Flags, KeyName,
         dom::{Tag, html_id},
@@ -282,14 +282,14 @@ fn admission(user: Identifier) -> Vec<u8> {
 
 pub(crate) struct Device<A: Stage> {
     pub(crate) handler: A::Handler,
-    pub(crate) handles: MemoryHandles,
+    pub(crate) handles: (MemoryFile, MemoryFile),
     pub(crate) dom:     Dom,
     pub(crate) sent:    Vec<Command>,
 }
 
 impl<A: Stage> Device<A> {
     fn new(now_in_ms: u64) -> Self {
-        let handles = MemoryHandles::new();
+        let handles = (MemoryFile::new(), MemoryFile::new());
         let mut handler = A::start(now_in_ms);
         let dom = Dom::new(A::html());
         handler.state().store = Some(MemoryStore::new(handles.clone()).unwrap());
@@ -497,7 +497,7 @@ struct World<A: Stage> {
 
 impl<A: Stage> World<A> {
     fn new(seed: u64) -> Self {
-        let store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         let mut world = Self {
             rng:        Rng::new(seed),
             now:        0,
@@ -717,7 +717,7 @@ impl<A: Stage> World<A> {
     fn attach(&mut self, device: usize) {
         let entry = &mut self.devices[device];
         if entry.state().store.is_none() {
-            entry.handles = entry.handles.duplicate();
+            entry.handles = duplicate(&entry.handles);
             let handles = entry.handles.clone();
             entry.act(|handler| handler.process_opened(Ok(handles)));
             self.count("attached");
@@ -853,7 +853,7 @@ pub(crate) struct Peer {
 
 impl Peer {
     fn new() -> Self {
-        let store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         Self { collection: Collection::new(store).unwrap(), user: USER }
     }
 
@@ -982,7 +982,7 @@ pub(crate) fn the_chosen_values_reach_every_device_and_close_the_conflict<A: Sta
 fn rewrite_elsewhere<A: Stage>(device: &mut Device<A>, number: u8, value: &str) {
     let (id, mut record) = device.bodies()[&Identifier([number; 16])].clone();
     A::set(&mut record.body, 0, value);
-    let handles = device.handles.duplicate();
+    let handles = duplicate(&device.handles);
     let mut other = MemoryStore::new(handles.clone()).unwrap();
     other.encode(id, &record);
     other.save().unwrap();
@@ -1173,7 +1173,7 @@ pub(crate) fn a_file_read_while_the_store_is_away_is_imported_once_it_is_back<A:
     let size = bytes.len() as u32;
     device.act(|handler| handler.process_file(request, FileEvent::Part { size, bytes }));
     device.act(|handler| handler.process_attached());
-    let handles = device.handles.duplicate();
+    let handles = duplicate(&device.handles);
     device.act(|handler| handler.process_opened(Ok(handles)));
     assert!(device.records().len() > before.len());
     assert!(before.iter().all(|(id, bytes)| device.records().get(id) == Some(bytes)));

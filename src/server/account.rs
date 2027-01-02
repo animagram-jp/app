@@ -377,9 +377,7 @@ mod tests {
     use crate::{
         FrameError, VERSION,
         bit::Zero,
-        block_on,
-        event::store,
-        file_store::{self, MemoryStore},
+        file_store::{self, MemoryRoot, MemoryStore},
         object::{Created, Modified},
         time::{Zone, from_unix_timestamp_in_ms},
     };
@@ -421,9 +419,9 @@ mod tests {
     }
 
     fn open(name: &'static str) -> Account<MemoryStore> {
+        let root_path = MemoryRoot::new();
         Account::new(
-            block_on(store::open::<MemoryStore>(file_store::Identifier { name, version: VERSION }))
-                .unwrap(),
+            MemoryStore::handles(&root_path, name, VERSION).1.and_then(MemoryStore::new).unwrap(),
             PEPPER,
         )
         .unwrap()
@@ -465,8 +463,7 @@ mod tests {
 
     #[test]
     fn activate_enforces_protocol_identity_allow_list_and_uniqueness() {
-        let mut accounts =
-            open("account_activate_enforces_protocol_identity_allow_list_and_uniqueness");
+        let mut accounts = open("account");
         let allowlist = allowlist();
         let key = [1u8; 32];
         let mut unknown = password(key);
@@ -510,8 +507,7 @@ mod tests {
 
     #[test]
     fn authenticate_normalizes_the_address_and_rejects_every_mismatch() {
-        let mut accounts =
-            open("account_authenticate_normalizes_the_address_and_rejects_every_mismatch");
+        let mut accounts = open("account");
         let key = [1u8; 32];
         let user = accounts
             .activate(&allowlist(), PEPPER, 1, "alice@example.jp", &password(key), &ROOT)
@@ -550,7 +546,7 @@ mod tests {
 
     #[test]
     fn a_passkey_authenticates_by_its_identity_alone() {
-        let mut accounts = open("account_a_passkey_authenticates_by_its_identity_alone");
+        let mut accounts = open("account");
         let key = [4u8; 32];
         let user = accounts
             .activate(&allowlist(), PEPPER, 1, "bob@example.jp", &password([1u8; 32]), &ROOT)
@@ -576,8 +572,7 @@ mod tests {
 
     #[test]
     fn add_attaches_passkeys_up_to_the_limit_each_opening_its_own_wrapped_root() {
-        let mut accounts =
-            open("account_add_attaches_passkeys_up_to_the_limit_each_opening_its_own_wrapped_root");
+        let mut accounts = open("account");
         let key = [1u8; 32];
         let alice = accounts
             .activate(&allowlist(), PEPPER, 1, "alice@example.jp", &password(key), &ROOT)
@@ -643,7 +638,7 @@ mod tests {
 
     #[test]
     fn change_password_replaces_only_the_password_wrapper() {
-        let mut accounts = open("account_change_password_replaces_only_the_password_wrapper");
+        let mut accounts = open("account");
         let old = [1u8; 32];
         let new = [2u8; 32];
         let user = accounts
@@ -681,12 +676,18 @@ mod tests {
 
     #[test]
     fn accounts_survive_reopen() {
+        let root_path = MemoryRoot::new();
         let identifier =
             file_store::Identifier { name: "account_accounts_survive_reopen", version: VERSION };
         let key = [1u8; 32];
-        let mut accounts =
-            Account::new(block_on(store::open::<MemoryStore>(identifier)).unwrap(), PEPPER)
-                .unwrap();
+        let mut accounts = Account::new(
+            MemoryStore::handles(&root_path, identifier.name, identifier.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+            PEPPER,
+        )
+        .unwrap();
         let user = accounts
             .activate(&allowlist(), PEPPER, 1, "alice@example.jp", &password(key), &ROOT)
             .unwrap();
@@ -694,9 +695,14 @@ mod tests {
         accounts.authenticate(PEPPER, &login("alice@example.jp", key)).unwrap();
         accounts.save().unwrap();
 
-        let mut reopened =
-            Account::new(block_on(store::open::<MemoryStore>(identifier)).unwrap(), PEPPER)
-                .unwrap();
+        let mut reopened = Account::new(
+            MemoryStore::handles(&root_path, identifier.name, identifier.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+            PEPPER,
+        )
+        .unwrap();
         assert_eq!(reopened.find("alice@example.jp"), reopened.get(&user));
         let (principal, _) = reopened.authenticate(PEPPER, &passkey(1, key)).unwrap();
         assert_eq!(principal, Principal { user, device: 2 });
@@ -704,11 +710,11 @@ mod tests {
 
     #[test]
     fn open_rejects_two_records_of_one_user() {
-        let identifier = file_store::Identifier {
-            name:    "account_open_rejects_two_records_of_one_user",
-            version: VERSION,
-        };
-        let mut store = block_on(store::open::<MemoryStore>(identifier)).unwrap();
+        let mut store =
+            MemoryStore::handles(&MemoryRoot::new(), "account_open_rejects_two_records", VERSION)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap();
         let user = User { email: String::new(), wrappers: Vec::new(), last_device: 0 };
         store.encode(1, &Record::new(user.clone()));
         store.encode(2, &Record::new(user));
@@ -717,14 +723,21 @@ mod tests {
 
     #[test]
     fn open_rejects_a_corrupt_record() {
+        let root_path = MemoryRoot::new();
         let identifier = file_store::Identifier {
             name:    "account_open_rejects_a_corrupt_record",
             version: VERSION,
         };
-        let mut store = block_on(store::open::<MemoryStore>(identifier)).unwrap();
+        let mut store = MemoryStore::handles(&root_path, identifier.name, identifier.version)
+            .1
+            .and_then(MemoryStore::new)
+            .unwrap();
         store.set(3, alloc::vec![1]);
         store.save().unwrap();
-        let store = block_on(store::open::<MemoryStore>(identifier)).unwrap();
+        let store = MemoryStore::handles(&root_path, identifier.name, identifier.version)
+            .1
+            .and_then(MemoryStore::new)
+            .unwrap();
         assert_eq!(Account::new(store, PEPPER).err(), Some(AccountError::Record(3)));
     }
 }

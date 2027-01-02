@@ -20,18 +20,13 @@ pub mod session;
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 use alloc::string::String;
-#[cfg(all(feature = "server", unix))]
-use std::path::PathBuf;
-
-#[cfg(all(feature = "server", unix))]
-use crate::file_store::FsStore;
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
-use crate::file_store::MemoryStore;
+use std::thread_local;
+
+#[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
+use crate::file_store::{MemoryRoot, MemoryStore};
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-use crate::{
-    file_store::{self, FileStore, FileStoreError},
-    object::Identifier,
-};
+use crate::{Version, file_store::Opened, object::Identifier};
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 #[derive(Clone, Debug, PartialEq)]
@@ -60,57 +55,14 @@ pub fn authorize(principal: &Principal, action: Action, resource: &Resource) -> 
 }
 
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
-pub trait Open: FileStore {
-    type Root;
+pub type Handles<S> = fn(&str, Version) -> (Version, Opened<S>);
 
-    fn versions(
-        root: &Self::Root,
-        name: &str,
-    ) -> Result<alloc::vec::Vec<crate::Version>, crate::file_store::FileStoreError>;
-
-    fn open(
-        root: &Self::Root,
-        identifier: file_store::Identifier,
-        create: bool,
-    ) -> Result<Self::Handle, FileStoreError>;
-}
-
-#[cfg(all(feature = "server", unix))]
-impl Open for FsStore {
-    type Root = PathBuf;
-
-    fn versions(
-        root: &Self::Root,
-        name: &str,
-    ) -> Result<alloc::vec::Vec<crate::Version>, crate::file_store::FileStoreError> {
-        Self::versions(root, name)
-    }
-
-    fn open(
-        root: &Self::Root,
-        identifier: file_store::Identifier,
-        create: bool,
-    ) -> Result<Self::Handle, FileStoreError> {
-        Self::open(root, identifier, create)
-    }
+#[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
+thread_local! {
+    static MEMORY: MemoryRoot = MemoryRoot::new();
 }
 
 #[cfg(all(test, feature = "server", not(target_arch = "wasm32")))]
-impl Open for MemoryStore {
-    type Root = ();
-
-    fn versions(
-        _: &Self::Root,
-        name: &str,
-    ) -> Result<alloc::vec::Vec<crate::Version>, crate::file_store::FileStoreError> {
-        Ok(Self::versions(name))
-    }
-
-    fn open(
-        _: &Self::Root,
-        identifier: file_store::Identifier,
-        create: bool,
-    ) -> Result<Self::Handle, FileStoreError> {
-        Self::handles(identifier, create)
-    }
+pub(crate) fn handles(name: &str, version: Version) -> (Version, Opened<MemoryStore>) {
+    MEMORY.with(|root_path| MemoryStore::handles(root_path, name, version))
 }

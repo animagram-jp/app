@@ -7,9 +7,6 @@ use core::{
     sync::atomic::Ordering,
 };
 
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::prelude::wasm_bindgen;
-
 #[cfg(feature = "calendar")]
 use crate::calendar::handler::Handler;
 #[cfg(all(feature = "coc7th", not(feature = "calendar")))]
@@ -22,21 +19,15 @@ use crate::event::{
 use crate::{
     ColorScheme, Error, FrameError, Input,
     event::{
-        Event, Opened, WindowEvent,
+        Event, WindowEvent,
         gesture::{Pointer, Thresholds, detect_device},
         store,
     },
-    file_store::{self, FileStoreError},
+    file_store::{self, FileStoreError, Opened},
     handler::Handler as _,
-    host::{Command, EventType, PointerButton, QUEUE, RUNNING, VisibilityState},
+    host::{Command, EventType, PointerButton, QUEUE, RUNNING, Store, VisibilityState},
 };
 
-#[cfg(all(feature = "file_store", not(test)))]
-pub(crate) type Store = crate::file_store::OpfsStore;
-#[cfg(not(all(feature = "file_store", not(test))))]
-pub(crate) type Store = crate::file_store::MemoryStore;
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Queue {
     pointer:    Pointer,
     thresholds: Thresholds,
@@ -50,6 +41,9 @@ pub struct Queue {
 }
 
 impl Queue {
+    pub(crate) const IDENTIFIER: file_store::Identifier =
+        <Handler<Store> as crate::handler::Handler>::IDENTIFIER;
+
     pub(crate) fn new(pointer_coarse: bool, handler: Handler<Store>) -> Self {
         Self {
             pointer: Pointer::NONE,
@@ -62,6 +56,50 @@ impl Queue {
             vacant: None,
             visibility: VisibilityState::Visible,
         }
+    }
+
+    pub(crate) fn start(
+        identifier: file_store::Identifier,
+        opened: Opened<Store>,
+        pointer_coarse: bool,
+        viewport_width_in_px: f64,
+        viewport_height_in_px: f64,
+        rem_in_px: f64,
+        now_in_ms: u64,
+        timezone_offset_minutes: i32,
+        color_scheme: String,
+        query: String,
+        visibility_state: u8,
+    ) {
+        let handler = Handler::ready(
+            identifier,
+            opened,
+            viewport_width_in_px,
+            viewport_height_in_px,
+            rem_in_px,
+            now_in_ms,
+            timezone_offset_minutes,
+            ColorScheme::from_name(&color_scheme).unwrap_or(ColorScheme::Light),
+            query,
+        );
+        let mut queue = Queue::new(pointer_coarse, handler);
+
+        queue.visibility = VisibilityState::from(visibility_state);
+
+        for (events, commands) in
+            [queue.handler.process_visibility(queue.visibility), queue.handler.initial_draw()]
+        {
+            queue.commands.extend(commands);
+            for event in events {
+                queue.run(now_in_ms, event);
+            }
+        }
+
+        RUNNING.store(true, Ordering::Relaxed);
+        let slot: *mut Option<Queue> = &raw mut QUEUE;
+        // SAFETY: `start` runs once on the single app thread before `process_event` /
+        // `serve` start reading `QUEUE`, so no other reference exists.
+        unsafe { *slot = Some(queue) };
     }
 
     fn dispatch(&mut self, event: Event) -> (Vec<Event>, Vec<Command>) {
@@ -210,52 +248,6 @@ impl Queue {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
-impl Queue {
-    pub async fn start(
-        pointer_coarse: bool,
-        viewport_width_in_px: f64,
-        viewport_height_in_px: f64,
-        rem_in_px: f64,
-        now_in_ms: u64,
-        timezone_offset_minutes: i32,
-        color_scheme: String,
-        query: String,
-        visibility_state: u8,
-    ) {
-        let mut queue = Queue::new(
-            pointer_coarse,
-            Handler::ready(
-                viewport_width_in_px,
-                viewport_height_in_px,
-                rem_in_px,
-                now_in_ms,
-                timezone_offset_minutes,
-                ColorScheme::from_name(&color_scheme).unwrap_or(ColorScheme::Light),
-                query,
-            )
-            .await,
-        );
-
-        queue.visibility = VisibilityState::from(visibility_state);
-
-        for (events, commands) in
-            [queue.handler.process_visibility(queue.visibility), queue.handler.initial_draw()]
-        {
-            queue.commands.extend(commands);
-            for event in events {
-                queue.run(now_in_ms, event);
-            }
-        }
-
-        RUNNING.store(true, Ordering::Relaxed);
-        let slot: *mut Option<Queue> = &raw mut QUEUE;
-        // SAFETY: `start` runs once on the single app thread before `process_event` /
-        // `serve` start reading `QUEUE`, so no other reference exists.
-        unsafe { *slot = Some(queue) };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
@@ -264,33 +256,35 @@ mod tests {
 
     use super::*;
     use crate::{
-        Output, Rng, VERSION, block_on,
+        Output, Rng, VERSION,
         event::gesture::Gesture,
-        file_store::Mount,
+        file_store::MemoryRoot,
         host::{dom, js},
     };
     #[cfg(feature = "calendar")]
     use crate::{
         calendar::page::Page,
-        file_store::{FileStore, MemoryHandles},
+        file_store::{FileStore, MemoryFile},
     };
 
     const POINTER_DOWN: u8 = 15;
     const POINTER_UP: u8 = 17;
 
     fn new_queue() -> Queue {
-        Queue::new(
-            false,
-            block_on(Handler::<Store>::ready(
-                0.0,
-                0.0,
-                16.0,
-                0,
-                0,
-                ColorScheme::Light,
-                String::new(),
-            )),
-        )
+        let (version, opened) =
+            Store::handles(&MemoryRoot::new(), Queue::IDENTIFIER.name, Queue::IDENTIFIER.version);
+        let handler = Handler::<Store>::ready(
+            file_store::Identifier { version, ..Queue::IDENTIFIER },
+            opened,
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        );
+        Queue::new(false, handler)
     }
 
     fn section(n: u16) -> dom::Id {
@@ -455,7 +449,7 @@ mod tests {
         let file =
             fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap();
         let mut queue = new_queue();
-        queue.handler.attach(Store::new(MemoryHandles::new()).unwrap());
+        queue.handler.attach(Store::new((MemoryFile::new(), MemoryFile::new())).unwrap());
         queue.take_commands();
 
         const CHANGE: u8 = 2;
@@ -537,7 +531,11 @@ mod tests {
         queue.run(0, Event::StoreLost(identifier));
         assert_eq!(queue.reopen_wanted().map(|i| (i.name, i.version)), Some(("x", VERSION)));
         assert!(queue.reopen_wanted().is_none());
-        queue.opened(0, identifier, block_on(Store::open(identifier, true)));
+        queue.opened(
+            0,
+            identifier,
+            Store::handles(&MemoryRoot::new(), identifier.name, identifier.version).1,
+        );
         assert!(queue.events.is_empty());
     }
 
@@ -571,7 +569,11 @@ mod tests {
         assert!(queue.reopen_wanted().is_none());
 
         queue.take_commands();
-        queue.opened(0, identifier, block_on(Store::open(identifier, true)));
+        queue.opened(
+            0,
+            identifier,
+            Store::handles(&MemoryRoot::new(), identifier.name, identifier.version).1,
+        );
         assert!(queue.take_commands().contains(&store::occupancy(identifier)));
     }
 

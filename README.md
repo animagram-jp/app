@@ -47,9 +47,9 @@ The application owns a single event loop and is designed to run on multiple host
    │                  ││
    │ native messaging ││websocket
    ▼                  ││
-┌───────────────┐     │:https
-│ native host   │     ││
-└──┬────────────┘     ││
+┌─────────────┐       │:https
+│ native host │       ││
+└──┬──────────┘       ││
    │ https            ││
    │     ┌──────┬─────┤│
    │     ▼stun  ▼turn ││

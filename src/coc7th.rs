@@ -130,7 +130,7 @@ mod tests {
         coc7th::investigator::{
             Backstory, Characteristic, Memo, Row, Skill, Specialization, Specialty, points,
         },
-        file_store::{MemoryHandles, MemoryStore},
+        file_store::{MemoryFile, MemoryStore},
         object::{Conflict, Identifier, Merged, ObjectError, Record, conflict},
         parse,
     };
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn every_item_has_its_own_name_and_shows_its_edits() {
         conflict::tests::every_item_has_its_own_name_and_shows_its_edits(
-            &MemoryStore::new(MemoryHandles::new()).unwrap(),
+            &MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap(),
             &sheet().body,
             &InvestigatorItem::LIST[1..],
             |investigator, item| rewrite(investigator, item, 1),

@@ -18,10 +18,10 @@ pub enum Unit {
 }
 
 impl Unit {
-    pub const fn bits(self) -> u32 {
+    pub const fn boundary(self, position: u32) -> u32 {
         match self {
-            Self::Bit => 1,
-            Self::Byte => 8,
+            Self::Bit => position,
+            Self::Byte => position.next_multiple_of(8),
         }
     }
 
@@ -125,10 +125,6 @@ pub const fn bits<V: Integer>() -> u32 {
 
 pub const fn bytes(bits: u32) -> usize {
     bits.div_ceil(8) as usize
-}
-
-pub const fn align(end: u32, unit: Unit) -> u32 {
-    end.next_multiple_of(unit.bits())
 }
 
 pub const fn fill<const N: usize>(
@@ -286,20 +282,18 @@ macro_rules! field {
 pub(crate) use field;
 
 macro_rules! composite {
-    (@end $acc:expr;) => { $acc };
-    (@end $acc:expr; $first:ty $(, $rest:ty)*) => {
+    (@end $end:expr;) => { $end };
+    (@end $end:expr; $first:ty $(, $rest:ty)*) => {
         $crate::bit::composite!(@end
-            $crate::bit::align($acc, <$first as $crate::bit::Field>::UNIT)
+            <$first as $crate::bit::Field>::UNIT.boundary($end)
                 + <$first as $crate::bit::Field>::BITS;
             $($rest),*)
     };
     (@position $name:ident [$($previous:ty),*]) => {};
     (@position $name:ident [$($previous:ty),*] $field:ty $(, $rest:ty)*) => {
         impl $crate::bit::Composite<$field> for $name {
-            const POSITION: u32 = $crate::bit::align(
-                $crate::bit::composite!(@end 0; $($previous),*),
-                <$field as $crate::bit::Field>::UNIT,
-            );
+            const POSITION: u32 = <$field as $crate::bit::Field>::UNIT
+                .boundary($crate::bit::composite!(@end 0; $($previous),*));
             const RANGE: ::core::ops::Range<u32> =
                 <$name as $crate::bit::Composite<$field>>::POSITION
                     ..<$name as $crate::bit::Composite<$field>>::POSITION

@@ -24,7 +24,7 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt::{self, Display, Formatter};
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use core::future::Future;
 #[cfg(all(target_arch = "wasm32", not(test)))]
 use core::panic::PanicInfo;
@@ -516,6 +516,21 @@ pub const VERSION: Version = {
     Version([patch, minor, major])
 };
 
+impl Version {
+    /// ```
+    /// # use app::Version;
+    /// let version = Version([5, 2, 1]);
+    /// let versions =
+    ///     [Version([9, 1, 1]), Version([3, 2, 1]), Version([7, 2, 1]), Version([8, 2, 2])];
+    /// assert_eq!(version.find(&versions), Version([7, 2, 1]));
+    /// assert_eq!(version.find(&versions[..1]), Version([5, 2, 1]));
+    /// assert_eq!(version.find(&[]), Version([5, 2, 1]));
+    /// ```
+    pub fn find(self, versions: &[Self]) -> Self {
+        versions.iter().copied().filter(|found| found.0[1..] == self.0[1..]).max().unwrap_or(self)
+    }
+}
+
 impl Input<'_> for Version {
     fn decode(input: &mut &[u8]) -> Option<Self> {
         let digits: [u8; 6] = Input::decode(input)?;
@@ -824,7 +839,7 @@ fn digest(bytes: &[u8]) -> u64 {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn block_on<F: Future>(future: F) -> F::Output {
     use core::{
         pin::pin,

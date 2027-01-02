@@ -348,7 +348,7 @@ mod tests {
     use crate::{
         bit::Zero,
         event::{STATUS_BAD_REQUEST, STATUS_INTERNAL_SERVER_ERROR},
-        file_store::{MemoryHandles, MemoryStore, cases::FaultInjector},
+        file_store::{MemoryFile, MemoryStore, cases::FaultInjector},
         object::{Merged, ObjectError},
         server::sync::{Flags, Outcome, Record, encode_pull, encode_push},
     };
@@ -382,7 +382,7 @@ mod tests {
 
     impl Device<MemoryStore> {
         fn new() -> Self {
-            Self::with(MemoryStore::new(MemoryHandles::new()).unwrap())
+            Self::with(MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap())
         }
 
         fn joined() -> Self {
@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn a_store_that_fails_stops_the_exchange_without_a_poll() {
         for pushed in [false, true] {
-            let store = FaultInjector::<MemoryStore>::new(MemoryHandles::new());
+            let store = FaultInjector::<MemoryStore>::new((MemoryFile::new(), MemoryFile::new()));
             let mut device = Device::with(store.unwrap());
             let sent = device.start();
             let output = if pushed {
@@ -770,7 +770,7 @@ mod simulation {
     use crate::{
         Input, Rng,
         event::STATUS_INTERNAL_SERVER_ERROR,
-        file_store::{MemoryHandles, MemoryStore},
+        file_store::{MemoryFile, MemoryStore, duplicate},
         object::{Merged, ObjectError, identify},
         server::sync::{Collection, Entry, PULL_SIZE_MAX},
         sync::is_state,
@@ -861,7 +861,7 @@ mod simulation {
 
     struct Device {
         link:    Link,
-        handles: MemoryHandles,
+        handles: (MemoryFile, MemoryFile),
         store:   Option<MemoryStore>,
         session: bool,
         cookie:  bool,
@@ -885,7 +885,7 @@ mod simulation {
 
     impl World {
         fn new(seed: u64) -> Self {
-            let store = MemoryStore::new(MemoryHandles::new()).unwrap();
+            let store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
             let mut world = Self {
                 rng:        Rng::new(seed),
                 now:        0,
@@ -898,7 +898,7 @@ mod simulation {
                 counts:     BTreeMap::new(),
             };
             for device in 0..DEVICES {
-                let handles = MemoryHandles::new();
+                let handles = (MemoryFile::new(), MemoryFile::new());
                 world.devices.push(Device {
                     link: Link::new("memo"),
                     store: Some(MemoryStore::new(handles.clone()).unwrap()),
@@ -1093,7 +1093,7 @@ mod simulation {
             if entry.store.is_some() {
                 return;
             }
-            entry.handles = entry.handles.duplicate();
+            entry.handles = duplicate(&entry.handles);
             let store = MemoryStore::new(entry.handles.clone()).unwrap();
             entry.view = view(&store);
             entry.store = Some(store);

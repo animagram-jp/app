@@ -636,9 +636,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        VERSION, block_on,
-        event::{BODY_SIZE_MAX, store},
-        file_store::{self, MemoryHandles, MemoryStore, cases},
+        event::BODY_SIZE_MAX,
+        file_store::{MemoryFile, MemoryStore, cases::FaultInjector, duplicate},
         server::sync::{encode_pull, encode_push},
     };
 
@@ -714,7 +713,7 @@ mod tests {
     }
 
     struct Device {
-        handles: MemoryHandles,
+        handles: (MemoryFile, MemoryFile),
         store:   MemoryStore,
         replica: Replica,
         codec:   Plain,
@@ -723,7 +722,7 @@ mod tests {
 
     impl Device {
         fn new() -> Self {
-            let handles = MemoryHandles::new();
+            let handles = (MemoryFile::new(), MemoryFile::new());
             Self {
                 store: MemoryStore::new(handles.clone()).unwrap(),
                 handles,
@@ -742,7 +741,7 @@ mod tests {
         }
 
         fn reopen(&mut self) {
-            self.store = MemoryStore::new(self.handles.duplicate()).unwrap();
+            self.store = MemoryStore::new(duplicate(&self.handles)).unwrap();
             self.replica = Replica::new();
         }
 
@@ -1207,10 +1206,8 @@ mod tests {
 
     #[test]
     fn a_failed_save_leaves_the_store_as_it_was_and_the_exchange_is_repeated() {
-        let store_identifier =
-            file_store::Identifier { name: "sync_failed_save", version: VERSION };
         let mut store =
-            block_on(store::open::<cases::FaultInjector<MemoryStore>>(store_identifier)).unwrap();
+            FaultInjector::<MemoryStore>::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         let mut replica = Replica::new();
         let mut codec = Plain { closed: BTreeSet::new() };
         let pull = Request::Pull { epoch: 0, since: 0 };
@@ -1240,7 +1237,7 @@ mod simulation {
     use super::*;
     use crate::{
         Rng,
-        file_store::{MemoryHandles, MemoryStore},
+        file_store::{MemoryFile, MemoryStore, duplicate},
         object::{self, Body, Conflict, Merge, Record, Side, select},
         server::sync::{Collection, PULL_SIZE_MAX},
     };
@@ -1280,21 +1277,21 @@ mod simulation {
     }
 
     struct Device {
-        handles: MemoryHandles,
+        handles: (MemoryFile, MemoryFile),
         store:   MemoryStore,
         replica: Replica,
         flight:  Option<(Request, Vec<u8>)>,
     }
 
     impl Device {
-        fn open(handles: MemoryHandles) -> Self {
+        fn open(handles: (MemoryFile, MemoryFile)) -> Self {
             let store = MemoryStore::new(handles.clone()).unwrap();
             Self { handles, store, replica: Replica::new(), flight: None }
         }
 
         fn crash(&mut self, rng: &mut Rng, size: usize) {
-            let grown = self.handles.log_size() - size;
-            self.handles.cut_log(size + rng.below(grown + 1));
+            let grown = self.handles.1.size() - size;
+            self.handles.1.cut(size + rng.below(grown + 1));
             *self = Self::open(self.handles.clone());
         }
 
@@ -1332,13 +1329,13 @@ mod simulation {
     }
 
     struct Server {
-        handles:    MemoryHandles,
-        backup:     MemoryHandles,
+        handles:    (MemoryFile, MemoryFile),
+        backup:     (MemoryFile, MemoryFile),
         collection: Collection<MemoryStore>,
     }
 
     impl Server {
-        fn open(handles: MemoryHandles, backup: MemoryHandles) -> Self {
+        fn open(handles: (MemoryFile, MemoryFile), backup: (MemoryFile, MemoryFile)) -> Self {
             let store = MemoryStore::new(handles.clone()).unwrap();
             Self { handles, backup, collection: Collection::new(store).unwrap() }
         }
@@ -1376,9 +1373,12 @@ mod simulation {
     ) -> BTreeMap<Identifier, Vec<u8>> {
         let Setting { devices, loss, crash, rollback } = setting;
         let mut rng = Rng::new(seed);
-        let mut server = Server::open(MemoryHandles::new(), MemoryHandles::new());
+        let mut server = Server::open(
+            (MemoryFile::new(), MemoryFile::new()),
+            (MemoryFile::new(), MemoryFile::new()),
+        );
         let mut replicas: Vec<Device> =
-            (0..devices).map(|_| Device::open(MemoryHandles::new())).collect();
+            (0..devices).map(|_| Device::open((MemoryFile::new(), MemoryFile::new()))).collect();
 
         for step in 0..STEPS {
             let index = rng.below(devices);
@@ -1433,10 +1433,10 @@ mod simulation {
             if rng.chance(5) {
                 let back = rollback && rng.chance(30);
                 let handles = if back { &server.backup } else { &server.handles };
-                server = Server::open(handles.duplicate(), server.backup.duplicate());
+                server = Server::open(duplicate(handles), duplicate(&server.backup));
             }
             if rng.chance(5) {
-                server.backup = server.handles.duplicate();
+                server.backup = duplicate(&server.handles);
             }
         }
         for device in &mut replicas {

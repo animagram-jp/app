@@ -20,7 +20,7 @@ use crate::{
         page::{Header, INVESTIGATOR_OPTIONS, MainSection, Page},
     },
     event::{Event, store},
-    file_store::{self, FileStore, Mount},
+    file_store::{self, FileStore, Opened},
     handler::{self, Notice},
     host::{
         Attribute, Command, ElementEvent, EventType,
@@ -122,7 +122,7 @@ impl<S: FileStore> Handler<S> {
     }
 }
 
-impl<S: Mount> Handler<S> {
+impl<S: FileStore> Handler<S> {
     fn write(&mut self, id: &Id, text: &str) -> Option<Vec<Command>> {
         let before = self.sheet_commands();
         let (mut record, mut specialties) = (self.investigator.clone(), self.specialties.clone());
@@ -172,11 +172,12 @@ fn find_changed(before: &[Command], after: Vec<Command>, id: &Id, text: &str) ->
         .collect()
 }
 
-impl<S: Mount> handler::Handler for Handler<S> {
+impl<S: FileStore> handler::Handler for Handler<S> {
     type Entry = Infallible;
     type Kind = Kind;
     type Page = Page;
     type Store = S;
+    const IDENTIFIER: file_store::Identifier = STORE_IDENTIFIER;
 
     fn state(&mut self) -> &mut State<S> {
         &mut self.state
@@ -244,7 +245,9 @@ impl<S: Mount> handler::Handler for Handler<S> {
         commands
     }
 
-    async fn ready(
+    fn ready(
+        identifier: file_store::Identifier,
+        opened: Opened<S>,
         _viewport_width_in_px: f64,
         _viewport_height_in_px: f64,
         _rem_in_px: f64,
@@ -254,7 +257,7 @@ impl<S: Mount> handler::Handler for Handler<S> {
         _query: String,
     ) -> Self {
         let mut handler = Self::new(now_in_ms, color_scheme);
-        handler.state.open(Self::find(STORE_IDENTIFIER).await).await;
+        handler.state.open(identifier, opened);
         handler
     }
 
@@ -340,17 +343,12 @@ mod tests {
 
     use wasm_bindgen_test::*;
 
-    #[cfg(feature = "file_store")]
-    use super::handler_tests::find_version;
-    #[cfg(feature = "file_store")]
-    use crate::file_store::OpfsStore;
     use crate::{
         Output,
         arena::{ARENA, Ring, initialize},
         coc7th::page::Page,
-        host::{EventType, js, process_event},
+        host::{EventType, js, process_event, start},
         object::ToastPart,
-        queue::Queue,
     };
 
     const CLICK: u8 = 3;
@@ -359,7 +357,7 @@ mod tests {
     async fn process_event_emits_one_frame_per_command() {
         assert_eq!(EventType::from(CLICK), EventType::Click);
         initialize();
-        Queue::start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
+        start(false, 0.0, 0.0, 16.0, 0, 0, String::new(), String::new(), 2).await;
         process_event();
         while ARENA.read_ring(Ring::COMMAND, |_| ()).is_some() {}
 
@@ -386,12 +384,6 @@ mod tests {
         }
         assert_eq!(command_identifiers, [js::command("JS_FN")]);
     }
-
-    #[cfg(feature = "file_store")]
-    #[wasm_bindgen_test]
-    async fn a_store_is_found_by_the_major_and_minor_of_its_version() {
-        find_version::<OpfsStore>("opfs_found").await;
-    }
 }
 
 #[cfg(test)]
@@ -401,7 +393,7 @@ mod handler_tests {
 
     use super::*;
     use crate::{
-        En, Error, Input, Language, Output, Rng, Version, block_on,
+        En, Error, Input, Language, Output, Rng, Version,
         coc7th::investigator::{
             Backstory, Characteristic, Fighting, Occupation, SecondaryAttribute, Section, Skill,
             SkillValue, WealthField, every_dom, points,
@@ -411,7 +403,7 @@ mod handler_tests {
             CREATE_CREDENTIAL_REQUEST, FileEvent, LOGIN_REQUEST, LOGOUT_REQUEST, REGISTER_REQUEST,
             Response, store::Persistence,
         },
-        file_store::{FileStoreError, MemoryStore, Mount},
+        file_store::{FileStoreError, MemoryRoot, MemoryStore},
         handler::Handler as _,
         host::{Flags, FnName, KeyName, Method, dom, states},
         object::{Authentication, Created, Modified, Preservation, Toast, ToastPart},
@@ -441,34 +433,9 @@ mod handler_tests {
         written
     }
 
-    pub(super) async fn find_version<S: Mount>(name: &'static str) {
-        let identifiers = [[3, 1, 0], [5, 1, 0], [4, 2, 0]]
-            .map(|version| file_store::Identifier { name, version: Version(version) });
-        for identifier in identifiers {
-            store::open::<S>(identifier).await.unwrap().close();
-        }
-        let find = async |name, version| {
-            <Handler<S> as handler::Handler>::find(file_store::Identifier { name, version })
-                .await
-                .unwrap()
-                .version
-        };
-
-        assert_eq!(find(name, Version([9, 1, 0])).await, identifiers[1].version);
-        assert_eq!(find(name, Version([0, 1, 0])).await, identifiers[1].version);
-        assert_eq!(find(name, Version([4, 2, 0])).await, identifiers[2].version);
-        assert_eq!(find(name, Version([4, 3, 0])).await, Version([4, 3, 0]));
-        assert_eq!(find(name, Version([5, 1, 1])).await, Version([5, 1, 1]));
-        assert_eq!(find(&name[1..], identifiers[0].version).await, identifiers[0].version);
-    }
-
-    #[test]
-    fn a_store_is_found_by_the_major_and_minor_of_its_version() {
-        block_on(find_version::<MemoryStore>("found"));
-    }
-
     #[test]
     fn a_store_of_another_patch_version_is_opened_and_occupied() {
+        let root_path = MemoryRoot::new();
         let [patch, minor, major] = STORE_IDENTIFIER.version.0;
         let version = Version([patch.wrapping_add(1), minor, major]);
         let found = file_store::Identifier { version, ..STORE_IDENTIFIER };
@@ -477,16 +444,16 @@ mod handler_tests {
             ..found
         };
         for identifier in [found, apart] {
-            block_on(MemoryStore::open(identifier, true)).unwrap();
+            MemoryStore::handles(&root_path, identifier.name, identifier.version).1.unwrap();
         }
-        let mut handler = ready();
+        let mut handler = ready(&root_path);
         let (_, commands) = handler.initial_draw();
         assert!(commands.contains(&store::occupancy(found)));
     }
 
     #[test]
     fn the_initial_draw_tags_the_language_and_reveals_the_body() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let (events, commands) = handler.initial_draw();
         assert!(
             matches!(events.as_slice(), [Event::StoreAttached(identifier)] if identifier.name == STORE_IDENTIFIER.name)
@@ -562,7 +529,7 @@ mod handler_tests {
 
     #[test]
     fn choosing_a_language_tags_the_document() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let english = Language::En(En::Gb);
         let commands = process_element(
             &mut handler,
@@ -595,7 +562,7 @@ mod handler_tests {
 
     #[test]
     fn other_targets_and_events_change_nothing() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         assert!(
             process_element(&mut handler, EventType::Click, Page::Sheet.to_dom(), "").1.is_empty()
         );
@@ -623,8 +590,20 @@ mod handler_tests {
         read(handler, SAMPLE)
     }
 
-    fn ready() -> Handler<MemoryStore> {
-        block_on(Handler::ready(0.0, 0.0, 16.0, 0, 0, ColorScheme::Light, String::new()))
+    fn ready(root_path: &MemoryRoot) -> Handler<MemoryStore> {
+        let (version, opened) =
+            MemoryStore::handles(root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version);
+        Handler::ready(
+            file_store::Identifier { version, ..STORE_IDENTIFIER },
+            opened,
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        )
     }
 
     #[test]
@@ -669,7 +648,7 @@ mod handler_tests {
 
     #[test]
     fn choosing_a_file_requests_its_contents_and_nothing_is_fetched_on_the_initial_draw() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let (_, commands) = handler.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         assert!(states(&commands, &Page::Preservation.to_dom(), Attribute::Disabled).is_empty());
@@ -681,7 +660,7 @@ mod handler_tests {
 
     #[test]
     fn a_file_read_part_by_part_is_imported_once_its_size_is_reached() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let (head, tail) = SAMPLE.as_bytes().split_at(20);
         let part =
             |bytes: &[u8]| FileEvent::Part { size: SAMPLE.len() as u32, bytes: bytes.to_vec() };
@@ -713,7 +692,7 @@ mod handler_tests {
             )
         };
         let at = |now_in_ms: i64| from_unix_timestamp_in_ms(now_in_ms, Zone::ZERO);
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         read(&mut handler, 946684800000, &sheet("a"));
         let commands = read(&mut handler, 946771200000, &sheet("b"));
         for (field, date) in [(Profile::Created, "2000-01-01"), (Profile::Modified, "2000-01-02")] {
@@ -741,7 +720,7 @@ mod handler_tests {
             let bytes = SHEET.as_bytes().to_vec();
             handler.process_file(request, FileEvent::Part { size: bytes.len() as u32, bytes }).1
         };
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         read(&mut handler, 946684800000);
         handler.state.save(false);
         assert!(handler.state.saved());
@@ -757,7 +736,7 @@ mod handler_tests {
 
     #[test]
     fn an_imported_sheet_stays_unsaved_until_the_sync_checkbox_saves_it() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let (events, commands) = read_sample(&mut handler);
         assert!(events.is_empty());
         let [
@@ -813,7 +792,7 @@ mod handler_tests {
 
     #[test]
     fn a_saved_investigator_is_listed_on_startup_and_drawn_when_chosen() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         read_sample(&mut handler);
         process_element(&mut handler, EventType::Change, Page::Preservation.to_dom(), "");
         handler.investigator = Record::new(Investigator::ZERO);
@@ -919,7 +898,7 @@ mod handler_tests {
     fn every_field_of_the_sheet_is_stored_and_shown_again() {
         let fields = fields();
         assert_eq!(fields.len(), 393);
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let mut values = Vec::new();
         for (index, (id, tag)) in fields.iter().enumerate() {
             if tag.contains("type=\"checkbox\"") {
@@ -972,7 +951,7 @@ mod handler_tests {
 
     #[test]
     fn a_blank_sheet_becomes_a_new_investigator_with_its_first_change() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         handler.state.now_in_ms = 946684800000;
         let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
         assert!(!noticed(&change(&mut handler, name.clone(), "")));
@@ -996,7 +975,7 @@ mod handler_tests {
 
     #[test]
     fn a_new_sheet_leaves_every_unsaved_change_to_the_next_save() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
         let new = Page::InvestigatorOption(0).to_dom();
         let names = |handler: &Handler<MemoryStore>| {
@@ -1025,7 +1004,7 @@ mod handler_tests {
 
     #[test]
     fn a_new_sheet_is_offered_while_the_list_can_show_it() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
         let new = Page::InvestigatorOption(0).to_dom();
         for n in 1..=INVESTIGATOR_OPTIONS {
@@ -1038,7 +1017,7 @@ mod handler_tests {
 
     #[test]
     fn a_field_left_without_a_change_event_is_stored_once() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
         process_element(&mut handler, EventType::FocusOut, name.clone(), "a");
         assert!(saved(&handler).is_empty());
@@ -1061,7 +1040,7 @@ mod handler_tests {
 
     #[test]
     fn the_blank_sheet_is_drawn_from_the_start() {
-        let (_, commands) = ready().initial_draw();
+        let (_, commands) = ready(&MemoryRoot::new()).initial_draw();
         let dodge = skill_id(Skill::Dodge.number(), &[(Tag::Td, 2)]);
         let accounting = skill_id(Skill::Accounting.number(), &[(Tag::Td, 7)]);
         for (id, value) in [(dodge, "0"), (accounting, "5")] {
@@ -1071,7 +1050,7 @@ mod handler_tests {
 
     #[test]
     fn a_value_the_sheet_cannot_hold_is_reported_and_replaced_by_the_stored_one() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let strength = characteristic_id(Characteristic::Strength, 1);
         change(&mut handler, strength.clone(), "50");
         let stored = saved(&handler);
@@ -1089,7 +1068,7 @@ mod handler_tests {
 
     #[test]
     fn a_change_without_a_store_is_reported_and_taken_back() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let name = Profile::Name.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
         change(&mut handler, name.clone(), "a");
         let held = handler.investigator.clone();
@@ -1102,7 +1081,7 @@ mod handler_tests {
 
     #[test]
     fn a_change_redraws_only_what_follows_from_it() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let sheet = |handler: &mut Handler<MemoryStore>, id: Id, value: &str| {
             let commands = change(handler, id, value);
             commands
@@ -1155,7 +1134,7 @@ mod handler_tests {
 
     #[test]
     fn the_age_buttons_step_the_age_and_stop_at_zero() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let button = |n: u16| {
             let age = Profile::Age.number();
             sheet_id(&[
@@ -1175,7 +1154,7 @@ mod handler_tests {
 
     #[test]
     fn a_known_occupation_is_held_by_kind_and_any_other_by_name() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let occupation = Profile::Occupation.dom::<{ MainSection::Sheet.number()[0] }>()[1].clone();
         for (text, held) in [
             ("Soldier", (Occupation::Soldier, "")),
@@ -1191,7 +1170,7 @@ mod handler_tests {
 
     #[test]
     fn a_chosen_specialization_is_held_once_it_has_points() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let row = Skill::Fighting.number();
         let sword = Specialty::Fighting(Fighting::Sword);
         let brawl = Specialty::Fighting(Fighting::Brawl);
@@ -1222,7 +1201,7 @@ mod handler_tests {
 
     #[test]
     fn a_choice_without_points_ends_with_the_sheet_it_was_made_on() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let row = Skill::Fighting.number();
         process_element(&mut handler, EventType::Click, option_id(row, 1), "");
         let sheet = r#"{ "identifier": "01a225ea48597af5aa3b601e309f1071" }"#;
@@ -1233,7 +1212,7 @@ mod handler_tests {
 
     #[test]
     fn the_own_language_follows_the_education_wherever_its_points_are_held() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         change(&mut handler, characteristic_id(Characteristic::Education, 1), "50");
         let row = Skill::LanguageOwn.number();
         let name = every_dom::<{ MainSection::Sheet.number()[0] }>()
@@ -1252,7 +1231,7 @@ mod handler_tests {
 
     #[test]
     fn a_memo_emptied_again_leaves_no_blank_behind() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let memo = |n: u16| {
             sheet_id(&[(Tag::Section, 170), (Tag::Dl, 0), (Tag::Dd, 170 + n), (Tag::Textarea, 0)])
         };
@@ -1265,7 +1244,7 @@ mod handler_tests {
 
     #[test]
     fn points_entered_before_the_specialization_move_to_the_one_chosen() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let row = Skill::Science.number();
         change(&mut handler, points_id(row, 4), "25");
         assert_eq!(handler.investigator.skills[Skill::Science.index()], points(0, 25, 0, 0));
@@ -1277,7 +1256,7 @@ mod handler_tests {
 
     #[test]
     fn an_unlisted_specialization_goes_to_the_free_row_and_is_refused_while_it_is_taken() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let (row, free) = (Skill::ArtAndCraft.number(), Skill::ArtAndCraft.free_row().unwrap());
         let commands = change(&mut handler, name_id(row), "Origami");
         assert!(!noticed(&commands));
@@ -1298,7 +1277,7 @@ mod handler_tests {
 
     #[test]
     fn one_backstory_entry_at_most_is_the_key_connection() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let checkbox = |entry: &Backstory| {
             sheet_id(&[
                 (Tag::Section, 160),
@@ -1319,7 +1298,7 @@ mod handler_tests {
 
     #[test]
     fn an_import_keeps_the_possessions_it_cannot_read() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         const SHEET: &str =
             r#"{ "identifier": "01a225ea48597af5aa3b601e309f1071", "Profile": { "Name": "a" } }"#;
         read(&mut handler, SHEET);
@@ -1335,7 +1314,7 @@ mod handler_tests {
 
     #[test]
     fn an_unreadable_file_is_reported_and_a_read_started_earlier_is_ignored() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         let earlier = start(&mut handler);
         let request = start(&mut handler);
         assert!(handler.process_file(earlier, FileEvent::Unreadable).1.is_empty());
@@ -1348,7 +1327,7 @@ mod handler_tests {
 
     #[test]
     fn closing_the_handler_releases_the_store() {
-        let mut handler = ready();
+        let mut handler = ready(&MemoryRoot::new());
         assert!(handler.state.save(false).0.is_empty());
         assert!(handler.close().is_empty());
         let (events, commands) = handler.state.save(false);
@@ -1364,10 +1343,14 @@ mod handler_tests {
     }
     #[test]
     fn a_store_attached_again_lists_its_saved_investigators() {
-        let mut handler = ready();
+        let root_path = MemoryRoot::new();
+        let mut handler = ready(&root_path);
         read_sample(&mut handler);
         process_element(&mut handler, EventType::Change, Page::Preservation.to_dom(), "");
-        let disk = block_on(MemoryStore::open(STORE_IDENTIFIER, true)).unwrap();
+        let disk =
+            MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version)
+                .1
+                .unwrap();
 
         handler.close();
         handler.process_lost();
@@ -1379,9 +1362,13 @@ mod handler_tests {
 
     #[test]
     fn a_lost_store_is_replaced_and_the_pending_change_survives() {
-        let mut handler = ready();
+        let root_path = MemoryRoot::new();
+        let mut handler = ready(&root_path);
         handler.state.store.as_mut().unwrap().set(1, b"kept".to_vec());
-        let disk = block_on(MemoryStore::open(STORE_IDENTIFIER, true)).unwrap();
+        let disk =
+            MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version)
+                .1
+                .unwrap();
 
         handler.close();
         let (events, _) = handler.state.save(false);
@@ -1399,10 +1386,14 @@ mod handler_tests {
     }
 
     fn walk(seed: u64) {
+        let root_path = MemoryRoot::new();
         let preservation = Page::Preservation.to_dom();
         let mut rng = Rng::new(seed);
-        let mut handler = ready();
-        let disk = block_on(MemoryStore::open(STORE_IDENTIFIER, true)).unwrap();
+        let mut handler = ready(&root_path);
+        let disk =
+            MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version)
+                .1
+                .unwrap();
         let mut disabled = [true, true];
         let mut imported: Vec<Identifier> = Vec::new();
         let mut held: Option<Identifier> = None;
@@ -1501,6 +1492,7 @@ mod handler_tests {
 
     #[test]
     fn the_keyring_follows_the_dialog_the_form_and_the_session_responses() {
+        let root_path = MemoryRoot::new();
         let (email, password) = ("a@example.jp", "passphrase");
         let stretch = credential::stretch(email, password).unwrap();
         let wrap_key = credential::wrap_key(&stretch);
@@ -1529,7 +1521,7 @@ mod handler_tests {
         let responses = [(200, accepted, true), (200, vec![1, 2, 3], false), (401, vec![], false)];
         for seed in 0..8 {
             let mut rng = Rng::new(seed);
-            let mut handler = ready();
+            let mut handler = ready(&root_path);
             let mut dom: Vec<(dom::Id, Attribute, bool)> = Vec::new();
             for &authentication in Authentication::list() {
                 dom.push((authentication.to_dom(), Attribute::Hidden, true));
