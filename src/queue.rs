@@ -57,6 +57,47 @@ impl Queue {
         }
     }
 
+    pub(crate) fn start(
+        identifier: file_store::Identifier,
+        opened: Opened<Store>,
+        pointer_coarse: bool,
+        viewport_width_in_px: f64,
+        viewport_height_in_px: f64,
+        rem_in_px: f64,
+        now_in_ms: u64,
+        timezone_offset_minutes: i32,
+        color_scheme: String,
+        query: String,
+        visibility_state: u8,
+    ) {
+        let handler = Handler::ready(
+            identifier,
+            opened,
+            viewport_width_in_px,
+            viewport_height_in_px,
+            rem_in_px,
+            now_in_ms,
+            timezone_offset_minutes,
+            ColorScheme::from_name(&color_scheme).unwrap_or(ColorScheme::Light),
+            query,
+        );
+        let mut queue = Queue::new(pointer_coarse, handler);
+
+        queue.visibility = VisibilityState::from(visibility_state);
+
+        let (events, commands) = queue.handler.initial_draw();
+        queue.commands.extend(commands);
+        for event in events {
+            queue.run(now_in_ms, event);
+        }
+
+        RUNNING.store(true, Ordering::Relaxed);
+        let slot: *mut Option<Queue> = &raw mut QUEUE;
+        // SAFETY: `start` runs once on the single app thread before `process_event` /
+        // `serve` start reading `QUEUE`, so no other reference exists.
+        unsafe { *slot = Some(queue) };
+    }
+
     fn dispatch(&mut self, event: Event) -> (Vec<Event>, Vec<Command>) {
         let Self { handler, pointer, thresholds, .. } = self;
 
@@ -198,49 +239,6 @@ impl Queue {
 
     pub fn take_commands(&mut self) -> Vec<Command> {
         mem::take(&mut self.commands)
-    }
-}
-
-impl Queue {
-    pub(crate) fn start(
-        identifier: file_store::Identifier,
-        opened: Opened<Store>,
-        pointer_coarse: bool,
-        viewport_width_in_px: f64,
-        viewport_height_in_px: f64,
-        rem_in_px: f64,
-        now_in_ms: u64,
-        timezone_offset_minutes: i32,
-        color_scheme: String,
-        query: String,
-        visibility_state: u8,
-    ) {
-        let handler = Handler::ready(
-            identifier,
-            opened,
-            viewport_width_in_px,
-            viewport_height_in_px,
-            rem_in_px,
-            now_in_ms,
-            timezone_offset_minutes,
-            ColorScheme::from_name(&color_scheme).unwrap_or(ColorScheme::Light),
-            query,
-        );
-        let mut queue = Queue::new(pointer_coarse, handler);
-
-        queue.visibility = VisibilityState::from(visibility_state);
-
-        let (events, commands) = queue.handler.initial_draw();
-        queue.commands.extend(commands);
-        for event in events {
-            queue.run(now_in_ms, event);
-        }
-
-        RUNNING.store(true, Ordering::Relaxed);
-        let slot: *mut Option<Queue> = &raw mut QUEUE;
-        // SAFETY: `start` runs once on the single app thread before `process_event` /
-        // `serve` start reading `QUEUE`, so no other reference exists.
-        unsafe { *slot = Some(queue) };
     }
 }
 

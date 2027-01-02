@@ -214,6 +214,23 @@ impl WireError for FileStoreError {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Identifier {
+    pub name:    &'static str,
+    pub version: Version,
+}
+
+impl Identifier {
+    /// ```
+    /// # use app::{Version, file_store::Identifier};
+    /// let identifier = Identifier { name: "versions", version: Version([0, 1, 0]) };
+    /// assert_eq!(identifier.file("snap"), "versions.000100.snap");
+    /// ```
+    pub fn file(&self, extension: &str) -> String {
+        format!("{}.{}.{}", self.name, stringify(&self.version), extension)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum File {
     Snapshot,
@@ -370,21 +387,6 @@ impl Input<'_> for FilePath {
     }
 }
 
-pub struct Index {
-    /// Whole current state, including unsaved mutations.
-    memory:  BTreeMap<u32, Vec<u8>>,
-    /// Last issued id (in-process monotonic; see `issue_id`).
-    next_id: u32,
-    /// Flush-confirmed end of the log. The record prefix `[0, log_end)` is
-    /// the committed truth; bytes past it are torn garbage or an unconfirmed
-    /// batch and are cut off by the next `save()`.
-    log_end: u32,
-    /// Ids set since the last successful save.
-    unsaved: IdSet,
-    /// Ids deleted since the last successful save.
-    deleted: IdSet,
-}
-
 struct IdSet(Vec<u32>);
 impl IdSet {
     const fn new() -> Self {
@@ -420,6 +422,21 @@ impl IdSet {
     }
 }
 
+pub struct Index {
+    /// Whole current state, including unsaved mutations.
+    memory:  BTreeMap<u32, Vec<u8>>,
+    /// Last issued id (in-process monotonic; see `issue_id`).
+    next_id: u32,
+    /// Flush-confirmed end of the log. The record prefix `[0, log_end)` is
+    /// the committed truth; bytes past it are torn garbage or an unconfirmed
+    /// batch and are cut off by the next `save()`.
+    log_end: u32,
+    /// Ids set since the last successful save.
+    unsaved: IdSet,
+    /// Ids deleted since the last successful save.
+    deleted: IdSet,
+}
+
 impl Index {
     pub(crate) const fn new() -> Self {
         Self {
@@ -444,6 +461,13 @@ impl Index {
             )));
         }
         Ok(&log_bytes[..end])
+    }
+}
+
+#[cfg(test)]
+impl Index {
+    pub fn count_pending(&self) -> usize {
+        self.unsaved.len() + self.deleted.len()
     }
 }
 
@@ -504,23 +528,6 @@ fn append(
 
     store.flush(file)?;
     Ok(())
-}
-
-#[derive(Clone, Copy)]
-pub struct Identifier {
-    pub name:    &'static str,
-    pub version: Version,
-}
-
-impl Identifier {
-    /// ```
-    /// # use app::{Version, file_store::Identifier};
-    /// let identifier = Identifier { name: "versions", version: Version([0, 1, 0]) };
-    /// assert_eq!(identifier.file("snap"), "versions.000100.snap");
-    /// ```
-    pub fn file(&self, extension: &str) -> String {
-        format!("{}.{}.{}", self.name, stringify(&self.version), extension)
-    }
 }
 
 pub trait FileStore: Sized {
@@ -884,6 +891,35 @@ pub struct MemoryStore {
 }
 
 impl MemoryStore {
+    /// Opens the snapshot and the log of `name`, creating them when absent, at
+    /// the greatest existing version with the major and minor of `version`, or
+    /// at `version` itself when there is none. Returns that version with the
+    /// handles.
+    ///
+    /// ```
+    /// # use app::{Version, file_store::{File, FilePath, MemoryRoot, MemoryStore}};
+    /// let root = MemoryRoot::new();
+    /// for patch in [3, 5] {
+    ///     root.open(&FilePath::new("tenant", Version([patch, 1, 0]), File::Snapshot).unwrap());
+    /// }
+    /// assert_eq!(MemoryStore::handles(&root, "tenant", Version([0, 1, 0])).0, Version([5, 1, 0]));
+    /// assert_eq!(MemoryStore::handles(&root, "tenant", Version([0, 2, 0])).0, Version([0, 2, 0]));
+    /// ```
+    pub fn handles(
+        root: &MemoryRoot,
+        name: &str,
+        version: Version,
+    ) -> (Version, Result<(MemoryFile, MemoryFile), FileStoreError>) {
+        let found = match FilePath::new(name, version, File::Snapshot) {
+            Ok(path) => version.find(&root.list(&path)),
+            Err(error) => return (version, Err(error)),
+        };
+        let opened = FilePath::new(name, found, File::Snapshot).and_then(|snapshot| {
+            Ok((root.open(&snapshot), root.open(&FilePath::new(name, found, File::Log)?)))
+        });
+        (found, opened)
+    }
+
     fn select(&self, file: File) -> &MemoryFile {
         match file {
             File::Snapshot => &self.snapshot,
@@ -952,44 +988,6 @@ impl FileStore for MemoryStore {
     fn close(&self) {
         self.snapshot.1.set(true);
         self.log.1.set(true);
-    }
-}
-
-impl MemoryStore {
-    /// Opens the snapshot and the log of `name`, creating them when absent, at
-    /// the greatest existing version with the major and minor of `version`, or
-    /// at `version` itself when there is none. Returns that version with the
-    /// handles.
-    ///
-    /// ```
-    /// # use app::{Version, file_store::{File, FilePath, MemoryRoot, MemoryStore}};
-    /// let root = MemoryRoot::new();
-    /// for patch in [3, 5] {
-    ///     root.open(&FilePath::new("tenant", Version([patch, 1, 0]), File::Snapshot).unwrap());
-    /// }
-    /// assert_eq!(MemoryStore::handles(&root, "tenant", Version([0, 1, 0])).0, Version([5, 1, 0]));
-    /// assert_eq!(MemoryStore::handles(&root, "tenant", Version([0, 2, 0])).0, Version([0, 2, 0]));
-    /// ```
-    pub fn handles(
-        root: &MemoryRoot,
-        name: &str,
-        version: Version,
-    ) -> (Version, Result<(MemoryFile, MemoryFile), FileStoreError>) {
-        let found = match FilePath::new(name, version, File::Snapshot) {
-            Ok(path) => version.find(&root.list(&path)),
-            Err(error) => return (version, Err(error)),
-        };
-        let opened = FilePath::new(name, found, File::Snapshot).and_then(|snapshot| {
-            Ok((root.open(&snapshot), root.open(&FilePath::new(name, found, File::Log)?)))
-        });
-        (found, opened)
-    }
-}
-
-#[cfg(test)]
-impl Index {
-    pub fn count_pending(&self) -> usize {
-        self.unsaved.len() + self.deleted.len()
     }
 }
 

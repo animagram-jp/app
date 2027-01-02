@@ -1855,6 +1855,195 @@ impl Timer {
     }
 }
 
+#[cfg(all(feature = "file_store", target_arch = "wasm32", not(test)))]
+pub(crate) type Store = OpfsStore;
+#[cfg(not(all(feature = "file_store", target_arch = "wasm32", not(test))))]
+pub(crate) type Store = MemoryStore;
+
+#[cfg(all(feature = "file_store", target_arch = "wasm32", not(test)))]
+use opfs_store::handles;
+
+#[cfg(not(all(feature = "file_store", target_arch = "wasm32", not(test))))]
+async fn handles(
+    root: &mut Option<MemoryRoot>,
+    identifier: Identifier,
+) -> (Identifier, Opened<Store>) {
+    let (version, opened) = MemoryStore::handles(
+        root.get_or_insert_with(MemoryRoot::new),
+        identifier.name,
+        identifier.version,
+    );
+    (Identifier { version, ..identifier }, opened)
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub async fn start(
+    pointer_coarse: bool,
+    viewport_width_in_px: f64,
+    viewport_height_in_px: f64,
+    rem_in_px: f64,
+    now_in_ms: u64,
+    timezone_offset_minutes: i32,
+    color_scheme: String,
+    query: String,
+    visibility_state: u8,
+) {
+    let (identifier, opened) = handles(&mut None, Queue::IDENTIFIER).await;
+    Queue::start(
+        identifier,
+        opened,
+        pointer_coarse,
+        viewport_width_in_px,
+        viewport_height_in_px,
+        rem_in_px,
+        now_in_ms,
+        timezone_offset_minutes,
+        color_scheme,
+        query,
+        visibility_state,
+    );
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+pub const REOPEN_INTERVAL_IN_MS: u64 = 250;
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+pub const REOPEN_ATTEMPTS: u32 = 40;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+#[wasm_bindgen]
+pub async fn serve(
+    pointer_coarse: bool,
+    viewport_width_in_px: f64,
+    viewport_height_in_px: f64,
+    rem_in_px: f64,
+    started_in_ms: u64,
+    timezone_offset_minutes: i32,
+    color_scheme: String,
+    query: String,
+    visibility_state: u8,
+) {
+    let mut root = None;
+    let (identifier, opened) = handles(&mut root, Queue::IDENTIFIER).await;
+    Queue::start(
+        identifier,
+        opened,
+        pointer_coarse,
+        viewport_width_in_px,
+        viewport_height_in_px,
+        rem_in_px,
+        started_in_ms,
+        timezone_offset_minutes,
+        color_scheme,
+        query,
+        visibility_state,
+    );
+    let mut timer = Timer::NONE;
+    let mut retry: Option<(Identifier, u32, u64)> = None;
+    while RUNNING.load(Ordering::Relaxed) {
+        {
+            let slot: *mut Option<Queue> = &raw mut QUEUE;
+            // SAFETY: same as `process_event`; the reference is dropped before the `await`
+            // and taken again after it.
+            let wanted = unsafe { (*slot).as_mut() }.and_then(|queue| {
+                let now_in_ms = now_in_ms();
+                ARENA.read_ring(Ring::EVENT, |frame| queue.process(now_in_ms, frame));
+                for request in timer.take(now_in_ms) {
+                    queue.run(now_in_ms, Event::Timeout(request));
+                }
+                let mut commands = queue.take_commands();
+                timer.hold(&mut commands, now_in_ms);
+                flush(&commands);
+                queue.reopen_wanted()
+            });
+            if let Some(identifier) = wanted {
+                retry = Some((identifier, 0, 0));
+            }
+            if let Some((identifier, attempts, due_in_ms)) = retry
+                && now_in_ms() >= due_in_ms
+            {
+                let (found, opened) = handles(&mut root, identifier).await;
+                match opened {
+                    Err(FileStoreError::NoModificationAllowed(_)) if attempts < REOPEN_ATTEMPTS => {
+                        retry =
+                            Some((identifier, attempts + 1, now_in_ms() + REOPEN_INTERVAL_IN_MS));
+                    }
+                    opened => {
+                        retry = None;
+                        // SAFETY: same as above; nothing else borrows `QUEUE` across the `await`.
+                        if let Some(queue) = unsafe { (*slot).as_mut() } {
+                            let now_in_ms = now_in_ms();
+                            queue.opened(now_in_ms, found, opened);
+                            let mut commands = queue.take_commands();
+                            timer.hold(&mut commands, now_in_ms);
+                            flush(&commands);
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        let write = ARENA.get_write_count(Ring::EVENT);
+        if RUNNING.load(Ordering::Relaxed) && ARENA.get_read_count(Ring::EVENT) == write {
+            let due = [retry.map(|(_, _, due_in_ms)| due_in_ms), timer.due()];
+            let timeout_in_ns =
+                due.into_iter().flatten().min().map_or(-1, |due_in_ms| {
+                    (due_in_ms.saturating_sub(now_in_ms()) * 1_000_000) as i64
+                });
+            // SAFETY: `serve` only runs in the dedicated worker agent.
+            unsafe { ARENA.wait(Ring::EVENT, write, timeout_in_ns) };
+        }
+    }
+    let slot: *mut Option<Queue> = &raw mut QUEUE;
+    // SAFETY: same as `process_event`. `QUEUE` holds JS handles of this instance, so it is
+    // dropped here, not in the next worker's `Queue::start`.
+    drop(unsafe { (*slot).take() });
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub fn process_event() {
+    let slot: *mut Option<Queue> = &raw mut QUEUE;
+    // SAFETY: `QUEUE` is only touched from the single app thread, and the JS event loop
+    // calls the exported functions one at a time, so no other reference exists while
+    // this one is alive.
+    let Some(queue) = (unsafe { (*slot).as_mut() }) else {
+        return;
+    };
+    let now_in_ms = now_in_ms();
+    ARENA.read_ring(Ring::EVENT, |frame| queue.process(now_in_ms, frame));
+    flush(&queue.take_commands());
+}
+
+pub(crate) fn flush(commands: &[Command]) {
+    let mut frame = Vec::new();
+    let emitted = commands.iter().all(|command| {
+        frame.clear();
+        command.encode(&mut frame);
+        emit(&frame)
+    });
+    if !emitted {
+        report_error(Error::Arena(ArenaError::CommandOverflow));
+    }
+}
+
+pub fn emit(frame: &[u8]) -> bool {
+    assert!(
+        frame.len() <= FETCH_SIZE_MAX,
+        "command frame too large: {} > {}",
+        frame.len(),
+        FETCH_SIZE_MAX,
+    );
+    let written = ARENA.write_ring(Ring::COMMAND, frame);
+    #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+    ARENA.notify(Ring::COMMAND);
+    written
+}
+
+pub fn report_error(error: Error) {
+    let mut frame = Vec::new();
+    Command::Error { error }.encode(&mut frame);
+    let _ = emit(&frame);
+}
+
 #[cfg(all(feature = "file_store", target_arch = "wasm32"))]
 mod opfs_store {
     use alloc::{format, string::ToString, vec::Vec};
@@ -1982,6 +2171,41 @@ mod opfs_store {
     }
 
     impl OpfsStore {
+        /// Opens the snapshot and the log of `name`, creating them when absent, at
+        /// the greatest existing version with the major and minor of `version`, or
+        /// at `version` itself when there is none. Returns that version with the
+        /// handles.
+        async fn handles(
+            root: &FileSystemDirectoryHandle,
+            name: &str,
+            version: Version,
+        ) -> (Version, Opened<Self>) {
+            let versions = match FilePath::new(name, version, File::Snapshot) {
+                Ok(path) => list(root, &path).await,
+                Err(error) => Err(error),
+            };
+            let found = match versions {
+                Ok(versions) => version.find(&versions),
+                Err(error) => return (version, Err(error)),
+            };
+            let opened = async {
+                let (snapshot, log) = (
+                    FilePath::new(name, found, File::Snapshot)?,
+                    FilePath::new(name, found, File::Log)?,
+                );
+                let snapshot = open(root, &snapshot).await?;
+                match open(root, &log).await {
+                    Ok(log) => Ok((snapshot, log)),
+                    Err(error) => {
+                        snapshot.close();
+                        Err(error)
+                    }
+                }
+            }
+            .await;
+            (found, opened)
+        }
+
         fn file(&self, file: File) -> &FileSystemSyncAccessHandle {
             match file {
                 File::Snapshot => &self.snapshot,
@@ -2036,43 +2260,6 @@ mod opfs_store {
         fn close(&self) {
             self.snapshot.close();
             self.log.close();
-        }
-    }
-
-    impl OpfsStore {
-        /// Opens the snapshot and the log of `name`, creating them when absent, at
-        /// the greatest existing version with the major and minor of `version`, or
-        /// at `version` itself when there is none. Returns that version with the
-        /// handles.
-        async fn handles(
-            root: &FileSystemDirectoryHandle,
-            name: &str,
-            version: Version,
-        ) -> (Version, Opened<Self>) {
-            let versions = match FilePath::new(name, version, File::Snapshot) {
-                Ok(path) => list(root, &path).await,
-                Err(error) => Err(error),
-            };
-            let found = match versions {
-                Ok(versions) => version.find(&versions),
-                Err(error) => return (version, Err(error)),
-            };
-            let opened = async {
-                let (snapshot, log) = (
-                    FilePath::new(name, found, File::Snapshot)?,
-                    FilePath::new(name, found, File::Log)?,
-                );
-                let snapshot = open(root, &snapshot).await?;
-                match open(root, &log).await {
-                    Ok(log) => Ok((snapshot, log)),
-                    Err(error) => {
-                        snapshot.close();
-                        Err(error)
-                    }
-                }
-            }
-            .await;
-            (found, opened)
         }
     }
 
@@ -2287,195 +2474,6 @@ mod opfs_store {
 
 #[cfg(all(feature = "file_store", target_arch = "wasm32"))]
 pub use opfs_store::OpfsStore;
-
-#[cfg(all(feature = "file_store", target_arch = "wasm32", not(test)))]
-pub(crate) type Store = OpfsStore;
-#[cfg(not(all(feature = "file_store", target_arch = "wasm32", not(test))))]
-pub(crate) type Store = MemoryStore;
-
-#[cfg(all(feature = "file_store", target_arch = "wasm32", not(test)))]
-use opfs_store::handles;
-
-#[cfg(not(all(feature = "file_store", target_arch = "wasm32", not(test))))]
-async fn handles(
-    root: &mut Option<MemoryRoot>,
-    identifier: Identifier,
-) -> (Identifier, Opened<Store>) {
-    let (version, opened) = MemoryStore::handles(
-        root.get_or_insert_with(MemoryRoot::new),
-        identifier.name,
-        identifier.version,
-    );
-    (Identifier { version, ..identifier }, opened)
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
-pub async fn start(
-    pointer_coarse: bool,
-    viewport_width_in_px: f64,
-    viewport_height_in_px: f64,
-    rem_in_px: f64,
-    now_in_ms: u64,
-    timezone_offset_minutes: i32,
-    color_scheme: String,
-    query: String,
-    visibility_state: u8,
-) {
-    let (identifier, opened) = handles(&mut None, Queue::IDENTIFIER).await;
-    Queue::start(
-        identifier,
-        opened,
-        pointer_coarse,
-        viewport_width_in_px,
-        viewport_height_in_px,
-        rem_in_px,
-        now_in_ms,
-        timezone_offset_minutes,
-        color_scheme,
-        query,
-        visibility_state,
-    );
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-pub const REOPEN_INTERVAL_IN_MS: u64 = 250;
-#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-pub const REOPEN_ATTEMPTS: u32 = 40;
-
-#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-#[wasm_bindgen]
-pub async fn serve(
-    pointer_coarse: bool,
-    viewport_width_in_px: f64,
-    viewport_height_in_px: f64,
-    rem_in_px: f64,
-    started_in_ms: u64,
-    timezone_offset_minutes: i32,
-    color_scheme: String,
-    query: String,
-    visibility_state: u8,
-) {
-    let mut root = None;
-    let (identifier, opened) = handles(&mut root, Queue::IDENTIFIER).await;
-    Queue::start(
-        identifier,
-        opened,
-        pointer_coarse,
-        viewport_width_in_px,
-        viewport_height_in_px,
-        rem_in_px,
-        started_in_ms,
-        timezone_offset_minutes,
-        color_scheme,
-        query,
-        visibility_state,
-    );
-    let mut timer = Timer::NONE;
-    let mut retry: Option<(Identifier, u32, u64)> = None;
-    while RUNNING.load(Ordering::Relaxed) {
-        {
-            let slot: *mut Option<Queue> = &raw mut QUEUE;
-            // SAFETY: same as `process_event`; the reference is dropped before the `await`
-            // and taken again after it.
-            let wanted = unsafe { (*slot).as_mut() }.and_then(|queue| {
-                let now_in_ms = now_in_ms();
-                ARENA.read_ring(Ring::EVENT, |frame| queue.process(now_in_ms, frame));
-                for request in timer.take(now_in_ms) {
-                    queue.run(now_in_ms, Event::Timeout(request));
-                }
-                let mut commands = queue.take_commands();
-                timer.hold(&mut commands, now_in_ms);
-                flush(&commands);
-                queue.reopen_wanted()
-            });
-            if let Some(identifier) = wanted {
-                retry = Some((identifier, 0, 0));
-            }
-            if let Some((identifier, attempts, due_in_ms)) = retry
-                && now_in_ms() >= due_in_ms
-            {
-                let (found, opened) = handles(&mut root, identifier).await;
-                match opened {
-                    Err(FileStoreError::NoModificationAllowed(_)) if attempts < REOPEN_ATTEMPTS => {
-                        retry =
-                            Some((identifier, attempts + 1, now_in_ms() + REOPEN_INTERVAL_IN_MS));
-                    }
-                    opened => {
-                        retry = None;
-                        // SAFETY: same as above; nothing else borrows `QUEUE` across the `await`.
-                        if let Some(queue) = unsafe { (*slot).as_mut() } {
-                            let now_in_ms = now_in_ms();
-                            queue.opened(now_in_ms, found, opened);
-                            let mut commands = queue.take_commands();
-                            timer.hold(&mut commands, now_in_ms);
-                            flush(&commands);
-                        }
-                    }
-                }
-                continue;
-            }
-        }
-        let write = ARENA.get_write_count(Ring::EVENT);
-        if RUNNING.load(Ordering::Relaxed) && ARENA.get_read_count(Ring::EVENT) == write {
-            let due = [retry.map(|(_, _, due_in_ms)| due_in_ms), timer.due()];
-            let timeout_in_ns =
-                due.into_iter().flatten().min().map_or(-1, |due_in_ms| {
-                    (due_in_ms.saturating_sub(now_in_ms()) * 1_000_000) as i64
-                });
-            // SAFETY: `serve` only runs in the dedicated worker agent.
-            unsafe { ARENA.wait(Ring::EVENT, write, timeout_in_ns) };
-        }
-    }
-    let slot: *mut Option<Queue> = &raw mut QUEUE;
-    // SAFETY: same as `process_event`. `QUEUE` holds JS handles of this instance, so it is
-    // dropped here, not in the next worker's `Queue::start`.
-    drop(unsafe { (*slot).take() });
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
-pub fn process_event() {
-    let slot: *mut Option<Queue> = &raw mut QUEUE;
-    // SAFETY: `QUEUE` is only touched from the single app thread, and the JS event loop
-    // calls the exported functions one at a time, so no other reference exists while
-    // this one is alive.
-    let Some(queue) = (unsafe { (*slot).as_mut() }) else {
-        return;
-    };
-    let now_in_ms = now_in_ms();
-    ARENA.read_ring(Ring::EVENT, |frame| queue.process(now_in_ms, frame));
-    flush(&queue.take_commands());
-}
-
-pub(crate) fn flush(commands: &[Command]) {
-    let mut frame = Vec::new();
-    let emitted = commands.iter().all(|command| {
-        frame.clear();
-        command.encode(&mut frame);
-        emit(&frame)
-    });
-    if !emitted {
-        report_error(Error::Arena(ArenaError::CommandOverflow));
-    }
-}
-
-pub fn emit(frame: &[u8]) -> bool {
-    assert!(
-        frame.len() <= FETCH_SIZE_MAX,
-        "command frame too large: {} > {}",
-        frame.len(),
-        FETCH_SIZE_MAX,
-    );
-    let written = ARENA.write_ring(Ring::COMMAND, frame);
-    #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-    ARENA.notify(Ring::COMMAND);
-    written
-}
-
-pub fn report_error(error: Error) {
-    let mut frame = Vec::new();
-    Command::Error { error }.encode(&mut frame);
-    let _ = emit(&frame);
-}
 
 #[cfg(test)]
 mod emit_tests {
