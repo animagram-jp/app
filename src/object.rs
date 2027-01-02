@@ -81,9 +81,11 @@ impl Display for Identifier {
 
 bit::composite! {
     /// ```
-    /// # use app::{bit::Zero, object::{Created, Head, Identifier, Modified}};
+    /// # use app::{bit::Zero, object::{Created, Head, Identifier, Modified, new_identifier}};
     /// let mut head = Head::ZERO;
     /// head.stamp(946684800000);
+    /// assert_eq!(head.get::<Identifier>(), Identifier::ZERO);
+    /// head.set(new_identifier(946684800000));
     /// let (identifier, created) = (head.get::<Identifier>(), head.get::<Created>());
     /// assert_ne!(identifier, Identifier::ZERO);
     /// head.touch(946684860000);
@@ -96,7 +98,6 @@ bit::composite! {
 impl Head {
     pub fn stamp(&mut self, now_in_ms: u64) {
         let now = from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
-        self.set(new_identifier(now_in_ms));
         self.set(Created(now));
         self.set(Modified(now));
     }
@@ -168,6 +169,10 @@ impl<B: Body> Output for Record<B> {
     }
 }
 
+pub fn identify(bytes: &[u8]) -> Option<Identifier> {
+    Identifier::decode(&mut bytes.get(1..)?)
+}
+
 pub fn new_identifier(now_in_ms: u64) -> Identifier {
     let unix_timestamp_in_ms = u128::from(now_in_ms);
     let mut bytes = [0u8; 10];
@@ -223,8 +228,6 @@ impl List {
             .collect()
     }
 }
-
-// --- toast ---
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToastPart {
@@ -303,21 +306,27 @@ impl<const INPUT_NUMBER: u16> Preservation<INPUT_NUMBER> {
         self.persistence.saved()
     }
 
-    pub fn mark(&mut self, persistence: Persistence) -> Command {
+    pub fn mark(&mut self, persistence: Persistence) -> Vec<Command> {
         self.persistence = persistence;
         self.draw()
     }
 
-    pub fn draw(&self) -> Command {
-        if self.saved() {
-            Command::SetAttribute {
-                id:        Self::to_dom(),
-                attribute: Attribute::Checked,
-                value:     String::new(),
-            }
-        } else {
-            Command::RemoveAttribute { id: Self::to_dom(), attribute: Attribute::Checked }
-        }
+    pub fn draw(&self) -> Vec<Command> {
+        vec![
+            Command::RemoveAttribute { id: Self::to_dom(), attribute: Attribute::Checked },
+            if self.saved() {
+                Command::SetAttribute {
+                    id:        Self::to_dom(),
+                    attribute: Attribute::Disabled,
+                    value:     String::new(),
+                }
+            } else {
+                Command::RemoveAttribute {
+                    id:        Self::to_dom(),
+                    attribute: Attribute::Disabled,
+                }
+            },
+        ]
     }
 }
 
@@ -434,8 +443,6 @@ impl<const BUTTON_NUMBER: u16, const DIV_NUMBER: u16> Language<BUTTON_NUMBER, DI
             .collect()
     }
 }
-
-// --- dialog ---
 
 pub trait Content {
     fn display(&self, language: Lang) -> &'static str;
@@ -834,22 +841,28 @@ mod preservation_tests {
     }
 
     #[test]
-    fn every_mark_checks_the_box_exactly_when_the_new_persistence_is_saved() {
+    fn every_mark_unchecks_the_box_and_disables_it_exactly_when_the_new_persistence_is_saved() {
         for &from in Persistence::LIST {
             for &to in Persistence::LIST {
                 let mut preservation = Preservation::<2>::new(from);
-                let command = preservation.mark(to);
+                let commands = preservation.mark(to);
                 let id = Preservation::<2>::to_dom();
-                let expected = if to.saved() {
-                    Command::SetAttribute {
-                        id,
+                let expected = vec![
+                    Command::RemoveAttribute {
+                        id:        id.clone(),
                         attribute: Attribute::Checked,
-                        value: String::new(),
-                    }
-                } else {
-                    Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                };
-                assert_eq!(command, expected, "{from:?} -> {to:?}");
+                    },
+                    if to.saved() {
+                        Command::SetAttribute {
+                            id,
+                            attribute: Attribute::Disabled,
+                            value: String::new(),
+                        }
+                    } else {
+                        Command::RemoveAttribute { id, attribute: Attribute::Disabled }
+                    },
+                ];
+                assert_eq!(commands, expected, "{from:?} -> {to:?}");
                 assert_eq!(preservation.persistence(), to, "{from:?} -> {to:?}");
                 assert_eq!(preservation.draw(), expected, "{from:?} -> {to:?}");
             }

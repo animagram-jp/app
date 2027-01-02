@@ -440,6 +440,40 @@ fn a_page_that_awaits_a_vacancy_stops_occupying() {
 }
 
 #[test]
+fn a_pointer_outside_every_root_is_told_unless_it_presses() {
+    let body = Id::new(&[(Tag::Body, 0)]);
+    let output = Id::new(&[(Tag::Main, 0), (Tag::Output, 0)]);
+
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let site = Site::serve({
+        let told = Arc::clone(&told);
+        move |Exchange { event, .. }| match event {
+            None => vec![Command::SetText { id: output.clone(), value: "1".to_string() }],
+            Some(Event::Element(element)) => {
+                let origin = element.root_origin();
+                told.lock().unwrap().push((element.event_type, element.id, origin));
+                Vec::new()
+            }
+            Some(_) => Vec::new(),
+        }
+    });
+
+    let browser = Browser::open(&format!("{}/", site.origin));
+    browser.wait("return take_texts()", |texts| texts == &json!(["1"]));
+    browser.execute(
+        "for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+            document.body.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 3, clientY: 4, pointerId: 1 }));
+        }",
+    );
+
+    let expected: Vec<_> = [EventType::PointerMove, EventType::PointerUp, EventType::PointerCancel]
+        .map(|event_type| (event_type, body.clone(), (3.0, 4.0)))
+        .into();
+    wait(|| told.lock().unwrap().len() >= expected.len());
+    assert_eq!(*told.lock().unwrap(), expected);
+}
+
+#[test]
 fn the_visual_viewport_tells_its_size_and_scale_once_it_is_resized() {
     let output = Id::new(&[(Tag::Main, 0), (Tag::Output, 0)]);
 

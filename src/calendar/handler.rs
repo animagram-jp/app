@@ -1,6 +1,13 @@
-use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use alloc::{
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 use core::{
     cell::RefCell,
+    mem::replace,
     option::Option::{self, None, Some},
     primitive::{f64, i32, i64, u32, u64, usize},
     result::Result::Ok,
@@ -15,24 +22,22 @@ use crate::{
     ColorScheme, Decimal, Error, Language, VERSION,
     bit::Zero,
     calendar::{
-        self, Appointment, CalendarError, Cell, Entry, HOUR_MINUTE, MONTH_DAY, Parent, Spatial,
-        Tag, YEAR_DAY,
-        grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, lane_box, lanes, span},
-        parse_date, parse_time,
-        target::{CardPart, Dialog, Field, Header, StepButton, Target},
+        self, CalendarError, Entry, HOUR_MINUTE, Kind, MONTH_DAY,
+        appointment::{Appointment, Cell, Parent, Tag},
+        grid::{self, AXES, Axis, CLOCK, Clock, Day, Grid, Month, draw_box, lane_box, lanes, span},
+        import::{self, ImportError, Imported},
+        page::{Dialog, Header, Page, StepButton, SurfaceList},
     },
     event::{
-        self, Event, FileEvent, Handler as _, Keyring, Opened, file,
+        self, Event, FileEvent, Handler as _, Keyring, file,
         gesture::{Gesture, Pointer},
         store::{self, Persistence},
     },
-    file_store::{FileStore, Mount, StoreId},
-    host::{
-        Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit,
-        dom::Id, parse_url_search_params,
-    },
+    file_store::{self, FileStore, Opened},
+    host::{Attribute, Command, ElementEvent, EventType, Keyword, StyleProperty, StyleValue, Unit},
     object::{
-        self, Authentication, Form, Identifier, List, Preservation, Record, Toast, ToastPart,
+        self, Authentication, Content, Form, Identifier, List, Preservation, Record, Toast,
+        ToastPart, identify, new_identifier,
     },
     parse, stringify,
     time::{
@@ -42,16 +47,17 @@ use crate::{
 };
 
 const AXIS_ELEMENT_MAX_COUNTS: [u16; 2] = [7, 4];
-const DAY_LIST: List = List::new(|n| Target::Day(n).to_dom(), AXIS_ELEMENT_MAX_COUNTS[0]);
+const DAY_LIST: List = List::new(|n| Page::Day(n).to_dom(), AXIS_ELEMENT_MAX_COUNTS[0]);
 const LOCATION_LIST: List = List::new(
-    |n| Target::Location(n).to_dom(),
+    |n| Page::Location(n).to_dom(),
     AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1],
 );
 const CARD_POOL: usize = 380;
 const DRAG_Z_INDEX: i32 = 1000;
 const HANDLE_IN_REM: f64 = 0.5;
 const HANDLE_MAX: f64 = 0.35;
-pub(super) const STORE: StoreId = StoreId { name: "calendar", version: VERSION };
+pub(super) const STORE_IDENTIFIER: file_store::Identifier =
+    file_store::Identifier { name: "calendar", version: VERSION };
 const NEW_UNITS: f64 = 4.0;
 const ROW_IN_REM: f64 = 1.75;
 const ZOOM_MIN: f64 = 1.0;
@@ -70,6 +76,55 @@ impl Decimal for RowInRem {
 
     fn to_f64(&self) -> f64 {
         self.0
+    }
+}
+
+impl Content for Entry {
+    fn display(&self, language: Language) -> &'static str {
+        match language {
+            Language::En(_) => "Save",
+            Language::Ja => "保存",
+        }
+    }
+
+    fn reveal(&self) -> Vec<Command> {
+        let mut commands = Appointment::reveal::<{ Dialog::List.number()[0] }>();
+        commands.push(if matches!(self, Self::New(_)) {
+            Command::SetAttribute {
+                id:        Page::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+                value:     String::new(),
+            }
+        } else {
+            Command::RemoveAttribute {
+                id:        Page::Delete.to_dom(),
+                attribute: Attribute::Hidden,
+            }
+        });
+        commands.push(Command::RemoveAttribute {
+            id:        Page::Delete.to_dom(),
+            attribute: Attribute::Disabled,
+        });
+        commands
+    }
+
+    fn conceal() -> Vec<Command> {
+        let mut commands = Vec::from([
+            Command::SetText { id: Page::Heading.to_dom(), value: String::new() },
+            Command::SetText { id: Page::Message.to_dom(), value: String::new() },
+        ]);
+        commands.extend(Appointment::conceal::<{ Dialog::List.number()[0] }>());
+        commands.push(Command::SetAttribute {
+            id:        Page::Delete.to_dom(),
+            attribute: Attribute::Hidden,
+            value:     String::new(),
+        });
+        commands.push(Command::SetAttribute {
+            id:        Page::Delete.to_dom(),
+            attribute: Attribute::Disabled,
+            value:     String::new(),
+        });
+        commands
     }
 }
 
@@ -152,8 +207,7 @@ pub struct Handler<S: FileStore> {
     attached:             bool,
     lost:                 Vec<(u32, Option<Vec<u8>>)>,
     startup:              Vec<Error>,
-    id:                   StoreId,
-    damaged:              Option<CalendarError>,
+    store_identifier:     file_store::Identifier,
     read:                 file::Read,
     toast:                Toast,
     viewport_width_in_px: f64,
@@ -166,17 +220,9 @@ pub struct Handler<S: FileStore> {
 
 impl<S: FileStore> Handler<S> {
     pub fn attach(&mut self, store: S) {
-        if let Err(error) = calendar::check(&store) {
-            self.damaged = Some(error);
-        }
         self.store = Some(store);
-        self.attached = true;
         self.locations = self.count_locations();
         self.fit_rectgrid();
-    }
-
-    fn load_commands(&self) -> Vec<Command> {
-        if self.loaded() { self.loaded_commands() } else { vec![] }
     }
 
     pub(crate) fn appointment_ids(&self) -> Vec<u32> {
@@ -220,8 +266,7 @@ impl<S: FileStore> Handler<S> {
             attached: false,
             lost: Vec::new(),
             startup: Vec::new(),
-            id: STORE,
-            damaged: None,
+            store_identifier: STORE_IDENTIFIER,
             read: file::Read::NONE,
             toast: Toast::ZERO,
             viewport_width_in_px,
@@ -254,9 +299,9 @@ impl<S: FileStore> Handler<S> {
     fn press(&mut self, event: &ElementEvent) {
         self.drag = None;
         self.create = None;
-        let target = Target::from_dom(&event.id);
-        let Some(Target::Card(n) | Target::CardPart(n, _)) = target else {
-            if target == Some(Target::Surface) {
+        let page = Page::from_dom(&event.id);
+        let Some(Page::Card(n)) = page else {
+            if page == Some(Page::Surface) {
                 self.set_origin(event.root_origin());
                 self.create = self
                     .unit_at([event.client_x, event.client_y])
@@ -316,7 +361,11 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn resize_kind(&self, placed: &Placed, pointer: [Px; 2], corner: Corner) -> Option<DragKind> {
-        let bx = self.appointment_box(placed.id)?;
+        let bx = self.appointment(placed.id)?.bbox(
+            self.base,
+            &self.grid(),
+            &self.tags(Parent::Location),
+        )?;
         let resolved = self.rectgrid.box_as_px(&[bx]);
         let [Ok((base_x, size_x)), Ok((base_y, size_y))] = resolved.first()? else {
             return None;
@@ -331,22 +380,6 @@ impl<S: FileStore> Handler<S> {
         Some(DragKind::Resize { corner, bx, edge_offset })
     }
 
-    fn appointment_box(&self, id: u32) -> Option<BBox<2>> {
-        let entry = self.appointment(id)?;
-        let locations = self.tags(Parent::Location);
-        let grid = self.grid();
-        let (start, end) = (entry.start, entry.end);
-        let flats = entry.cells.iter().filter_map(|cell| {
-            let location = column_of(&locations, cell.spatial)?;
-            Some(grid.flat(self.day_offset(cell.day), location as u16))
-        });
-        let (first, last) = flats.fold(None, |range: Option<(i32, i32)>, flat| match range {
-            Some((low, high)) => Some((low.min(flat), high.max(flat))),
-            None => Some((flat, flat)),
-        })?;
-        grid.bbox_flat(first, last, start, end)
-    }
-
     fn drag(&mut self, x: f64, y: f64) -> Vec<Command> {
         let Some(drag) = self.drag.as_mut() else {
             return self.create_drag(x, y);
@@ -356,19 +389,19 @@ impl<S: FileStore> Handler<S> {
         let n = drag.n;
         let mut commands = vec![];
         if first {
-            commands.push(style(
-                Target::Card(n).to_dom(),
-                StyleProperty::ZIndex,
-                StyleValue::Integer(DRAG_Z_INDEX),
-            ));
+            commands.push(Command::SetStyle {
+                id:       Page::Card(n).to_dom(),
+                property: StyleProperty::ZIndex,
+                value:    StyleValue::Integer(DRAG_Z_INDEX),
+            });
             if let DragKind::Resize { corner, .. } = &drag.kind
                 && let Some(cursor) = corner_cursor(*corner)
             {
-                commands.push(style(
-                    Target::Card(n).to_dom(),
-                    StyleProperty::Cursor,
-                    StyleValue::Keyword(cursor),
-                ));
+                commands.push(Command::SetStyle {
+                    id:       Page::Card(n).to_dom(),
+                    property: StyleProperty::Cursor,
+                    value:    StyleValue::Keyword(cursor),
+                });
             }
         }
         let Some(drag) = self.drag.as_ref() else {
@@ -381,42 +414,31 @@ impl<S: FileStore> Handler<S> {
                     [Px::new(x), Px::new(y)],
                     [Px::new(drag.offset[0]), Px::new(drag.offset[1])],
                 );
-                commands.push(style(
-                    Target::Card(n).to_dom(),
-                    StyleProperty::Translate,
-                    StyleValue::List(vec![
+                commands.push(Command::SetStyle {
+                    id:       Page::Card(n).to_dom(),
+                    property: StyleProperty::Translate,
+                    value:    StyleValue::List(vec![
                         rem(px[0].get(), self.rem_in_px),
                         rem(px[1].get(), self.rem_in_px),
                     ]),
-                ));
+                });
             }
             DragKind::Resize { .. } => {
                 if let Some(resized) = self.resized_box(drag, [x, y]) {
-                    commands.extend(self.preview_commands(n, &resized));
+                    commands.extend(self.draw_box(Page::Card(n), &resized));
                 }
             }
         }
         commands
     }
 
-    fn preview_commands(&self, n: u16, bx: &BBox<2>) -> Vec<Command> {
+    fn draw_box(&self, page: Page, bx: &BBox<2>) -> Vec<Command> {
         let resolved = self.rectgrid.box_as_px(&[*bx]);
         let Some([Ok((x, width)), Ok((y, height))]) = resolved.first() else {
             return vec![];
         };
-        vec![
-            style(
-                Target::Card(n).to_dom(),
-                StyleProperty::Translate,
-                StyleValue::List(vec![rem(x.get(), self.rem_in_px), rem(y.get(), self.rem_in_px)]),
-            ),
-            style(Target::Card(n).to_dom(), StyleProperty::Width, rem(width.get(), self.rem_in_px)),
-            style(
-                Target::Card(n).to_dom(),
-                StyleProperty::Height,
-                rem(height.get(), self.rem_in_px),
-            ),
-        ]
+        let rem = |length: &Px| length.get() / self.rem_in_px;
+        draw_box(&page.to_dom(), [rem(x), rem(y)], [rem(width), rem(height)]).into()
     }
 
     fn resized_box(&self, drag: &Drag, pointer: [f64; 2]) -> Option<BBox<2>> {
@@ -447,7 +469,7 @@ impl<S: FileStore> Handler<S> {
             DragKind::Move if self.month() => self.move_in_month(&drag, pointer),
             DragKind::Move => self
                 .drop_target(&drag, pointer)
-                .and_then(|(cell, start)| self.move_appointment(drag.id, drag.cell, cell, start)),
+                .and_then(|target| self.move_appointment(&drag, target)),
             DragKind::Resize { corner, .. } => self
                 .resized_box(&drag, pointer)
                 .and_then(|resized| self.resize_appointment(drag.id, *corner, &resized)),
@@ -477,55 +499,24 @@ impl<S: FileStore> Handler<S> {
     fn form_commands(
         &mut self,
         entry: Entry,
-        heading: String,
+        heading: &str,
         draft: &Appointment,
-        cell: Cell,
+        cell: usize,
     ) -> Vec<Command> {
         if !self.loaded() {
             return vec![];
         }
-        let (start, end) = (draft.start, draft.end);
-        let values = [
-            (Field::Title, draft.title.clone()),
-            (
-                Field::Type,
-                option_value(&self.tags(Parent::Type), |t| {
-                    draft.types.first() == Some(&t.head.get::<Identifier>())
-                }),
-            ),
-            (
-                Field::Status,
-                option_value(&self.tags(Parent::Status), |s| {
-                    s.head.get::<Identifier>() == draft.status
-                }),
-            ),
-            (Field::Date, display(cell.day, self.language, YEAR_DAY, Format::Iso)),
-            (
-                Field::Spatial,
-                option_value(&self.tags(Parent::Location), |r| {
-                    Spatial(r.head.get()) == cell.spatial
-                }),
-            ),
-            (
-                Field::Start,
-                add(cell.day, start).map_or_else(String::new, |stamp| {
-                    display(stamp, self.language, HOUR_MINUTE, Format::Iso)
-                }),
-            ),
-            (
-                Field::End,
-                add(cell.day, end).map_or_else(String::new, |stamp| {
-                    display(stamp, self.language, HOUR_MINUTE, Format::Iso)
-                }),
-            ),
-            (Field::Note, draft.note.clone()),
-        ];
         let mut commands = vec![
-            Command::SetText { id: Target::Heading.to_dom(), value: heading },
-            Command::SetText { id: Target::Message.to_dom(), value: String::new() },
+            Command::SetText { id: Page::Heading.to_dom(), value: String::from(heading) },
+            Command::SetText { id: Page::Message.to_dom(), value: String::new() },
         ];
-        commands
-            .extend(values.into_iter().flat_map(|(field, value)| value_commands(field, &value)));
+        commands.extend(draft.draw_form::<{ Dialog::List.number()[0] }>(
+            cell,
+            &self.tags(Parent::Location),
+            &self.tags(Parent::Status),
+            &self.tags(Parent::Type),
+            self.language,
+        ));
         let dialog = object::Dialog::Entry(entry);
         commands.extend(dialog.show(self.language));
         self.dialog = Some(dialog);
@@ -585,29 +576,16 @@ impl<S: FileStore> Handler<S> {
         create.current = current;
         create.moved = true;
         let bx = Self::create_box(create);
-        let [Ok((px, width)), Ok((py, height))] = self.rectgrid.box_as_px(&[bx])[0] else {
+        let drawn = self.draw_box(Page::Preview, &bx);
+        if drawn.is_empty() {
             return vec![];
-        };
-        vec![
-            Command::RemoveAttribute {
-                id:        Target::Preview.to_dom(),
-                attribute: Attribute::Hidden,
-            },
-            style(
-                Target::Preview.to_dom(),
-                StyleProperty::Translate,
-                StyleValue::List(vec![
-                    rem(px.get(), self.rem_in_px),
-                    rem(py.get(), self.rem_in_px),
-                ]),
-            ),
-            style(Target::Preview.to_dom(), StyleProperty::Width, rem(width.get(), self.rem_in_px)),
-            style(
-                Target::Preview.to_dom(),
-                StyleProperty::Height,
-                rem(height.get(), self.rem_in_px),
-            ),
-        ]
+        }
+        let mut commands = vec![Command::RemoveAttribute {
+            id:        Page::Preview.to_dom(),
+            attribute: Attribute::Hidden,
+        }];
+        commands.extend(drawn);
+        commands
     }
 
     fn finish_create(&mut self, origin: Option<&ElementEvent>) -> Vec<Command> {
@@ -615,7 +593,7 @@ impl<S: FileStore> Handler<S> {
             return vec![];
         };
         let mut commands = vec![Command::SetAttribute {
-            id:        Target::Preview.to_dom(),
+            id:        Page::Preview.to_dom(),
             attribute: Attribute::Hidden,
             value:     String::new(),
         }];
@@ -632,13 +610,7 @@ impl<S: FileStore> Handler<S> {
         let cells: Option<Vec<Cell>> = resolved
             .cells
             .iter()
-            .map(|cell| {
-                let location = locations.get(cell.spatial as usize)?;
-                Some(Cell {
-                    day:     add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day)))?,
-                    spatial: Spatial(location.head.get()),
-                })
-            })
+            .map(|cell| Cell::locate(self.base, (i32::from(cell.day), cell.spatial), &locations))
             .collect();
         if let Some(cells) = cells {
             commands.extend(self.new_form(cells, resolved.start, resolved.end));
@@ -655,11 +627,11 @@ impl<S: FileStore> Handler<S> {
         let types: Vec<Identifier> = types.first().map(|t| t.head.get()).into_iter().collect();
         let status = statuses.first().map_or(Identifier::ZERO, |t| t.head.get());
         let draft = Appointment::new(&[cell], start, end, "", &types, status, "");
-        self.form_commands(Entry::New(cells), String::from("新規"), &draft, cell)
+        self.form_commands(Entry::New(cells), "新規", &draft, 0)
     }
 
     fn create_commands(&mut self, origin: &ElementEvent) -> Vec<Command> {
-        if Target::from_dom(&origin.id) != Some(Target::Surface) {
+        if Page::from_dom(&origin.id) != Some(Page::Surface) {
             return vec![];
         }
         let pointer = [origin.client_x, origin.client_y];
@@ -677,19 +649,15 @@ impl<S: FileStore> Handler<S> {
             let Some((day, _)) = self.unit_at(pointer).and_then(Month::locate) else {
                 return vec![];
             };
-            let Some(location) = locations.first() else {
-                return vec![];
-            };
             let start = self.clock.clamp_start(Length::ZERO, NEW_UNITS);
             let end =
                 self.clock.time(self.clock.unit(start) + NEW_UNITS).unwrap_or(self.clock.end());
-            let Some(day) = self
+            let Some(cell) = self
                 .first_day()
-                .and_then(|first| add(first, Length::new(TimeUnit::Day, u64::from(day))))
+                .and_then(|first| Cell::locate(first, (i32::from(day), 0), &locations))
             else {
                 return vec![];
             };
-            let cell = Cell { day, spatial: Spatial(location.head.get()) };
             return self.new_form(vec![cell], start, end);
         }
         let [Ok(column), Ok(row)] =
@@ -707,15 +675,12 @@ impl<S: FileStore> Handler<S> {
         let Some(time) = grid.clock.time(libm::floor(row.get())) else {
             return vec![];
         };
-        let Some(location) = locations.get(cell.spatial as usize) else {
-            return vec![];
-        };
         let start = grid.clock.clamp_start(time, NEW_UNITS);
         let end = grid.clock.time(grid.clock.unit(start) + NEW_UNITS).unwrap_or(grid.clock.end());
-        let Some(day) = add(self.base, Length::new(TimeUnit::Day, u64::from(cell.day))) else {
+        let place = (i32::from(cell.day), cell.spatial);
+        let Some(cell) = Cell::locate(self.base, place, &locations) else {
             return vec![];
         };
-        let cell = Cell { day, spatial: Spatial(location.head.get()) };
         self.new_form(vec![cell], start, end)
     }
 
@@ -723,11 +688,11 @@ impl<S: FileStore> Handler<S> {
         let Some(entry) = self.appointment(id) else {
             return vec![];
         };
-        let Some(cell) = entry.cells.get(cell).or_else(|| entry.cells.first()) else {
+        if entry.cells.is_empty() {
             return vec![];
-        };
-        let cell = *cell;
-        self.form_commands(Entry::Existing(id), String::new(), &entry, cell)
+        }
+        let cell = if cell < entry.cells.len() { cell } else { 0 };
+        self.form_commands(Entry::Existing(id), "", &entry, cell)
     }
 
     fn delete_commands(&mut self) -> Vec<Command> {
@@ -743,7 +708,7 @@ impl<S: FileStore> Handler<S> {
         store.delete(id);
         let mut commands = Vec::new();
         commands.extend(self.mark_dirty());
-        commands.extend(self.close_dialog());
+        commands.extend(self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default());
         commands.extend(self.card_commands());
         commands
     }
@@ -755,16 +720,8 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn close_dialog(&mut self) -> Vec<Command> {
-        self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default()
-    }
-
-    fn reset_dialog(&mut self) -> Vec<Command> {
-        self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default()
-    }
-
     fn reject(message: &str) -> Vec<Command> {
-        vec![Command::SetText { id: Target::Message.to_dom(), value: String::from(message) }]
+        vec![Command::SetText { id: Page::Message.to_dom(), value: String::from(message) }]
     }
 
     fn submit(&mut self, value: &str) -> Vec<Command> {
@@ -774,7 +731,7 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return Self::reject("データがありません");
         }
-        let draft = match decode_form(
+        let draft = match Appointment::decode_form(
             value,
             &self.clock,
             &self.tags(Parent::Location),
@@ -789,7 +746,7 @@ impl<S: FileStore> Handler<S> {
                 self.persist(id, appointment);
                 let mut commands = Vec::new();
                 commands.extend(self.mark_dirty());
-                commands.extend(self.close_dialog());
+                commands.extend(self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default());
                 commands.extend(self.loaded_commands());
                 commands
             }
@@ -803,40 +760,20 @@ impl<S: FileStore> Handler<S> {
         draft: Appointment,
     ) -> Result<(u32, Record<Appointment>), &'static str> {
         let locations = self.tags(Parent::Location);
-        let cell = *draft.cells.first().ok_or("入力を読み取れません")?;
-        let location = column_of(&locations, cell.spatial).ok_or("場所が不正です")?;
-        let range = (draft.start, draft.end);
         match entry {
-            Entry::New(pending) => {
-                let cells = shift_cells(&locations, &pending, cell.day, location)?;
+            Entry::New(cells) => {
+                let mut appointment = Appointment { cells, ..draft.clone() };
+                appointment.edit(draft, &locations)?;
                 let store = self.store.as_mut().ok_or("データがありません")?;
                 let id = store.issue_id();
-                let mut entry = Record::new(Appointment::new(
-                    &cells,
-                    range.0,
-                    range.1,
-                    &draft.title,
-                    &draft.types,
-                    draft.status,
-                    &draft.note,
-                ));
+                let mut entry = Record::new(appointment);
                 entry.head.stamp(self.now_in_ms);
+                entry.head.set(new_identifier(self.now_in_ms));
                 Ok((id, entry))
             }
             Entry::Existing(id) => {
                 let mut entry = self.appointment(id).ok_or("予約がありません")?;
-                let cells = shift_cells(&locations, &entry.cells, cell.day, location)?;
-                entry.cells = cells;
-                (entry.start, entry.end) = range;
-                entry.title = draft.title;
-                if let Some(&first) = draft.types.first() {
-                    match entry.types.first_mut() {
-                        Some(head) => *head = first,
-                        None => entry.types.push(first),
-                    }
-                }
-                entry.status = draft.status;
-                entry.note = draft.note;
+                entry.edit(draft, &locations)?;
                 Ok((id, entry))
             }
         }
@@ -846,7 +783,7 @@ impl<S: FileStore> Handler<S> {
         let Some(drag) = self.drag.take() else {
             self.create = None;
             return vec![Command::SetAttribute {
-                id:        Target::Preview.to_dom(),
+                id:        Page::Preview.to_dom(),
                 attribute: Attribute::Hidden,
                 value:     String::new(),
             }];
@@ -858,12 +795,12 @@ impl<S: FileStore> Handler<S> {
 
     fn release_commands(&self, drag: &Drag) -> Vec<Command> {
         let mut commands = vec![Command::RemoveStyle {
-            id:       Target::Card(drag.n).to_dom(),
+            id:       Page::Card(drag.n).to_dom(),
             property: StyleProperty::ZIndex,
         }];
         if matches!(drag.kind, DragKind::Resize { .. }) {
             commands.push(Command::RemoveStyle {
-                id:       Target::Card(drag.n).to_dom(),
+                id:       Page::Card(drag.n).to_dom(),
                 property: StyleProperty::Cursor,
             });
         }
@@ -876,44 +813,11 @@ impl<S: FileStore> Handler<S> {
         corner: Corner,
         bx: &BBox<2>,
     ) -> Option<Record<Appointment>> {
-        let base = self.base;
-        let grid = self.grid();
-        let locations = self.tags(Parent::Location);
-        let cells = (corner[0].is_some()).then(|| {
-            let (first, last) = span(bx.base()[0].get(), bx.offset()[0].get());
-            (first..last)
-                .map(|flat| {
-                    let (day, location) = grid.locate(flat);
-                    let location = locations.get(location as usize)?.head.get();
-                    Some(Cell {
-                        day:     shift(base, TimeUnit::Day, i64::from(day))?,
-                        spatial: Spatial(location),
-                    })
-                })
-                .collect::<Option<Vec<Cell>>>()
-        });
-        let time = (corner[1].is_some()).then(|| {
-            let (first, last) = span(bx.base()[1].get(), bx.offset()[1].get());
-            Some((
-                grid.clock.time(f64::from(first.max(0)))?,
-                grid.clock.time(f64::from(last.max(0)))?,
-            ))
-        });
+        let [columns, rows] = [0, 1]
+            .map(|d: usize| corner[d].map(|_| span(bx.base()[d].get(), bx.offset()[d].get())));
         let mut entry = self.appointment(id)?;
-        let new_cells = match cells {
-            Some(Some(cells)) => cells,
-            _ => entry.cells.clone(),
-        };
-        let new_range = match time {
-            Some(Some((start, end))) if end > start => (start, end),
-            _ => (entry.start, entry.end),
-        };
-        let changed = new_cells != entry.cells || new_range != (entry.start, entry.end);
-        if !changed {
-            return None;
-        }
-        entry.cells = new_cells;
-        (entry.start, entry.end) = new_range;
+        let (grid, locations) = (self.grid(), self.tags(Parent::Location));
+        entry.body = entry.resize(columns, rows, self.base, &grid, &locations)?;
         Some(entry)
     }
 
@@ -952,59 +856,18 @@ impl<S: FileStore> Handler<S> {
         if delta == 0 {
             return None;
         }
-        let moved: Vec<Cell> = entry
-            .cells
-            .iter()
-            .map(|cell| {
-                Some(Cell {
-                    day:     shift(cell.day, TimeUnit::Day, delta)?,
-                    spatial: cell.spatial,
-                })
-            })
-            .collect::<Option<_>>()?;
-        entry.cells = moved;
+        entry.body = entry.shift((delta, 0), &self.tags(Parent::Location))?;
         Some(entry)
     }
 
     fn move_appointment(
         &self,
-        id: u32,
-        pressed: usize,
-        target: grid::Cell,
-        start: Length,
+        drag: &Drag,
+        target: (grid::Cell, Length),
     ) -> Option<Record<Appointment>> {
-        let base = self.base;
-        let axis = self.grid();
-        let locations = self.tags(Parent::Location);
-        let mut entry = self.appointment(id)?;
-        let flat = |cell: &Cell| {
-            column_of(&locations, cell.spatial).map(|position| {
-                axis.flat(diff(base, cell.day, TimeUnit::Day) as i32, position as u16)
-            })
-        };
-        let from = entry.cells.get(pressed).and_then(flat)?;
-        let delta = axis.flat(target.day as i32, target.spatial) - from;
-        let moved: Vec<Cell> = entry
-            .cells
-            .iter()
-            .map(|cell| {
-                let (day, location) = axis.locate(flat(cell)? + delta);
-                let location = locations.get(location as usize)?.head.get();
-                Some(Cell {
-                    day:     shift(base, TimeUnit::Day, i64::from(day))?,
-                    spatial: Spatial(location),
-                })
-            })
-            .collect::<Option<_>>()?;
-        let current = (entry.start, entry.end);
-        let units = axis.clock.unit(current.1) - axis.clock.unit(current.0);
-        let range = (start, axis.clock.time(axis.clock.unit(start) + units)?);
-        let changed = entry.cells != moved || current.0 != start;
-        if !changed {
-            return None;
-        }
-        entry.cells = moved;
-        (entry.start, entry.end) = range;
+        let mut entry = self.appointment(drag.id)?;
+        let (grid, locations) = (self.grid(), self.tags(Parent::Location));
+        entry.body = entry.move_to(drag.cell, target, self.base, &grid, &locations)?;
         Some(entry)
     }
 
@@ -1026,9 +889,9 @@ impl<S: FileStore> Handler<S> {
         self.base
     }
 
-    fn click_control(&mut self, target: Target) -> (Vec<Event>, Vec<Command>) {
-        match target {
-            Target::Step(button) => {
+    fn click_control(&mut self, page: Page) -> (Vec<Event>, Vec<Command>) {
+        match page {
+            Page::Step(button) => {
                 self.base = match button {
                     StepButton::Today => self.today,
                     _ => {
@@ -1037,8 +900,8 @@ impl<S: FileStore> Handler<S> {
                 };
                 (vec![], self.date_commands())
             }
-            Target::Toast(ToastPart::Slot(n)) => (vec![], vec![Toast::hide(n)]),
-            Target::LanguageOption(l) => {
+            Page::Toast(ToastPart::Slot(n)) => (vec![], vec![Toast::hide(n)]),
+            Page::LanguageOption(l) => {
                 self.language = l;
                 let mut commands = self.date_commands();
                 commands.extend(self.header_commands());
@@ -1048,8 +911,8 @@ impl<S: FileStore> Handler<S> {
                 >::draw(l));
                 (vec![], commands)
             }
-            Target::Delete => (vec![], self.delete_commands()),
-            Target::Reload => self.discard_commands(),
+            Page::Delete => (vec![], self.delete_commands()),
+            Page::Reload => self.discard_commands(),
             _ => (vec![], vec![]),
         }
     }
@@ -1069,14 +932,12 @@ impl<S: FileStore> Handler<S> {
         }
     }
 
-    fn location_text(&self, locations: &[Record<Tag>], n: u16) -> Command {
-        let value = self
-            .heading()
-            .cell(n - 1)
-            .and_then(|cell| locations.get(cell.spatial as usize))
-            .map(|t| t.title.clone())
-            .unwrap_or_default();
-        Command::SetText { id: Target::LocationName(n).to_dom(), value }
+    fn draw_location(&self, locations: &[Record<Tag>], n: u16) -> Command {
+        let cell = Grid::new(Day::Week.days(), self.locations, self.clock).cell(n - 1);
+        Tag::draw_name::<{ SurfaceList::Location.number()[0] }>(
+            n,
+            cell.and_then(|cell| locations.get(usize::from(cell.spatial))),
+        )
     }
 
     fn loaded_commands(&self) -> Vec<Command> {
@@ -1090,61 +951,38 @@ impl<S: FileStore> Handler<S> {
         if !self.loaded() {
             return vec![];
         }
-        let (statuses, types, locations) =
-            (self.tags(Parent::Status), self.tags(Parent::Type), self.tags(Parent::Location));
-        let mut commands = Vec::new();
-        let number = |index: usize| index as u16 + 1;
-        let options = statuses
-            .iter()
-            .enumerate()
-            .map(|(index, tag)| (Target::StatusOption(number(index)), tag))
-            .chain(
-                types
-                    .iter()
-                    .enumerate()
-                    .map(|(index, tag)| (Target::TypeOption(number(index)), tag)),
-            )
-            .chain(
-                locations
-                    .iter()
-                    .take(AXIS_ELEMENT_MAX_COUNTS[1] as usize)
-                    .enumerate()
-                    .map(|(index, tag)| (Target::SpatialOption(number(index)), tag)),
-            );
-        for (target, tag) in options {
-            commands.push(Command::SetText { id: target.to_dom(), value: tag.title.clone() });
-            commands.push(Command::RemoveAttribute {
-                id:        target.to_dom(),
-                attribute: Attribute::Hidden,
-            });
-        }
-        commands
+        [
+            (Parent::Status, usize::MAX),
+            (Parent::Type, usize::MAX),
+            (Parent::Location, usize::from(AXIS_ELEMENT_MAX_COUNTS[1])),
+        ]
+        .into_iter()
+        .flat_map(|(parent, count)| self.tags(parent).into_iter().take(count).zip(1u16..))
+        .flat_map(|(tag, n)| Tag::draw_option::<{ Dialog::List.number()[0] }>(n, &tag))
+        .collect()
     }
 
-    fn visible_cards(&self, ids: &[u32], locations: &[Record<Tag>]) -> Vec<Card> {
+    fn visible_cards(&self, entries: &BTreeMap<u32, Record<Appointment>>) -> Vec<Card> {
+        let locations = self.tags(Parent::Location);
         let grid = self.grid();
         let mut columns: BTreeMap<u16, Vec<(u32, usize, Length, Length)>> = BTreeMap::new();
         let mut extent: BTreeMap<u32, (i32, i32)> = BTreeMap::new();
-        for &id in ids {
-            let Some(entry) = self.appointment(id) else {
+        for (&id, entry) in entries {
+            let Some((start, end)) = grid.clock.clip(entry.start, entry.end) else {
                 continue;
             };
-            let (start, end) = (entry.start, entry.end);
-            let Some((start, end)) = grid.clock.clip(start, end) else {
-                continue;
-            };
-            for (cell_index, cell) in entry.cells.iter().enumerate() {
-                let Some(location) = column_of(locations, cell.spatial) else {
+            let cells = entry.locate_cells(self.base, &locations);
+            for (cell_index, cell) in cells.into_iter().enumerate() {
+                let Some((offset, spatial)) = cell else {
                     continue;
                 };
-                let offset = self.day_offset(cell.day);
-                let flat = grid.flat(offset, location as u16);
+                let flat = grid.flat(offset, spatial);
                 let range = extent.entry(id).or_insert((flat, flat));
                 *range = (range.0.min(flat), range.1.max(flat));
                 let Ok(day) = u16::try_from(offset) else {
                     continue;
                 };
-                let Some(unit) = grid.unit(grid::Cell { day, spatial: location as u16 }) else {
+                let Some(unit) = grid.unit(grid::Cell { day, spatial }) else {
                     continue;
                 };
                 columns.entry(unit).or_default().push((id, cell_index, start, end));
@@ -1178,15 +1016,12 @@ impl<S: FileStore> Handler<S> {
         cards
     }
 
-    fn month_cards(&self, ids: &[u32]) -> Vec<Card> {
+    fn month_cards(&self, entries: &BTreeMap<u32, Record<Appointment>>) -> Vec<Card> {
         let Some(first) = self.first_day() else {
             return Vec::new();
         };
         let mut days: BTreeMap<u16, Vec<(u32, usize)>> = BTreeMap::new();
-        for &id in ids {
-            let Some(entry) = self.appointment(id) else {
-                continue;
-            };
+        for (&id, entry) in entries {
             for (cell_index, cell) in entry.cells.iter().enumerate() {
                 let Ok(day) = u16::try_from(diff(first, cell.day, TimeUnit::Day)) else {
                     continue;
@@ -1233,10 +1068,8 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn band_commands(&self) -> Vec<Command> {
-        if !self.loaded() {
-            return vec![];
-        }
-        let bands = self.band_list();
+        let bands = if self.loaded() { self.band_list() } else { Vec::new() };
+        let rem = |length: Px| length.get() / self.rem_in_px;
         let boxes: Vec<BBox<2>> = bands.iter().map(|band| band.bx).collect();
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
@@ -1247,23 +1080,13 @@ impl<S: FileStore> Handler<S> {
             };
             placed.push(*band);
             commands.push(Command::RemoveAttribute {
-                id:        Target::Band(n).to_dom(),
+                id:        Page::Band(n).to_dom(),
                 attribute: Attribute::Hidden,
             });
-            commands.push(style(
-                Target::Band(n).to_dom(),
-                StyleProperty::Translate,
-                StyleValue::List(vec![rem(x.get(), self.rem_in_px), rem(y.get(), self.rem_in_px)]),
-            ));
-            commands.push(style(
-                Target::Band(n).to_dom(),
-                StyleProperty::Width,
-                rem(width.get(), self.rem_in_px),
-            ));
-            commands.push(style(
-                Target::Band(n).to_dom(),
-                StyleProperty::Height,
-                rem(height.get(), self.rem_in_px),
+            commands.extend(draw_box(
+                &Page::Band(n).to_dom(),
+                [rem(x), rem(y)],
+                [rem(width), rem(height)],
             ));
             let BandKind::Date(day) = band.kind;
             let scope = if day.get::<time::Day>().0.value() == 1 {
@@ -1273,16 +1096,16 @@ impl<S: FileStore> Handler<S> {
             };
             let label = display(day, self.language, scope, Format::WithoutYoubi);
             let current = day == self.today;
-            commands.push(Command::SetText { id: Target::BandLabel(n).to_dom(), value: label });
+            commands.push(Command::SetText { id: Page::BandLabel(n).to_dom(), value: label });
             commands.push(if current {
                 Command::SetAttribute {
-                    id:        Target::Band(n).to_dom(),
+                    id:        Page::Band(n).to_dom(),
                     attribute: Attribute::AriaCurrent,
                     value:     String::from("date"),
                 }
             } else {
                 Command::RemoveAttribute {
-                    id:        Target::Band(n).to_dom(),
+                    id:        Page::Band(n).to_dom(),
                     attribute: Attribute::AriaCurrent,
                 }
             });
@@ -1290,7 +1113,7 @@ impl<S: FileStore> Handler<S> {
         let shown = self.bands.borrow().len() as u16;
         for n in placed.len() as u16 + 1..=shown {
             commands.push(Command::SetAttribute {
-                id:        Target::Band(n).to_dom(),
+                id:        Page::Band(n).to_dom(),
                 attribute: Attribute::Hidden,
                 value:     String::new(),
             });
@@ -1307,16 +1130,15 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn card_commands(&self) -> Vec<Command> {
-        if !self.loaded() {
-            return vec![];
-        }
-        let ids = self.appointment_ids();
+        let entries: BTreeMap<u32, Record<Appointment>> = self
+            .appointment_ids()
+            .into_iter()
+            .filter_map(|id| Some((id, self.appointment(id)?)))
+            .collect();
         let (statuses, types) = (self.tags(Parent::Status), self.tags(Parent::Type));
-        let cards = if self.month() {
-            self.month_cards(&ids)
-        } else {
-            self.visible_cards(&ids, &self.tags(Parent::Location))
-        };
+        let cards =
+            if self.month() { self.month_cards(&entries) } else { self.visible_cards(&entries) };
+        let rem = |length: Px| length.get() / self.rem_in_px;
         let boxes: Vec<BBox<2>> = cards.iter().map(|card| card.bx).collect();
         let resolved = self.rectgrid.box_as_px(&boxes);
         let mut commands = Vec::new();
@@ -1334,70 +1156,18 @@ impl<S: FileStore> Handler<S> {
                 lanes: card.lanes,
                 outer: card.outer,
             });
-            let Some(entry) = self.appointment(card.id) else {
-                continue;
-            };
-            let (start, end) = (entry.start, entry.end);
-            let status = statuses
-                .iter()
-                .find(|s| s.head.get::<Identifier>() == entry.status)
-                .map(|t| t.title.clone())
-                .unwrap_or_default();
-            let r#type = types
-                .iter()
-                .find(|t| entry.types.first() == Some(&t.head.get::<Identifier>()))
-                .map(|t| t.title.clone())
-                .unwrap_or_default();
-            commands.push(Command::RemoveAttribute {
-                id:        Target::Card(n).to_dom(),
-                attribute: Attribute::Hidden,
-            });
-            commands.push(style(
-                Target::Card(n).to_dom(),
-                StyleProperty::Translate,
-                StyleValue::List(vec![rem(x.get(), self.rem_in_px), rem(y.get(), self.rem_in_px)]),
+            commands.extend(entries[&card.id].draw_card::<{ SurfaceList::Card.number()[0] }>(
+                n,
+                ([rem(x), rem(y)], [rem(width), rem(height)]),
+                &statuses,
+                &types,
+                self.language,
             ));
-            commands.push(style(
-                Target::Card(n).to_dom(),
-                StyleProperty::Width,
-                rem(width.get(), self.rem_in_px),
-            ));
-            commands.push(style(
-                Target::Card(n).to_dom(),
-                StyleProperty::Height,
-                rem(height.get(), self.rem_in_px),
-            ));
-            for (id, value) in [
-                (Target::CardPart(n, CardPart::Status).to_dom(), status),
-                (
-                    Target::CardPart(n, CardPart::Time).to_dom(),
-                    format!(
-                        "{}–{}",
-                        add(self.base, start).map_or_else(String::new, |stamp| display(
-                            stamp,
-                            self.language,
-                            HOUR_MINUTE,
-                            Format::Iso
-                        )),
-                        add(self.base, end).map_or_else(String::new, |stamp| display(
-                            stamp,
-                            self.language,
-                            HOUR_MINUTE,
-                            Format::Iso
-                        ))
-                    ),
-                ),
-                (Target::CardPart(n, CardPart::Title).to_dom(), entry.title.clone()),
-                (Target::CardPart(n, CardPart::Type).to_dom(), r#type),
-                (Target::CardPart(n, CardPart::Note).to_dom(), entry.note.clone()),
-            ] {
-                commands.push(Command::SetText { id, value });
-            }
         }
         let shown = self.placed.borrow().len() as u16;
         for n in placed.len() as u16 + 1..=shown {
             commands.push(Command::SetAttribute {
-                id:        Target::Card(n).to_dom(),
+                id:        Page::Card(n).to_dom(),
                 attribute: Attribute::Hidden,
                 value:     String::new(),
             });
@@ -1406,20 +1176,12 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn mark_dirty(&mut self) -> Option<Command> {
-        self.preservation.saved().then(|| self.preservation.mark(Persistence::Unsaved))
-    }
-
-    fn import_commands(&mut self, body: &[u8]) -> Result<Vec<Command>, CalendarError> {
-        let Some(store) = self.store.as_mut() else {
-            return Ok(vec![]);
-        };
-        let replaced: Vec<u32> = store.range(0, u32::MAX).map(|(id, _)| id).collect();
-        calendar::import(store, body)?;
-        for id in replaced {
-            store.delete(id);
+    fn mark_dirty(&mut self) -> Vec<Command> {
+        if self.preservation.saved() {
+            self.preservation.mark(Persistence::Unsaved)
+        } else {
+            vec![]
         }
-        Ok(vec![self.preservation.mark(Persistence::Unsaved)])
     }
 
     fn persist(&mut self, id: u32, mut entry: Record<Appointment>) {
@@ -1434,11 +1196,11 @@ impl<S: FileStore> Handler<S> {
             return (vec![], vec![]);
         };
         if let Err(error) = store.save() {
-            let (events, mut commands) = store::failed(self.id, error);
-            commands.push(self.preservation.mark(Persistence::Unsaved));
+            let (events, mut commands) = store::failed(self.store_identifier, error);
+            commands.extend(self.preservation.mark(Persistence::Unsaved));
             return (events, commands);
         }
-        (vec![], vec![self.preservation.mark(Persistence::Stored)])
+        (vec![], self.preservation.mark(Persistence::Stored))
     }
 
     pub fn discard_commands(&mut self) -> (Vec<Event>, Vec<Command>) {
@@ -1446,17 +1208,18 @@ impl<S: FileStore> Handler<S> {
             return (vec![], vec![]);
         };
         if let Err(error) = store.discard() {
-            return store::failed(self.id, error);
+            return store::failed(self.store_identifier, error);
         }
         let locations = self.count_locations();
         let mut commands = Vec::new();
         if locations != self.locations {
             self.locations = locations;
             self.fit_rectgrid();
-            commands.extend(self.view_commands());
+            commands.extend(self.draw_locations());
         }
+        commands.extend(self.band_commands());
         commands.extend(self.card_commands());
-        commands.push(self.preservation.mark(Persistence::Stored));
+        commands.extend(self.preservation.mark(Persistence::Stored));
         (vec![], commands)
     }
 
@@ -1464,15 +1227,31 @@ impl<S: FileStore> Handler<S> {
         !self.preservation.saved()
     }
 
+    fn attachment_commands(&self) -> Vec<Command> {
+        let controls = [Page::Import.to_dom(), Page::Reload.to_dom()];
+        let mut commands = self.preservation.draw();
+        if self.store.is_some() {
+            commands.extend(
+                controls.map(|id| Command::RemoveAttribute { id, attribute: Attribute::Disabled }),
+            );
+        } else {
+            let preservation = Preservation::<{ Header::Preservation.number()[0] }>::to_dom();
+            commands.extend([preservation].into_iter().chain(controls).map(|id| {
+                Command::SetAttribute { id, attribute: Attribute::Disabled, value: String::new() }
+            }));
+        }
+        commands
+    }
+
     fn header_commands(&self) -> Vec<Command> {
         let mut commands: Vec<Command> = AXES
             .iter()
             .map(|&axis| Command::SetText {
-                id:    Target::AxisName(axis).to_dom(),
+                id:    Page::AxisName(axis).to_dom(),
                 value: axis.display(self.language).into(),
             })
             .collect();
-        let today = Target::Step(StepButton::Today);
+        let today = Page::Step(StepButton::Today);
         commands.extend(
             today
                 .display(self.language)
@@ -1486,13 +1265,20 @@ impl<S: FileStore> Handler<S> {
     }
 
     fn date_commands(&self) -> Vec<Command> {
+        let mut commands = self.draw_dates();
+        commands.extend(self.band_commands());
+        commands.extend(self.card_commands());
+        commands
+    }
+
+    fn draw_dates(&self) -> Vec<Command> {
         let Some(first) = self.first_day() else {
             return Vec::new();
         };
         let days = self.axis.days();
         let mut commands: Vec<Command> = (1..=days)
             .map(|n| Command::SetText {
-                id:    Target::DayTitle(n).to_dom(),
+                id:    Page::DayTitle(n).to_dom(),
                 value: add(first, Length::new(TimeUnit::Day, u64::from(n - 1))).map_or_else(
                     String::new,
                     |day| {
@@ -1507,12 +1293,10 @@ impl<S: FileStore> Handler<S> {
             .collect();
         let value =
             display(first, self.language, (TimeUnit::Day, TimeUnit::Day), Format::WithoutYoubi);
-        commands.push(Command::SetText { id: Target::Title.to_dom(), value });
+        commands.push(Command::SetText { id: Page::Title.to_dom(), value });
         if self.month() {
             commands.extend(self.axis_commands());
         }
-        commands.extend(self.band_commands());
-        commands.extend(self.card_commands());
         commands
     }
 
@@ -1520,16 +1304,8 @@ impl<S: FileStore> Handler<S> {
         Grid::new(self.axis.days(), self.locations, self.clock)
     }
 
-    fn heading(&self) -> Grid {
-        Grid::new(Day::Week.days(), self.locations, self.clock)
-    }
-
     fn count_locations(&self) -> u16 {
         (self.tags(Parent::Location).len() as u16).min(AXIS_ELEMENT_MAX_COUNTS[1])
-    }
-
-    fn day_offset(&self, day: Stamp) -> i32 {
-        diff(self.base, day, TimeUnit::Day) as i32
     }
 
     fn columns(&self) -> u16 {
@@ -1568,7 +1344,9 @@ impl<S: FileStore> Handler<S> {
         }
         self.axis = axis;
         self.fit_rectgrid();
-        self.view_commands()
+        let mut commands = self.draw_frame();
+        commands.extend(self.draw_records());
+        commands
     }
 
     fn row_commands(&self) -> Vec<Command> {
@@ -1578,25 +1356,25 @@ impl<S: FileStore> Handler<S> {
         let rule = stringify(&RowInRem(self.row_in_rem * rows_per_rule as f64));
         let axis = format!("var(--head-height) repeat({count}, {rem}rem)");
         vec![
-            style(
-                Target::BandList.to_dom(),
-                StyleProperty::Background,
-                StyleValue::Text(format!(
+            Command::SetStyle {
+                id:       Page::BandList.to_dom(),
+                property: StyleProperty::Background,
+                value:    StyleValue::Text(format!(
                     "repeating-linear-gradient(to bottom, rgb(from var(--color-paper-mix) r g b) 0, rgb(from var(--color-paper-mix) r g b) 1px, transparent 1px, transparent {rule}rem)"
                 )),
-            ),
-            style(
-                Target::TimeAxis.to_dom(),
-                StyleProperty::GridTemplateRows,
-                StyleValue::Text(axis),
-            ),
-            style(
-                Target::Surface.to_dom(),
-                StyleProperty::GridTemplateRows,
-                StyleValue::Text(format!(
+            },
+            Command::SetStyle {
+                id:       Page::TimeAxis.to_dom(),
+                property: StyleProperty::GridTemplateRows,
+                value:    StyleValue::Text(axis),
+            },
+            Command::SetStyle {
+                id:       Page::Surface.to_dom(),
+                property: StyleProperty::GridTemplateRows,
+                value:    StyleValue::Text(format!(
                     "var(--head-title) var(--head-location) calc({rem}rem * {count})"
                 )),
-            ),
+            },
         ]
     }
 
@@ -1624,7 +1402,7 @@ impl<S: FileStore> Handler<S> {
             };
             for side in 1..=2 {
                 commands.push(Command::SetText {
-                    id:    Target::AxisLabel(side, row + 2).to_dom(),
+                    id:    Page::AxisLabel(side, row + 2).to_dom(),
                     value: value.clone(),
                 });
             }
@@ -1632,38 +1410,25 @@ impl<S: FileStore> Handler<S> {
         commands
     }
 
-    fn view_commands(&self) -> Vec<Command> {
+    fn draw_frame(&self) -> Vec<Command> {
         let days = self.axis.days();
-        let columns = self.columns();
-        let mut commands = vec![
-            style(
-                Target::Surface.to_dom(),
-                StyleProperty::GridTemplateColumns,
-                StyleValue::Text(format!("repeat({columns}, minmax(var(--column-width), 1fr))")),
-            ),
-            style(
-                Target::DayList.to_dom(),
-                StyleProperty::GridTemplateColumns,
-                StyleValue::Text(format!("repeat({days}, 1fr)")),
-            ),
-        ];
+        let mut commands = vec![Command::SetStyle {
+            id:       Page::DayList.to_dom(),
+            property: StyleProperty::GridTemplateColumns,
+            value:    StyleValue::Text(format!("repeat({days}, 1fr)")),
+        }];
         commands.extend(DAY_LIST.show(days));
-        commands.extend(self.date_commands());
-        let locations = self.tags(Parent::Location);
-        commands.extend(LOCATION_LIST.show(if self.month() { 0 } else { columns }));
-        for n in 1..=AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1] {
-            commands.push(self.location_text(&locations, n));
-        }
+        commands.extend(self.draw_dates());
         for axis in AXES {
             commands.push(if axis == self.axis {
                 Command::SetAttribute {
-                    id:        Target::Axis(axis).to_dom(),
+                    id:        Page::Axis(axis).to_dom(),
                     attribute: Attribute::Checked,
                     value:     String::new(),
                 }
             } else {
                 Command::RemoveAttribute {
-                    id:        Target::Axis(axis).to_dom(),
+                    id:        Page::Axis(axis).to_dom(),
                     attribute: Attribute::Checked,
                 }
             });
@@ -1674,9 +1439,73 @@ impl<S: FileStore> Handler<S> {
         commands.extend(self.row_commands());
         commands
     }
+
+    fn draw_locations(&self) -> Vec<Command> {
+        let columns = self.columns();
+        let mut commands = vec![Command::SetStyle {
+            id:       Page::Surface.to_dom(),
+            property: StyleProperty::GridTemplateColumns,
+            value:    StyleValue::Text(format!(
+                "repeat({columns}, minmax(var(--column-width), 1fr))"
+            )),
+        }];
+        let locations = self.tags(Parent::Location);
+        commands.extend(LOCATION_LIST.show(if self.month() { 0 } else { columns }));
+        for n in 1..=AXIS_ELEMENT_MAX_COUNTS[0] * AXIS_ELEMENT_MAX_COUNTS[1] {
+            commands.push(self.draw_location(&locations, n));
+        }
+        commands
+    }
+
+    fn draw_records(&self) -> Vec<Command> {
+        let mut commands = self.draw_locations();
+        commands.extend(self.band_commands());
+        commands.extend(self.card_commands());
+        commands
+    }
 }
 
-impl<S: Mount> Handler<S> {
+impl<S: FileStore> Handler<S> {
+    pub(super) fn set_imported(store: &mut S, mut imported: Imported) -> Result<bool, ImportError> {
+        let tags = imported.tags.iter().map(|t| (t.head.get::<Identifier>(), Some(t.parent)));
+        let appointments = imported.appointments.iter().map(|a| (a.head.get::<Identifier>(), None));
+        let schemas: BTreeMap<Identifier, Option<Parent>> = tags.chain(appointments).collect();
+        for (_, bytes) in store.range(0, u32::MAX) {
+            let Some((identifier, schema)) =
+                identify(bytes).and_then(|i| Some((i, *schemas.get(&i)?)))
+            else {
+                continue;
+            };
+            let agrees = match Kind::from(bytes[0]) {
+                Kind::Tag => schema.is_some_and(|parent| {
+                    parse::<Record<Tag>>(bytes).is_none_or(|present| present.parent == parent)
+                }),
+                Kind::Appointment => schema.is_none(),
+                Kind::Other => true,
+            };
+            if !agrees {
+                return Err(ImportError::Value {
+                    kind: String::from("identifier"),
+                    text: identifier.to_string(),
+                });
+            }
+        }
+        let tags = Self::set(store, &mut imported.tags);
+        let appointments = Self::set(store, &mut imported.appointments);
+        Ok(tags || appointments)
+    }
+
+    fn import_commands(&mut self, body: &[u8]) -> Result<Vec<Command>, ImportError> {
+        let Some(store) = self.store.as_mut() else {
+            return Ok(vec![]);
+        };
+        if Self::set_imported(store, import::import(body, self.now_in_ms)?)? {
+            Ok(self.preservation.mark(Persistence::Unsaved))
+        } else {
+            Ok(vec![])
+        }
+    }
+
     fn toggle_lock(&mut self) -> Vec<Command> {
         if self.keyring.is_unlocked() {
             let mut commands = self.lock();
@@ -1690,7 +1519,7 @@ impl<S: Mount> Handler<S> {
     }
 
     fn draw_lock(&self) -> Command {
-        let id = Target::Unlock.to_dom();
+        let id = Page::Unlock.to_dom();
         if self.keyring.is_unlocked() {
             Command::SetAttribute { id, attribute: Attribute::Checked, value: String::new() }
         } else {
@@ -1703,17 +1532,20 @@ impl<S: Mount> Handler<S> {
             Ok(unlocked) => unlocked,
             Err(error) => return vec![Command::Error { error }],
         };
-        let mut commands = self.close_dialog();
+        let mut commands = self.dialog.take().map(|dialog| dialog.hide()).unwrap_or_default();
         commands.push(self.draw_lock());
         commands.extend(unlocked);
         commands
     }
 }
 
-impl<S: Mount> event::Handler for Handler<S> {
+impl<S: FileStore> event::Handler for Handler<S> {
     type Store = S;
+    const IDENTIFIER: file_store::Identifier = STORE_IDENTIFIER;
 
-    async fn ready(
+    fn ready(
+        identifier: file_store::Identifier,
+        opened: Opened<S>,
         viewport_width_in_px: f64,
         _viewport_height_in_px: f64,
         rem_in_px: f64,
@@ -1736,14 +1568,8 @@ impl<S: Mount> event::Handler for Handler<S> {
         let mut handler = Self::new(viewport_width_in_px, today, rem_in_px);
         handler.now_in_ms = now_in_ms;
         handler.color_scheme = color_scheme;
-        let opened = match Self::find(STORE).await {
-            Ok(id) => {
-                handler.id = id;
-                store::open::<S>(id).await
-            }
-            Err(error) => Err(error),
-        };
-        match opened {
+        handler.store_identifier = identifier;
+        match opened.and_then(S::new) {
             Ok(opened) => handler.attach(opened),
             Err(error) => handler.startup.push(Error::FileStore(error)),
         }
@@ -1758,9 +1584,8 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 
     fn initial_draw(&mut self) -> (Vec<Event>, Vec<Command>) {
-        let mut commands = self.view_commands();
+        let mut commands = self.draw_frame();
         commands.extend(self.header_commands());
-        commands.push(self.preservation.draw());
         commands.push(self.draw_lock());
         commands.extend(object::Appearance::<
             { Header::Appearance.number()[0] },
@@ -1776,39 +1601,32 @@ impl<S: Mount> event::Handler for Handler<S> {
             { Header::Language.number()[0] },
             { Header::Language.number()[1] },
         >::draw_options());
-        let (events, occupancy) = store::startup(self.id, &self.startup);
+        let (events, occupancy) = store::startup(self.store_identifier, &self.startup);
         commands.extend(occupancy);
-        let failed = !self.startup.is_empty() || self.damaged.is_some();
         commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
-        commands.extend(self.damaged_commands());
-        if !failed {
-            commands.extend(self.load_commands());
-        }
         commands.push(Command::RemoveAttribute {
-            id:        Target::Body.to_dom(),
+            id:        Page::Body.to_dom(),
             attribute: Attribute::Hidden,
         });
         (events, commands)
     }
 
     fn process_element(&mut self, event: &ElementEvent) -> (Vec<Event>, Vec<Command>) {
-        let target = Target::from_dom(&event.id);
+        let page = Page::from_dom(&event.id);
         match event.event_type {
-            EventType::Click => {
-                target.map_or((vec![], vec![]), |target| self.click_control(target))
-            }
+            EventType::Click => page.map_or((vec![], vec![]), |page| self.click_control(page)),
             EventType::ContextMenu => (vec![], vec![]),
-            EventType::Input if target == Some(Target::Zoom) => (vec![], self.zoom(&event.value)),
+            EventType::Input if page == Some(Page::Zoom) => (vec![], self.zoom(&event.value)),
             EventType::Change
                 if event.id == Preservation::<{ Header::Preservation.number()[0] }>::to_dom() =>
             {
                 self.save_commands()
             }
-            EventType::Change => match target {
-                Some(Target::Axis(axis)) => (vec![], self.change_axis(axis)),
-                Some(Target::Import) => (vec![], vec![self.read.start(Target::Import.to_dom())]),
-                Some(Target::Unlock) => (vec![], self.toggle_lock()),
-                Some(Target::AppearanceOption(c)) => {
+            EventType::Change => match page {
+                Some(Page::Axis(axis)) => (vec![], self.change_axis(axis)),
+                Some(Page::Import) => (vec![], vec![self.read.start(Page::Import.to_dom())]),
+                Some(Page::Unlock) => (vec![], self.toggle_lock()),
+                Some(Page::AppearanceOption(c)) => {
                     self.color_scheme = c;
                     (
                         vec![],
@@ -1820,13 +1638,15 @@ impl<S: Mount> event::Handler for Handler<S> {
                 }
                 _ => (vec![], vec![]),
             },
-            EventType::Close if target == Some(Target::Dialog) => (vec![], self.reset_dialog()),
-            EventType::Submit if target == Some(Target::Form) => match self.dialog {
+            EventType::Close if page == Some(Page::Dialog) => {
+                (vec![], self.dialog.take().map(|dialog| dialog.reset()).unwrap_or_default())
+            }
+            EventType::Submit if page == Some(Page::Form) => match self.dialog {
                 Some(object::Dialog::Authentication) => (vec![], self.submit_unlock(&event.value)),
                 _ => (vec![], self.submit(&event.value)),
             },
             EventType::Scroll => {
-                if target == Some(Target::Surface) {
+                if page == Some(Page::Surface) {
                     self.scroll_x_in_px = event.client_x;
                 }
                 (vec![], vec![])
@@ -1874,149 +1694,69 @@ impl<S: Mount> event::Handler for Handler<S> {
     }
 
     fn process_file(&mut self, request: u32, event: FileEvent) -> (Vec<Event>, Vec<Command>) {
-        let bytes = match self.read.process(Target::Import.to_dom(), request, event) {
+        let bytes = match self.read.process(Page::Import.to_dom(), request, event) {
             file::Progress::Pending(commands) => return (vec![], commands),
             file::Progress::Complete(bytes) => bytes,
             file::Progress::Unreadable => return (vec![], self.toast.show(UNREADABLE)),
         };
         let mut commands = match self.import_commands(&bytes) {
             Ok(commands) => commands,
-            Err(error) => return (vec![], self.toast.show(notice(&error))),
+            Err(error) => {
+                let notice = match error {
+                    ImportError::Json(_)
+                    | ImportError::Root
+                    | ImportError::Missing(_)
+                    | ImportError::Shape(_) => UNREADABLE,
+                    ImportError::Value { .. } => "データに不正な値があります",
+                };
+                return (vec![], self.toast.show(notice));
+            }
         };
         self.locations = self.count_locations();
         self.fit_rectgrid();
-        commands.extend(self.view_commands());
+        commands.extend(self.draw_records());
         commands.extend(self.option_commands());
         (vec![], commands)
     }
 
     fn process_lost(&mut self) -> (Vec<Event>, Vec<Command>) {
         self.lost = store::lost(&mut self.store);
-        (vec![], vec![])
+        (vec![], self.attachment_commands())
     }
 
     fn process_opened(&mut self, opened: Opened<S>) -> (Vec<Event>, Vec<Command>) {
-        let (events, mut commands) = store::opened(&mut self.store, &mut self.lost, opened);
+        let opened = store::opened(self.store_identifier, &mut self.store, &mut self.lost, opened);
         if !self.attached
             && let Some(store) = self.store.take()
         {
             self.attach(store);
-            commands.extend(self.startup.drain(..).map(|error| Command::Error { error }));
-            commands.extend(self.damaged_commands());
-            commands.extend(self.load_commands());
         }
-        (events, commands)
+        opened
+    }
+
+    fn process_attached(&mut self) -> (Vec<Event>, Vec<Command>) {
+        let mut commands = self.attachment_commands();
+        if replace(&mut self.attached, true) {
+            return (vec![], commands);
+        }
+        let Some(checked) = self.store.as_ref().map(calendar::check) else {
+            return (vec![], commands);
+        };
+        if self.loaded() {
+            commands.extend(self.draw_records());
+        }
+        commands.extend(match checked {
+            Err(CalendarError::Kind(_) | CalendarError::Object(_)) => {
+                self.toast.show("保存データが壊れています")
+            }
+            Ok(()) => self.option_commands(),
+        });
+        (vec![], commands)
     }
 
     fn keyring(&mut self) -> &mut Keyring {
         &mut self.keyring
     }
-}
-
-fn column_of(locations: &[Record<Tag>], spatial: Spatial) -> Option<usize> {
-    locations.iter().position(|location| Spatial(location.head.get()) == spatial)
-}
-
-fn shift_cells(
-    locations: &[Record<Tag>],
-    cells: &[Cell],
-    day: Stamp,
-    location: usize,
-) -> Result<Vec<Cell>, &'static str> {
-    let first = cells.first().ok_or("予約がありません")?;
-    let target = locations.get(location).ok_or("場所が不正です")?.head.get();
-    let Some(origin) = column_of(locations, first.spatial) else {
-        return Ok(vec![Cell { day, spatial: Spatial(target) }]);
-    };
-    let day_delta = diff(first.day, day, TimeUnit::Day);
-    let location_delta = location as i32 - origin as i32;
-    cells
-        .iter()
-        .map(|cell| {
-            let position = column_of(locations, cell.spatial).ok_or("場所が不正です")?;
-            let index =
-                usize::try_from(position as i32 + location_delta).map_err(|_| "範囲外です")?;
-            let moved = locations.get(index).ok_or("範囲外です")?.head.get();
-            let day = shift(cell.day, TimeUnit::Day, day_delta).ok_or("範囲外です")?;
-            Ok(Cell { day, spatial: Spatial(moved) })
-        })
-        .collect()
-}
-
-fn decode_form(
-    value: &str,
-    clock: &Clock,
-    locations: &[Record<Tag>],
-    statuses: &[Record<Tag>],
-    types: &[Record<Tag>],
-) -> Result<Appointment, &'static str> {
-    let pairs = parse_url_search_params(value);
-    let read = |name: String| {
-        pairs
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map(|(_, value)| value.clone())
-            .ok_or("入力を読み取れません")
-    };
-    let field = |field: Field| match field.separator() {
-        None => read(format!("{}", field.number())),
-        Some(separator) => field
-            .parts()
-            .iter()
-            .map(|part| read(part.name(field)))
-            .collect::<Result<Vec<_>, _>>()
-            .map(|texts| texts.join(&String::from(separator))),
-    };
-    let [title, r#type, status, date, location, start, end, note] = [
-        Field::Title,
-        Field::Type,
-        Field::Status,
-        Field::Date,
-        Field::Spatial,
-        Field::Start,
-        Field::End,
-        Field::Note,
-    ]
-    .map(field);
-    let (title, r#type, status, date) = (title?, r#type?, status?, date?);
-    let (location, start, end, note) = (location?, start?, end?, note?);
-    let day = parse_date(&date).map_err(|_| "日付が不正です")?;
-    let start = parse_time(&start).map_err(|_| "開始時刻が不正です")?;
-    let end = parse_time(&end).map_err(|_| "終了時刻が不正です")?;
-    if start >= end || start < clock.start() || end > clock.end() {
-        return Err("時間帯が不正です");
-    }
-    let location = option_position(locations, &location).ok_or("場所が不正です")?;
-    let status = option_position(statuses, &status).ok_or("状態が不正です")?;
-    let r#type = option_position(types, &r#type).ok_or("種別が不正です")?;
-    let cell = Cell { day, spatial: Spatial(locations[location].head.get()) };
-    let (r#type, status) = (types[r#type].head.get(), statuses[status].head.get());
-    Ok(Appointment::new(&[cell], start, end, &title, &[r#type], status, &note))
-}
-
-fn value_commands(field: Field, value: &str) -> Vec<Command> {
-    let texts: Vec<&str> = match field.separator() {
-        None => Vec::from([value]),
-        Some(separator) => value.split(separator).collect(),
-    };
-    field
-        .controls()
-        .into_iter()
-        .zip(texts)
-        .map(|(target, text)| Command::SetValue {
-            id:    target.to_dom(),
-            value: String::from(text),
-        })
-        .collect()
-}
-
-fn option_value<T>(items: &[T], selected: impl Fn(&T) -> bool) -> String {
-    items.iter().position(selected).map_or_else(String::new, |index| format!("{}", index + 1))
-}
-
-fn option_position<T>(items: &[T], value: &str) -> Option<usize> {
-    let index = value.parse::<usize>().ok()?.checked_sub(1)?;
-    (index < items.len()).then_some(index)
 }
 
 fn column_in_px(viewport_width_in_px: f64, columns: u16, rem_in_px: f64) -> f64 {
@@ -2028,33 +1768,12 @@ fn rem(length_in_px: f64, rem_in_px: f64) -> StyleValue {
     StyleValue::Length((length_in_px / rem_in_px) as f32, Unit::Rem)
 }
 
-fn style(id: Id, property: StyleProperty, value: StyleValue) -> Command {
-    Command::SetStyle { id, property, value }
-}
-
 fn corner_cursor(corner: Corner) -> Option<Keyword> {
     match corner {
         [Some(x), Some(y)] => Some(if x == y { Keyword::NwseResize } else { Keyword::NeswResize }),
         [Some(_), None] => Some(Keyword::EwResize),
         [None, Some(_)] => Some(Keyword::NsResize),
         [None, None] => None,
-    }
-}
-
-impl<S: FileStore> Handler<S> {
-    fn damaged_commands(&mut self) -> Vec<Command> {
-        match self.damaged.take() {
-            Some(error) => self.toast.show(notice(&error)),
-            None => vec![],
-        }
-    }
-}
-
-fn notice(error: &CalendarError) -> &'static str {
-    match error {
-        CalendarError::Json(_) | CalendarError::Missing(_) | CalendarError::Shape(_) => UNREADABLE,
-        CalendarError::Value { .. } => "データに不正な値があります",
-        CalendarError::Kind(_) | CalendarError::Object(_) => "保存データが壊れています",
     }
 }
 
@@ -2065,13 +1784,22 @@ mod tests {
 
     use super::*;
     use crate::{
-        En, Rng, block_on,
+        En, Rng,
+        calendar::{
+            YEAR_DAY,
+            appointment::{CardPart, Field, Spatial},
+            tests::sample,
+        },
         event::gesture::Thresholds,
-        file_store::{FileStoreError, MemoryHandles, MemoryStore, cases::FaultInjector},
-        host::{Flags, FnName, KeyName, states},
+        file_store::{FileStoreError, MemoryFile, MemoryRoot, MemoryStore, cases::FaultInjector},
+        host::{Flags, FnName, KeyName, dom::Id, states},
+        object::{Created, Modified},
         time::pack,
     };
 
+    const CARD: u16 = SurfaceList::Card.number()[0];
+    const LOCATION: u16 = SurfaceList::Location.number()[0];
+    const LIST: u16 = Dialog::List.number()[0];
     const VIEWPORT: f64 = 1500.0;
     const REM: f64 = 16.0;
     const AXIS_PX: f64 = AXIS_IN_REM * REM;
@@ -2085,16 +1813,13 @@ mod tests {
         shift(day, TimeUnit::Day, n).unwrap()
     }
 
-    fn today() -> Stamp {
-        pack(0, 0, 0, 0, 2, 10, 2026, 0, 0)
-    }
-
     fn at(minutes: u32) -> Length {
         Length::new(TimeUnit::Minute, u64::from(minutes))
     }
 
     #[test]
     fn ready_follows_the_local_date() {
+        let root_path = MemoryRoot::new();
         let new_millennium = 946_684_800_000;
         for (now, offset, expected) in [
             (new_millennium, 0, (2000, 1, 1)),
@@ -2103,7 +1828,11 @@ mod tests {
             (new_millennium + 899 * 60_000, 540, (2000, 1, 1)),
             (new_millennium + 900 * 60_000, 540, (2000, 1, 2)),
         ] {
-            let handler = block_on(Handler::<MemoryStore>::ready(
+            let (version, opened) =
+                MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version);
+            let handler = Handler::<MemoryStore>::ready(
+                crate::file_store::Identifier { version, ..STORE_IDENTIFIER },
+                opened,
                 VIEWPORT,
                 0.0,
                 REM,
@@ -2111,7 +1840,7 @@ mod tests {
                 offset,
                 ColorScheme::Light,
                 String::new(),
-            ));
+            );
             let (year, month, day) = expected;
             assert_eq!(handler.base(), pack(0, 0, 0, 0, day, month, year, 0, 0), "{now} {offset}");
         }
@@ -2150,23 +1879,23 @@ mod tests {
 
     fn week_grid(columns: u32, days: u32) -> Vec<(Id, String)> {
         vec![
+            (Page::DayList.to_dom(), format!("repeat({days}, 1fr)")),
             (
-                Target::Surface.to_dom(),
+                Page::Surface.to_dom(),
                 format!("repeat({columns}, minmax(var(--column-width), 1fr))"),
             ),
-            (Target::DayList.to_dom(), format!("repeat({days}, 1fr)")),
         ]
     }
 
-    fn target_states(commands: &[Command], attribute: Attribute) -> Vec<(Target, bool)> {
+    fn page_states(commands: &[Command], attribute: Attribute) -> Vec<(Page, bool)> {
         commands
             .iter()
             .filter_map(|command| match command {
                 Command::SetAttribute { id, attribute: a, .. } if *a == attribute => {
-                    Some((Target::from_dom(id).unwrap(), true))
+                    Some((Page::from_dom(id).unwrap(), true))
                 }
                 Command::RemoveAttribute { id, attribute: a } if *a == attribute => {
-                    Some((Target::from_dom(id).unwrap(), false))
+                    Some((Page::from_dom(id).unwrap(), false))
                 }
                 _ => None,
             })
@@ -2175,41 +1904,44 @@ mod tests {
 
     #[test]
     fn initial_draw_sets_week_geometry() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         load(&mut handler, vec![]);
-        let (_, commands) = handler.initial_draw();
-        assert_eq!(grid_template(&commands, StyleProperty::GridTemplateColumns), week_grid(28, 7));
-        assert_eq!(
-            target_states(&commands, Attribute::Hidden)
-                .into_iter()
-                .filter_map(|(target, hidden)| hidden.then_some(target))
-                .collect::<Vec<_>>(),
-            Vec::<Target>::new()
-        );
+        let (_, mut commands) = handler.initial_draw();
         assert!(matches!(commands.last(),
             Some(Command::RemoveAttribute { id, attribute: Attribute::Hidden })
-                if *id == Target::Body.to_dom()));
+                if *id == Page::Body.to_dom()));
+        commands.extend(handler.process_attached().1);
+        assert_eq!(grid_template(&commands, StyleProperty::GridTemplateColumns), week_grid(28, 7));
+        assert_eq!(
+            page_states(&commands, Attribute::Hidden)
+                .into_iter()
+                .filter_map(|(page, hidden)| hidden.then_some(page))
+                .collect::<Vec<_>>(),
+            Vec::<Page>::new()
+        );
     }
 
     #[test]
     fn view_radio_switches_days_columns_and_hides_the_rest() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         load(&mut handler, vec![]);
         let commands = process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::ThreeDays)).to_dom(),
+            Page::Axis(Axis::Day(Day::ThreeDays)).to_dom(),
             "",
         )
         .1;
         assert_eq!(handler.axis(), Axis::Day(Day::ThreeDays));
         assert_eq!(grid_template(&commands, StyleProperty::GridTemplateColumns), week_grid(12, 3));
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .into_iter()
-                .filter_map(|(target, hidden)| hidden.then_some(target))
+                .filter_map(|(page, hidden)| hidden.then_some(page))
                 .collect::<Vec<_>>(),
-            (4..=7).map(Target::Day).chain((13..=28).map(Target::Location)).collect::<Vec<_>>()
+            (4..=7).map(Page::Day).chain((13..=28).map(Page::Location)).collect::<Vec<_>>()
         );
         let checked: Vec<Id> = commands
             .iter()
@@ -2218,34 +1950,35 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(checked, [Target::Axis(Axis::Day(Day::ThreeDays)).to_dom()]);
+        assert_eq!(checked, [Page::Axis(Axis::Day(Day::ThreeDays)).to_dom()]);
 
         let commands = process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         )
         .1;
         assert_eq!(handler.axis(), Axis::Day(Day::Day));
         assert_eq!(grid_template(&commands, StyleProperty::GridTemplateColumns), week_grid(4, 1));
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .into_iter()
-                .filter_map(|(target, hidden)| hidden.then_some(target))
+                .filter_map(|(page, hidden)| hidden.then_some(page))
                 .collect::<Vec<_>>(),
-            (2..=7).map(Target::Day).chain((5..=28).map(Target::Location)).collect::<Vec<_>>()
+            (2..=7).map(Page::Day).chain((5..=28).map(Page::Location)).collect::<Vec<_>>()
         );
     }
 
     #[test]
     fn view_radio_for_the_current_view_or_a_click_emits_nothing() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         assert!(
             process_element(
                 &mut handler,
                 EventType::Change,
-                Target::Axis(Axis::Day(Day::Week)).to_dom(),
+                Page::Axis(Axis::Day(Day::Week)).to_dom(),
                 ""
             )
             .1
@@ -2255,7 +1988,7 @@ mod tests {
             process_element(
                 &mut handler,
                 EventType::Click,
-                Target::Axis(Axis::Day(Day::Day)).to_dom(),
+                Page::Axis(Axis::Day(Day::Day)).to_dom(),
                 ""
             )
             .1
@@ -2266,7 +1999,8 @@ mod tests {
 
     #[test]
     fn cell_follows_column_width_of_the_view() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         load(&mut handler, vec![]);
         let x = AXIS_PX + COLUMN_MIN_PX * 5.0 + 1.0;
         let y = ROOT.1 + HEAD_PX + ROW_PX * 3.0 + 1.0;
@@ -2280,7 +2014,8 @@ mod tests {
 
     #[test]
     fn cell_outside_the_grid_is_none() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         assert_eq!(handler.cell_at(ROOT, AXIS_PX - 1.0, ROOT.1 + HEAD_PX + 1.0), None);
         assert_eq!(handler.cell_at(ROOT, AXIS_PX + 1.0, ROOT.1 + HEAD_PX - 1.0), None);
         let below = ROOT.1 + HEAD_PX + ROW_PX * CLOCK.count() as f64 + 1.0;
@@ -2289,7 +2024,8 @@ mod tests {
 
     #[test]
     fn cell_accounts_for_horizontal_scroll() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         load(&mut handler, vec![]);
         handler.scroll_x_in_px = COLUMN_MIN_PX * 4.0;
         let x = AXIS_PX + 1.0;
@@ -2322,7 +2058,7 @@ mod tests {
         })
     }
 
-    fn process_element<S: Mount>(
+    fn process_element<S: FileStore>(
         handler: &mut Handler<S>,
         event_type: EventType,
         id: Id,
@@ -2346,7 +2082,7 @@ mod tests {
         });
     }
 
-    fn process_gesture<S: Mount>(
+    fn process_gesture<S: FileStore>(
         handler: &mut Handler<S>,
         gesture: Gesture,
     ) -> (Vec<Event>, Vec<Command>) {
@@ -2355,89 +2091,93 @@ mod tests {
 
     #[test]
     fn initial_draw_titles_the_week_from_today() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         let (_, commands) = handler.initial_draw();
-        assert_eq!(text_of(&commands, &Target::DayTitle(1).to_dom()).unwrap(), "10/2(金)");
-        assert_eq!(text_of(&commands, &Target::DayTitle(7).to_dom()).unwrap(), "10/8(木)");
-        assert_eq!(text_of(&commands, &Target::Title.to_dom()).unwrap(), "2");
+        assert_eq!(text_of(&commands, &Page::DayTitle(1).to_dom()).unwrap(), "10/2(金)");
+        assert_eq!(text_of(&commands, &Page::DayTitle(7).to_dom()).unwrap(), "10/8(木)");
+        assert_eq!(text_of(&commands, &Page::Title.to_dom()).unwrap(), "2");
     }
 
     #[test]
     fn initial_draw_tags_the_language() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         let (_, commands) = handler.initial_draw();
-        assert!(text_of(&commands, &Target::LanguageOption(Language::Ja).to_dom()).is_some());
-        assert_eq!(attribute_of(&commands, &Target::Html.to_dom(), Attribute::Lang).unwrap(), "ja");
+        assert!(text_of(&commands, &Page::LanguageOption(Language::Ja).to_dom()).is_some());
+        assert_eq!(attribute_of(&commands, &Page::Html.to_dom(), Attribute::Lang).unwrap(), "ja");
         assert_eq!(
             attribute_of(
                 &commands,
-                &Target::LanguageOption(Language::list()[0]).to_dom(),
+                &Page::LanguageOption(Language::list()[0]).to_dom(),
                 Attribute::Lang
             )
             .unwrap(),
             "en-GB"
         );
         assert_eq!(
-            text_of(&commands, &Target::LanguageOption(Language::list()[0]).to_dom()).unwrap(),
+            text_of(&commands, &Page::LanguageOption(Language::list()[0]).to_dom()).unwrap(),
             "English"
         );
         assert_eq!(
-            text_of(&commands, &Target::LanguageOption(Language::Ja).to_dom()).unwrap(),
+            text_of(&commands, &Page::LanguageOption(Language::Ja).to_dom()).unwrap(),
             "日本語"
         );
     }
 
     #[test]
     fn the_header_texts_follow_the_language() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         let (_, commands) = handler.initial_draw();
-        let text =
-            |commands: &[Command], target: Target| text_of(commands, &target.to_dom()).unwrap();
-        assert_eq!(text(&commands, Target::AxisName(Axis::Month)), "1ヶ月");
-        assert_eq!(text(&commands, Target::AxisName(Axis::Day(Day::Day))), "1日");
-        assert_eq!(text(&commands, Target::Step(StepButton::Today)), "本日");
+        let text = |commands: &[Command], page: Page| text_of(commands, &page.to_dom()).unwrap();
+        assert_eq!(text(&commands, Page::AxisName(Axis::Month)), "1ヶ月");
+        assert_eq!(text(&commands, Page::AxisName(Axis::Day(Day::Day))), "1日");
+        assert_eq!(text(&commands, Page::Step(StepButton::Today)), "本日");
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::LanguageOption(Language::En(En::Gb)).to_dom(),
+            Page::LanguageOption(Language::En(En::Gb)).to_dom(),
             "",
         )
         .1;
-        assert_eq!(text(&commands, Target::AxisName(Axis::Month)), "1 month");
-        assert_eq!(text(&commands, Target::AxisName(Axis::Day(Day::Week))), "1 week");
-        assert_eq!(text(&commands, Target::Step(StepButton::Today)), "Today");
+        assert_eq!(text(&commands, Page::AxisName(Axis::Month)), "1 month");
+        assert_eq!(text(&commands, Page::AxisName(Axis::Day(Day::Week))), "1 week");
+        assert_eq!(text(&commands, Page::Step(StepButton::Today)), "Today");
     }
 
     #[test]
     fn choosing_a_language_tags_the_document_and_redraws_the_dates() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         let english = Language::En(En::Gb);
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::LanguageOption(english).to_dom(),
+            Page::LanguageOption(english).to_dom(),
             "",
         )
         .1;
-        assert!(text_of(&commands, &Target::LanguageOption(english).to_dom()).is_none());
+        assert!(text_of(&commands, &Page::LanguageOption(english).to_dom()).is_none());
         assert_eq!(
-            attribute_of(&commands, &Target::Html.to_dom(), Attribute::Lang).unwrap(),
+            attribute_of(&commands, &Page::Html.to_dom(), Attribute::Lang).unwrap(),
             "en-GB"
         );
-        assert_eq!(text_of(&commands, &Target::DayTitle(1).to_dom()).unwrap(), "Fri 2 Oct");
+        assert_eq!(text_of(&commands, &Page::DayTitle(1).to_dom()).unwrap(), "Fri 2 Oct");
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::LanguageOption(Language::Ja).to_dom(),
+            Page::LanguageOption(Language::Ja).to_dom(),
             "",
         )
         .1;
-        assert_eq!(text_of(&commands, &Target::DayTitle(1).to_dom()).unwrap(), "10/2(金)");
+        assert_eq!(text_of(&commands, &Page::DayTitle(1).to_dom()).unwrap(), "10/2(金)");
     }
 
     #[test]
     fn step_buttons_move_the_base_and_today_returns() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         for (button, expected) in [
             (StepButton::NextPage, 7),
             (StepButton::PreviousPage, 0),
@@ -2445,91 +2185,92 @@ mod tests {
             (StepButton::Next, 0),
             (StepButton::Next, 1),
         ] {
-            process_element(&mut handler, EventType::Click, Target::Step(button).to_dom(), "");
-            assert_eq!(diff(today(), handler.base(), TimeUnit::Day), expected);
+            process_element(&mut handler, EventType::Click, Page::Step(button).to_dom(), "");
+            assert_eq!(
+                diff(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), handler.base(), TimeUnit::Day),
+                expected
+            );
         }
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::Step(StepButton::Today).to_dom(),
+            Page::Step(StepButton::Today).to_dom(),
             "",
         )
         .1;
-        assert_eq!(handler.base(), today());
-        assert_eq!(text_of(&commands, &Target::DayTitle(1).to_dom()).unwrap(), "10/2(金)");
+        assert_eq!(handler.base(), pack(0, 0, 0, 0, 2, 10, 2026, 0, 0));
+        assert_eq!(text_of(&commands, &Page::DayTitle(1).to_dom()).unwrap(), "10/2(金)");
     }
 
     #[test]
     fn single_day_view_titles_one_date() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         );
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::Step(StepButton::Next).to_dom(),
+            Page::Step(StepButton::Next).to_dom(),
             "",
         )
         .1;
-        assert_eq!(text_of(&commands, &Target::Title.to_dom()).unwrap(), "3");
+        assert_eq!(text_of(&commands, &Page::Title.to_dom()).unwrap(), "3");
         assert_eq!(texts(&commands).len(), 2);
     }
 
-    fn start<S: Mount>(handler: &mut Handler<S>) -> u32 {
-        match handler.read.start(Target::Import.to_dom()) {
+    fn start<S: FileStore>(handler: &mut Handler<S>) -> u32 {
+        match handler.read.start(Page::Import.to_dom()) {
             Command::ReadFile { request, offset: 0, .. } => request,
             command => panic!("{command:?}"),
         }
     }
 
-    fn read<S: Mount>(handler: &mut Handler<S>, bytes: &[u8]) -> (Vec<Event>, Vec<Command>) {
+    fn read<S: FileStore>(handler: &mut Handler<S>, bytes: &[u8]) -> (Vec<Event>, Vec<Command>) {
         let request = start(handler);
         let part = FileEvent::Part { size: bytes.len() as u32, bytes: bytes.to_vec() };
         handler.process_file(request, part)
     }
 
-    fn read_sample<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
-        let sample =
-            fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap();
-        read(handler, &sample)
+    fn read_sample<S: FileStore>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
+        read(handler, &sample())
     }
 
     #[test]
     fn nothing_is_fetched_and_a_chosen_file_is_read() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         let (_, commands) = handler.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(
+        assert!(
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
-            .last()
-            .copied(),
-            Some(true)
+            .is_empty()
         );
-        let event = element_event(EventType::Change, Target::Import.to_dom(), 10.0, 10.0);
+        let event = element_event(EventType::Change, Page::Import.to_dom(), 10.0, 10.0);
         let commands = handler.process_element(&event).1;
         assert!(matches!(
             commands.as_slice(),
-            [Command::ReadFile { id, offset: 0, .. }] if *id == Target::Import.to_dom()
+            [Command::ReadFile { id, offset: 0, .. }] if *id == Page::Import.to_dom()
         ));
     }
 
     #[test]
-    fn an_imported_calendar_replaces_the_store_unsaved_until_synced() {
+    fn an_imported_calendar_is_unsaved_until_synced_and_adds_nothing_when_read_again() {
         let (mut handler, disk) = with_store();
         let (_, commands) = read_sample(&mut handler);
         assert_eq!(
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .last()
             .copied(),
@@ -2545,17 +2286,42 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .last()
             .copied(),
             Some(true)
+        );
+        assert_eq!(
+            states(
+                &commands,
+                &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+                Attribute::Checked
+            ),
+            [false]
         );
         assert!(!handler.dirty());
         assert_eq!(
             store::list::<Appointment>(&MemoryStore::new(disk).unwrap()).unwrap().len(),
             1116
         );
+        read_sample(&mut handler);
+        assert_eq!(appointments(&handler).len(), 1116);
+        assert!(!handler.dirty());
+    }
+
+    #[test]
+    fn an_import_keeps_the_records_the_file_does_not_name() {
+        let (mut handler, _) = with_store();
+        import_saved(&mut handler);
+        let store = handler.store.as_mut().unwrap();
+        let mut kept = Record::new(Tag::new(Parent::Type, 9, "kept"));
+        kept.head.set(new_identifier(1));
+        let id = store.issue_id();
+        store.encode(id, &kept);
+        read_sample(&mut handler);
+        assert_eq!(handler.tags(Parent::Type).len(), 5);
+        assert_eq!(handler.store.as_ref().unwrap().decode(id), Some(kept));
     }
 
     #[test]
@@ -2564,9 +2330,160 @@ mod tests {
         assert!(!handler.loaded());
         let (_, commands) = read_sample(&mut handler);
         assert_eq!(appointments(&handler).len(), 1116);
-        assert_eq!(text_of(&commands, &Target::LocationName(1).to_dom()).unwrap(), "Studio 1");
-        assert_eq!(text_of(&commands, &Target::LocationName(6).to_dom()).unwrap(), "Studio 2");
-        assert_eq!(text_of(&commands, &Target::LocationName(28).to_dom()).unwrap(), "Studio 4");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(1)).unwrap(), "Studio 1");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(6)).unwrap(), "Studio 2");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(28)).unwrap(), "Studio 4");
+    }
+
+    fn document(replace: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        let [location, status, r#type, appointment] =
+            [1, 2, 3, 4].map(|n| Identifier([n; 16]).to_string());
+        let mut document = serde_json::json!({
+            "locations": [{ "identifier": location, "position": 1, "title": "a" }],
+            "statuses": [{ "identifier": status, "position": 1, "title": "b" }],
+            "types": [{ "identifier": r#type, "position": 1, "title": "c" }],
+            "appointments": [{
+                "identifier": appointment,
+                "cells": [{ "day": "2026-10-02", "spatial": location }],
+                "start": "09:00",
+                "end": "10:00",
+                "title": "d",
+                "type": [r#type],
+                "status": status,
+                "note": "",
+            }],
+        });
+        replace(&mut document);
+        serde_json::to_vec(&document).unwrap()
+    }
+
+    fn pages(bytes: &[u8]) -> [serde_json::Value; 4] {
+        let document: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        ["locations", "statuses", "types", "appointments"].map(|page| document[page].clone())
+    }
+
+    fn set_document(
+        store: &mut MemoryStore,
+        body: &[u8],
+        now_in_ms: u64,
+    ) -> Result<bool, ImportError> {
+        Handler::set_imported(store, import::import(body, now_in_ms)?)
+    }
+
+    fn contents(store: &MemoryStore) -> Vec<(u32, Vec<u8>)> {
+        store.range(0, u32::MAX).map(|(id, bytes)| (id, bytes.to_vec())).collect()
+    }
+
+    const EARLIER: u64 = 946684800000;
+    const LATER: u64 = 946771200000;
+
+    #[test]
+    fn a_record_of_the_same_schema_and_identifier_is_overwritten_in_place() {
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
+        assert!(set_document(&mut store, &document(|_| {}), EARLIER).unwrap());
+        let before = contents(&store);
+        let body = document(|document| {
+            document["types"][0]["title"] = "renamed".into();
+            document["appointments"][0]["note"] = "edited".into();
+        });
+        assert!(set_document(&mut store, &body, LATER).unwrap());
+        let after = contents(&store);
+        assert_eq!(after.len(), 4);
+        for (index, (before, after)) in before.iter().zip(&after).enumerate() {
+            assert_eq!(before.0, after.0);
+            assert_eq!(before.1 == after.1, index < 2);
+        }
+        assert_eq!(pages(&import::export(&store).unwrap()), pages(&body));
+        let at = |now_in_ms: u64| from_unix_timestamp_in_ms(now_in_ms as i64, Zone::ZERO);
+        let heads = [
+            calendar::tags(&store, Parent::Type)[0].head,
+            store::list::<Appointment>(&store).unwrap()[0].head,
+        ];
+        for head in heads {
+            assert_eq!(
+                (head.get::<Created>().0, head.get::<Modified>().0),
+                (at(EARLIER), at(LATER))
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_of_a_new_identifier_is_added_and_an_unnamed_one_stays() {
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
+        set_document(&mut store, &document(|_| {}), EARLIER).unwrap();
+        let before = contents(&store);
+        let body = document(|document| {
+            for page in ["locations", "statuses", "types"] {
+                document[page] = serde_json::json!([]);
+            }
+            document["locations"] = serde_json::json!([{ "identifier": Identifier([5; 16]).to_string(), "position": 2, "title": "e" }]);
+            document["appointments"][0]["identifier"] = Identifier([6; 16]).to_string().into();
+        });
+        assert!(set_document(&mut store, &body, LATER).unwrap());
+        let after = contents(&store);
+        assert_eq!(after[..before.len()], before);
+        assert_eq!(after.len(), before.len() + 2);
+        assert_eq!(calendar::tags(&store, Parent::Location).len(), 2);
+        assert_eq!(store::list::<Appointment>(&store).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_document_already_held_changes_nothing() {
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
+        assert!(set_document(&mut store, &sample(), EARLIER).unwrap());
+        store.save().unwrap();
+        let before = contents(&store);
+        assert!(!set_document(&mut store, &sample(), LATER).unwrap());
+        assert_eq!(contents(&store), before);
+        assert!(store.pending().is_empty());
+    }
+
+    #[test]
+    fn an_identifier_held_under_another_schema_rejects_the_whole_document() {
+        let swapped = [
+            document(|document| {
+                document["locations"][0]["identifier"] = Identifier([2; 16]).to_string().into();
+                document["statuses"][0]["identifier"] = Identifier([5; 16]).to_string().into();
+            }),
+            document(|document| {
+                document["types"][0]["identifier"] = Identifier([4; 16]).to_string().into();
+                document["appointments"][0]["identifier"] = Identifier([5; 16]).to_string().into();
+            }),
+            document(|document| {
+                document["types"] = serde_json::json!([]);
+                document["appointments"][0]["identifier"] = Identifier([3; 16]).to_string().into();
+            }),
+        ];
+        for body in swapped {
+            let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
+            set_document(&mut store, &document(|_| {}), EARLIER).unwrap();
+            let before = contents(&store);
+            assert!(matches!(
+                set_document(&mut store, &body, LATER),
+                Err(ImportError::Value { kind, .. }) if kind == "identifier"
+            ));
+            assert_eq!(contents(&store), before);
+        }
+    }
+
+    #[test]
+    fn a_damaged_record_is_overwritten_and_other_records_are_left_alone() {
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
+        set_document(&mut store, &document(|_| {}), EARLIER).unwrap();
+        let ids: Vec<u32> = contents(&store).into_iter().map(|(id, _)| id).collect();
+        for id in [ids[0], ids[3]] {
+            let bytes = store.get(id).unwrap();
+            let cut = bytes[..bytes.len() - 1].to_vec();
+            store.set(id, cut);
+        }
+        let mut state = vec![u8::MAX];
+        state.extend([4; 16]);
+        let other = store.issue_id();
+        store.set(other, state.clone());
+        assert!(set_document(&mut store, &document(|_| {}), LATER).unwrap());
+        assert_eq!(contents(&store).len(), 5);
+        assert_eq!(store.get(other), Some(&state[..]));
+        assert_eq!(pages(&import::export(&store).unwrap()), pages(&document(|_| {})));
     }
 
     #[test]
@@ -2576,11 +2493,11 @@ mod tests {
         let commands = process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         )
         .1;
-        assert_eq!(text_of(&commands, &Target::LocationName(2).to_dom()).unwrap(), "Studio 2");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(2)).unwrap(), "Studio 2");
     }
 
     #[test]
@@ -2618,45 +2535,46 @@ mod tests {
     ) -> (u32, Record<Appointment>) {
         let cells: Vec<Cell> = cells
             .iter()
-            .map(|(day, spatial)| Cell { day: *day, spatial: Spatial(identifier(*spatial)) })
+            .map(|(day, spatial)| Cell {
+                day:     *day,
+                spatial: Spatial(Identifier(spatial.to_le_bytes())),
+            })
             .collect();
         let appointment = Appointment::new(
             &cells,
             at(start),
             at(end),
             &format!("t{id}"),
-            &[identifier(TYPE_IDENTIFIER)],
-            identifier(STATUS_IDENTIFIER),
+            &[TYPE_IDENTIFIER],
+            STATUS_IDENTIFIER,
             "",
         );
         (id, Record::new(appointment))
     }
     const STATUS_KEY: u32 = 900;
     const TYPE_KEY: u32 = 901;
-    const STATUS_IDENTIFIER: u128 = 900;
-    const TYPE_IDENTIFIER: u128 = 901;
+    const STATUS_IDENTIFIER: Identifier = Identifier(900u128.to_le_bytes());
+    const TYPE_IDENTIFIER: Identifier = Identifier(901u128.to_le_bytes());
 
-    fn appointments<S: Mount>(handler: &Handler<S>) -> Vec<Record<Appointment>> {
+    fn appointments<S: FileStore>(handler: &Handler<S>) -> Vec<Record<Appointment>> {
         handler.store.as_ref().and_then(|store| store::list(store).ok()).unwrap_or_default()
     }
 
-    fn identifier(value: u128) -> Identifier {
-        Identifier::from(value.to_le_bytes())
-    }
-
-    fn tag(parent: Parent, value: u128, title: &str) -> Record<Tag> {
+    fn tag(parent: Parent, identifier: Identifier, title: &str) -> Record<Tag> {
         let mut record = Record::new(Tag::new(parent, 0, title));
-        record.head.set(identifier(value));
+        record.head.set(identifier);
         record
     }
 
     fn location(id: u32, title: &str) -> Record<Tag> {
-        tag(Parent::Location, u128::from(id), title)
+        tag(Parent::Location, Identifier(u128::from(id).to_le_bytes()), title)
     }
 
     fn load(handler: &mut Handler<MemoryStore>, appointments: Vec<(u32, Record<Appointment>)>) {
-        let mut backend =
-            handler.store.take().unwrap_or_else(|| MemoryStore::new(MemoryHandles::new()).unwrap());
+        let mut backend = handler
+            .store
+            .take()
+            .unwrap_or_else(|| MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap());
         let store = &mut backend;
         for id in 101..105u32 {
             store.encode(id, &location(id, &format!("Studio {}", id - 100)));
@@ -2674,7 +2592,7 @@ mod tests {
         let length = |property: StyleProperty| {
             commands.iter().find_map(|command| match command {
                 Command::SetStyle { id, property: p, value }
-                    if *id == Target::Card(n).to_dom() && *p == property =>
+                    if *id == Page::Card(n).to_dom() && *p == property =>
                 {
                     Some(value.clone())
                 }
@@ -2697,7 +2615,7 @@ mod tests {
 
     #[test]
     fn cards_are_placed_in_one_batch_inside_the_range() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(
             &mut handler,
@@ -2712,9 +2630,9 @@ mod tests {
         );
         let commands = handler.card_commands();
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             3
         );
@@ -2722,23 +2640,14 @@ mod tests {
         assert_eq!(card_box(&commands, 2), Some((40.0, 168.0, 40.0, 112.0)));
         let (x, y, width, height) = card_box(&commands, 3).unwrap();
         assert_eq!((x, y, width, height), (400.0, 0.0, 80.0, 56.0));
-        assert_eq!(
-            text_of(&commands, &Target::CardPart(3, CardPart::Status).to_dom()).unwrap(),
-            "Completed"
-        );
-        assert_eq!(
-            text_of(&commands, &Target::CardPart(1, CardPart::Time).to_dom()).unwrap(),
-            "10:00–11:00"
-        );
-        assert_eq!(
-            text_of(&commands, &Target::CardPart(2, CardPart::Title).to_dom()).unwrap(),
-            "t2"
-        );
+        assert_eq!(text_of(&commands, &CardPart::Status.to_dom::<CARD>(3)).unwrap(), "Completed");
+        assert_eq!(text_of(&commands, &CardPart::Time.to_dom::<CARD>(1)).unwrap(), "10:00–11:00");
+        assert_eq!(text_of(&commands, &CardPart::Title.to_dom::<CARD>(2)).unwrap(), "t2");
     }
 
     #[test]
     fn narrowing_the_range_hides_the_surplus_cards_once() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(
             &mut handler,
@@ -2749,23 +2658,23 @@ mod tests {
             ],
         );
         assert_eq!(
-            target_states(&handler.card_commands(), Attribute::Hidden)
+            page_states(&handler.card_commands(), Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             3
         );
         let commands = process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         )
         .1;
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             1
         );
@@ -2784,32 +2693,29 @@ mod tests {
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::Step(StepButton::Next).to_dom(),
+            Page::Step(StepButton::Next).to_dom(),
             "",
         )
         .1;
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             1
         );
-        assert_eq!(
-            text_of(&commands, &Target::CardPart(1, CardPart::Title).to_dom()).unwrap(),
-            "t2"
-        );
+        assert_eq!(text_of(&commands, &CardPart::Title.to_dom::<CARD>(1)).unwrap(), "t2");
     }
 
     #[test]
     fn cards_follow_the_column_width_of_the_view() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![appointment(1, &[(base, 103)], 540, 600)]);
         let commands = process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         )
         .1;
@@ -2827,13 +2733,15 @@ mod tests {
         let expected = appointments(&handler)
             .iter()
             .flat_map(|a| a.cells.iter())
-            .filter(|cell| (0..7).contains(&diff(today(), cell.day, TimeUnit::Day)))
+            .filter(|cell| {
+                (0..7).contains(&diff(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), cell.day, TimeUnit::Day))
+            })
             .count();
         assert!(expected > 0);
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             expected
         );
@@ -2841,14 +2749,14 @@ mod tests {
 
     #[test]
     fn resize_replaces_the_cards() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![appointment(1, &[(base, 101)], 600, 660)]);
         handler.card_commands();
         process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         );
         let (_, commands) = handler.process_resize(1000.0, 800.0);
@@ -2858,16 +2766,17 @@ mod tests {
 
     #[test]
     fn the_column_axis_follows_the_locations_in_the_store() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         assert_eq!(handler.columns(), 0);
-        let mut store = MemoryStore::new(MemoryHandles::new()).unwrap();
+        let mut store = MemoryStore::new((MemoryFile::new(), MemoryFile::new())).unwrap();
         for id in 1..=2u32 {
             store.encode(id, &location(id, "r"));
         }
         store.save().unwrap();
         handler.attach(store);
         assert_eq!(handler.columns(), 14);
-        let commands = handler.view_commands();
+        let commands = handler.draw_locations();
         assert!(commands.iter().any(|command| matches!(command,
             Command::SetStyle { value: StyleValue::Text(text), .. }
                 if text == "repeat(14, minmax(var(--column-width), 1fr))")));
@@ -2875,14 +2784,14 @@ mod tests {
             commands.iter().any(|command| {
                 matches!(command,
                 Command::RemoveAttribute { id, attribute: Attribute::Hidden }
-                    if *id == Target::Location(n).to_dom())
+                    if *id == Page::Location(n).to_dom())
             })
         };
         assert!(shown(14) && !shown(15));
         process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         );
         assert_eq!(handler.columns(), 2);
@@ -2919,7 +2828,7 @@ mod tests {
 
     #[test]
     fn cards_scale_with_the_root_font_size() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, 20.0);
         load(&mut handler, vec![appointment(1, &[(base, 101)], 600, 660)]);
         let commands = handler.card_commands();
@@ -2935,7 +2844,7 @@ mod tests {
     }
 
     fn drag_fixture() -> (Handler<MemoryStore>, Stamp) {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(
             &mut handler,
@@ -2951,16 +2860,11 @@ mod tests {
     fn press(n: u16) -> (f64, f64) {
         let (ox, oy) = grid_origin();
         let (x, y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
-        press_on(element_event(
-            EventType::PointerDown,
-            Target::CardPart(n, CardPart::Title).to_dom(),
-            x,
-            y,
-        ));
+        press_on(element_event(EventType::PointerDown, CardPart::Title.to_dom::<CARD>(n), x, y));
         (x, y)
     }
 
-    fn drag<S: Mount>(handler: &mut Handler<S>, x: f64, y: f64) -> Vec<Command> {
+    fn drag<S: FileStore>(handler: &mut Handler<S>, x: f64, y: f64) -> Vec<Command> {
         POINTER.with_borrow_mut(|pointer| {
             let moved = element_event(EventType::PointerMove, Id(Vec::new()), x, y);
             let _ = pointer.track(&moved, &Thresholds::MOUSE);
@@ -2968,14 +2872,14 @@ mod tests {
         process_gesture(handler, Gesture::Drag { x, y }).1
     }
 
-    fn drag_end<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
+    fn drag_end<S: FileStore>(handler: &mut Handler<S>) -> Vec<Command> {
         process_gesture(handler, Gesture::DragEnd).1
     }
 
     fn translate_of(commands: &[Command], n: u16) -> Option<(f32, f32)> {
         commands.iter().find_map(|command| match command {
             Command::SetStyle { id, property: StyleProperty::Translate, value }
-                if *id == Target::Card(n).to_dom() =>
+                if *id == Page::Card(n).to_dom() =>
             {
                 let StyleValue::List(list) = value else { return None };
                 let [StyleValue::Length(x, _), StyleValue::Length(y, _)] = list.as_slice() else {
@@ -2997,7 +2901,7 @@ mod tests {
         process_gesture(&mut handler, Gesture::DragCancel);
         press_on(element_event(
             EventType::PointerDown,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             10.0,
             10.0,
         ));
@@ -3040,12 +2944,12 @@ mod tests {
         let commands = drag_end(&mut handler);
         let moved = &appointments(&handler)[0];
         assert_eq!(moved.cells[0].day, after(base, 2));
-        assert_eq!(moved.cells[0].spatial, Spatial(identifier(103)));
+        assert_eq!(moved.cells[0].spatial, Spatial(Identifier(103u128.to_le_bytes())));
         assert_eq!((moved.start, moved.end), (at(540 + 150), at(540 + 210)));
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             2
         );
@@ -3076,7 +2980,7 @@ mod tests {
         let grab_y = 14.0;
         press_on(element_event(
             EventType::PointerDown,
-            Target::CardPart(1, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(1),
             ox + GRAB_X,
             oy + 4.0 * ROW_PX + grab_y,
         ));
@@ -3099,7 +3003,7 @@ mod tests {
             let unchanged = &appointments(&handler)[0];
             assert_eq!(
                 (unchanged.cells[0].day, unchanged.cells[0].spatial, unchanged.start),
-                (base, Spatial(identifier(101)), at(600))
+                (base, Spatial(Identifier(101u128.to_le_bytes())), at(600))
             );
             assert_eq!(translate_of(&commands, 1), Some((0.0, 112.0)));
             press(1);
@@ -3131,7 +3035,7 @@ mod tests {
         process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         );
         handler.card_commands();
@@ -3139,14 +3043,17 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Target::CardPart(1, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(1),
             ox + GRAB_X,
             oy + 4.0 * ROW_PX + GRAB_Y,
         ));
         drag(&mut handler, ox + column_in_px * 3.0 + 5.0, oy + 4.0 * ROW_PX + GRAB_Y);
         drag_end(&mut handler);
         let moved = &appointments(&handler)[0];
-        assert_eq!((moved.cells[0].day, moved.cells[0].spatial), (base, Spatial(identifier(104))));
+        assert_eq!(
+            (moved.cells[0].day, moved.cells[0].spatial),
+            (base, Spatial(Identifier(104u128.to_le_bytes())))
+        );
     }
 
     #[test]
@@ -3154,10 +3061,10 @@ mod tests {
         for (view, days) in
             [(Axis::Day(Day::Day), 1u16), (Axis::Day(Day::ThreeDays), 3), (Axis::Day(Day::Week), 7)]
         {
-            let base = today();
+            let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
             load(&mut handler, vec![appointment(1, &[(base, 101)], 600, 660)]);
-            process_element(&mut handler, EventType::Change, Target::Axis(view).to_dom(), "");
+            process_element(&mut handler, EventType::Change, Page::Axis(view).to_dom(), "");
             let axis = Grid::new(days, handler.locations, handler.clock);
             let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
             let (ox, oy) = grid_origin();
@@ -3166,7 +3073,7 @@ mod tests {
                 let (grab_x, grab_y) = (ox + GRAB_X, oy + 4.0 * ROW_PX + GRAB_Y);
                 press_on(element_event(
                     EventType::PointerDown,
-                    Target::CardPart(1, CardPart::Title).to_dom(),
+                    CardPart::Title.to_dom::<CARD>(1),
                     grab_x,
                     grab_y,
                 ));
@@ -3181,7 +3088,7 @@ mod tests {
                 );
                 assert_eq!(
                     moved.cells[0].spatial,
-                    Spatial(identifier(101 + u128::from(cell.spatial))),
+                    Spatial(Identifier((101 + u128::from(cell.spatial)).to_le_bytes())),
                     "view {days} unit {unit}"
                 );
                 assert_eq!(moved.start, at(600));
@@ -3191,7 +3098,7 @@ mod tests {
 
     #[test]
     fn the_same_card_box_resolves_to_different_data_after_a_view_switch() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![]);
         let week = handler.grid();
@@ -3200,35 +3107,35 @@ mod tests {
         process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         );
         assert!(handler.grid().resolve(&bx).is_none());
         process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Week)).to_dom(),
+            Page::Axis(Axis::Day(Day::Week)).to_dom(),
             "",
         );
         assert_eq!(handler.grid().resolve(&bx).unwrap().cells, [grid::Cell { day: 1, spatial: 1 }]);
     }
 
     fn cells_fixture(axis: Axis) -> (Handler<MemoryStore>, Stamp) {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![appointment(1, &[(base, 102), (base, 103)], 600, 660)]);
-        process_element(&mut handler, EventType::Change, Target::Axis(axis).to_dom(), "");
+        process_element(&mut handler, EventType::Change, Page::Axis(axis).to_dom(), "");
         handler.card_commands();
         (handler, base)
     }
 
-    fn drag_card<S: Mount>(handler: &mut Handler<S>, n: u16, from_unit: u16, to_unit: u16) {
+    fn drag_card<S: FileStore>(handler: &mut Handler<S>, n: u16, from_unit: u16, to_unit: u16) {
         let column_in_px = column_in_px(VIEWPORT, handler.columns(), REM);
         let (ox, oy) = grid_origin();
         let y = oy + 4.0 * ROW_PX + GRAB_Y;
         press_on(element_event(
             EventType::PointerDown,
-            Target::CardPart(n, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(n),
             ox + from_unit as f64 * column_in_px + GRAB_X,
             y,
         ));
@@ -3236,7 +3143,7 @@ mod tests {
         drag_end(handler);
     }
 
-    fn cells_of<S: Mount>(handler: &Handler<S>) -> Vec<(Stamp, u128)> {
+    fn cells_of<S: FileStore>(handler: &Handler<S>) -> Vec<(Stamp, u128)> {
         appointments(handler)[0]
             .cells
             .clone()
@@ -3250,9 +3157,9 @@ mod tests {
         let (handler, _) = cells_fixture(Axis::Day(Day::Week));
         let commands = handler.card_commands();
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             2
         );
@@ -3260,14 +3167,14 @@ mod tests {
         let (x2, y2, w2, h2) = card_box(&commands, 2).unwrap();
         assert_eq!((x2 - x1, y1, w1, h1), (80.0, y2, w2, h2));
         assert_eq!(
-            text_of(&commands, &Target::CardPart(1, CardPart::Title).to_dom()),
-            text_of(&commands, &Target::CardPart(2, CardPart::Title).to_dom())
+            text_of(&commands, &CardPart::Title.to_dom::<CARD>(1)),
+            text_of(&commands, &CardPart::Title.to_dom::<CARD>(2))
         );
     }
 
     #[test]
     fn dragging_any_cell_moves_every_cell_by_the_same_unit_difference() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let (mut handler, _) = cells_fixture(Axis::Day(Day::Week));
         drag_card(&mut handler, 2, 2, 3);
         assert_eq!(cells_of(&handler), [(base, 103), (base, 104)]);
@@ -3279,15 +3186,15 @@ mod tests {
 
     #[test]
     fn a_shift_past_the_last_location_continues_into_the_next_day() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let (mut handler, _) = cells_fixture(Axis::Day(Day::Week));
         drag_card(&mut handler, 1, 1, 3);
         assert_eq!(cells_of(&handler), [(base, 104), (after(base, 1), 101)]);
         let commands = handler.card_commands();
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             2
         );
@@ -3295,24 +3202,27 @@ mod tests {
 
     #[test]
     fn a_cell_outside_the_view_still_moves_with_the_others() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         let (id, mut crossing) = appointment(1, &[(base, 104)], 600, 660);
         let mut cells = crossing.cells.clone();
-        cells.push(Cell { day: after(base, 1), spatial: Spatial(identifier(101)) });
+        cells.push(Cell {
+            day:     after(base, 1),
+            spatial: Spatial(Identifier(101u128.to_le_bytes())),
+        });
         crossing.cells = cells;
         load(&mut handler, vec![(id, crossing)]);
         process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Day)).to_dom(),
+            Page::Axis(Axis::Day(Day::Day)).to_dom(),
             "",
         );
         let commands = handler.card_commands();
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             1
         );
@@ -3329,7 +3239,7 @@ mod tests {
     }
 
     fn resize_fixture(spatial: u32) -> Handler<MemoryStore> {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(&mut handler, vec![appointment(1, &[(base, u128::from(spatial))], 600, 660)]);
         handler.card_commands();
@@ -3340,20 +3250,20 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Target::CardPart(n, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(n),
             ox + x,
             oy + y,
         ));
     }
 
-    fn resize_corner<S: Mount>(handler: &Handler<S>) -> Option<Corner> {
+    fn resize_corner<S: FileStore>(handler: &Handler<S>) -> Option<Corner> {
         match &handler.drag.as_ref()?.kind {
             DragKind::Resize { corner, .. } => Some(*corner),
             DragKind::Move => None,
         }
     }
 
-    fn corner_at<S: Mount>(handler: &mut Handler<S>, n: u16, x: f64, y: f64) -> Option<Corner> {
+    fn corner_at<S: FileStore>(handler: &mut Handler<S>, n: u16, x: f64, y: f64) -> Option<Corner> {
         press_at(n, x, y);
         drag_by(handler, 0.0, 0.0);
         let corner = resize_corner(handler);
@@ -3361,7 +3271,7 @@ mod tests {
         corner
     }
 
-    fn drag_by<S: Mount>(handler: &mut Handler<S>, dx: f64, dy: f64) -> Vec<Command> {
+    fn drag_by<S: FileStore>(handler: &mut Handler<S>, dx: f64, dy: f64) -> Vec<Command> {
         let (x, y) = POINTER.with_borrow(Pointer::current);
         drag(handler, x + dx, y + dy)
     }
@@ -3381,7 +3291,7 @@ mod tests {
         u32::try_from(time.total(TimeUnit::Minute).unwrap()).unwrap()
     }
 
-    fn times<S: Mount>(handler: &Handler<S>) -> (u32, u32) {
+    fn times<S: FileStore>(handler: &Handler<S>) -> (u32, u32) {
         let first = &appointments(handler)[0];
         let (start, end) = (first.start, first.end);
         (minutes(start), minutes(end))
@@ -3415,7 +3325,7 @@ mod tests {
         drag_by(&mut handler, 0.0, 2.0 * ROW_PX);
         drag_end(&mut handler);
         assert_eq!(times(&handler), (600, 690));
-        assert_eq!(cells_of(&handler), [(today(), 102)]);
+        assert_eq!(cells_of(&handler), [(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), 102)]);
     }
 
     #[test]
@@ -3482,7 +3392,7 @@ mod tests {
 
     #[test]
     fn dragging_the_right_edge_adds_cells_to_the_right() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = resize_fixture(102);
         press_at(1, 157.0, 168.0);
         drag_by(&mut handler, 2.0 * COLUMN_MIN_PX, 0.0);
@@ -3493,7 +3403,7 @@ mod tests {
 
     #[test]
     fn the_right_edge_continues_into_the_next_day() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = resize_fixture(102);
         press_at(1, 157.0, 168.0);
         drag_by(&mut handler, 4.0 * COLUMN_MIN_PX, 0.0);
@@ -3506,7 +3416,7 @@ mod tests {
 
     #[test]
     fn dragging_the_left_edge_adds_cells_to_the_left() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = resize_fixture(102);
         press_at(1, 83.0, 168.0);
         drag_by(&mut handler, -COLUMN_MIN_PX, 0.0);
@@ -3516,7 +3426,7 @@ mod tests {
 
     #[test]
     fn dragging_the_right_edge_back_removes_cells() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let (mut handler, _) = cells_fixture(Axis::Day(Day::Week));
         press_at(2, 3.0 * COLUMN_MIN_PX - 3.0, 168.0);
         drag_by(&mut handler, -COLUMN_MIN_PX, 0.0);
@@ -3527,7 +3437,7 @@ mod tests {
 
     #[test]
     fn a_corner_resizes_both_axes_at_once() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = resize_fixture(102);
         press_at(1, 157.0, 221.0);
         drag_by(&mut handler, COLUMN_MIN_PX, 2.0 * ROW_PX);
@@ -3553,7 +3463,7 @@ mod tests {
 
     #[test]
     fn horizontal_handles_exist_only_on_the_outer_lanes() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
         load(
             &mut handler,
@@ -3571,18 +3481,21 @@ mod tests {
 
     #[test]
     fn a_cell_outside_the_view_is_kept_by_a_vertical_resize_and_joined_by_a_horizontal_one() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let make = || {
             let mut handler = Handler::<MemoryStore>::new(VIEWPORT, base, REM);
             let (id, mut crossing) = appointment(1, &[(base, 104)], 600, 660);
             let mut cells = crossing.cells.clone();
-            cells.push(Cell { day: after(base, 1), spatial: Spatial(identifier(101)) });
+            cells.push(Cell {
+                day:     after(base, 1),
+                spatial: Spatial(Identifier(101u128.to_le_bytes())),
+            });
             crossing.cells = cells;
             load(&mut handler, vec![(id, crossing)]);
             process_element(
                 &mut handler,
                 EventType::Change,
-                Target::Axis(Axis::Day(Day::Day)).to_dom(),
+                Page::Axis(Axis::Day(Day::Day)).to_dom(),
                 "",
             );
             handler.card_commands();
@@ -3644,7 +3557,7 @@ mod tests {
         drag_by(&mut handler, COLUMN_MIN_PX, 3.0 * ROW_PX);
         let commands = process_gesture(&mut handler, Gesture::DragCancel).1;
         assert_eq!(times(&handler), (600, 660));
-        assert_eq!(cells_of(&handler), [(today(), 102)]);
+        assert_eq!(cells_of(&handler), [(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), 102)]);
         assert_eq!(translate_of(&commands, 1), Some((COLUMN_MIN_PX as f32, 112.0)));
         assert!(commands.iter().any(|command| matches!(
             command,
@@ -3666,7 +3579,7 @@ mod tests {
     }
 
     #[test]
-    fn the_preservation_checkbox_is_the_sync_facet_in_the_html() {
+    fn the_preservation_checkbox_is_a_disabled_sync_facet_in_the_html() {
         let html = fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/distribution/calendar/index.html"
@@ -3685,10 +3598,11 @@ mod tests {
         let start = html[..at].rfind('<').unwrap();
         let tag = &html[start..at + html[at..].find('>').unwrap()];
         assert!(tag.contains("data-facet=\"sync\""), "{tag}");
+        assert!(tag.contains(" disabled "), "{tag}");
     }
 
     #[test]
-    fn edits_uncheck_the_sync_checkbox_once() {
+    fn edits_enable_the_sync_checkbox_once() {
         let mut handler = resize_fixture(102);
         assert!(!handler.dirty());
         press_at(1, 120.0, 221.0);
@@ -3699,7 +3613,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [false]
         );
@@ -3710,14 +3624,14 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .is_empty()
         );
     }
 
     #[test]
-    fn a_drop_that_changes_nothing_keeps_the_sync_checkbox_checked() {
+    fn a_drop_that_changes_nothing_keeps_the_sync_checkbox_disabled() {
         let mut handler = resize_fixture(102);
         press_at(1, 120.0, 168.0);
         drag_by(&mut handler, 10.0, 3.0);
@@ -3727,7 +3641,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             )
             .is_empty()
         );
@@ -3749,24 +3663,32 @@ mod tests {
         assert!(!handler.dirty());
     }
 
-    fn with_store() -> (Handler<MemoryStore>, MemoryHandles) {
-        let disk = MemoryHandles::new();
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+    fn with_store() -> (Handler<MemoryStore>, (MemoryFile, MemoryFile)) {
+        let disk = (MemoryFile::new(), MemoryFile::new());
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         handler.attach(MemoryStore::new(disk.clone()).unwrap());
+        handler.process_attached();
         (handler, disk)
     }
 
     fn with_faulty_store() -> Handler<FaultInjector<MemoryStore>> {
-        let mut handler = Handler::<FaultInjector<MemoryStore>>::new(VIEWPORT, today(), REM);
-        handler.attach(FaultInjector::<MemoryStore>::new(MemoryHandles::new()).unwrap());
+        let mut handler = Handler::<FaultInjector<MemoryStore>>::new(
+            VIEWPORT,
+            pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+            REM,
+        );
+        handler.attach(
+            FaultInjector::<MemoryStore>::new((MemoryFile::new(), MemoryFile::new())).unwrap(),
+        );
         handler
     }
 
-    fn pending<S: Mount>(handler: &Handler<S>) -> usize {
+    fn pending<S: FileStore>(handler: &Handler<S>) -> usize {
         handler.store.as_ref().unwrap().index().count_pending()
     }
 
-    fn drag_first_card_by<S: Mount>(handler: &mut Handler<S>, dy: f64) -> (u32, Length) {
+    fn drag_first_card_by<S: FileStore>(handler: &mut Handler<S>, dy: f64) -> (u32, Length) {
         handler.card_commands();
         let (id, base) = {
             let placed = handler.placed.borrow();
@@ -3776,7 +3698,7 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Target::CardPart(1, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(1),
             ox + base[0] + 40.0,
             oy + base[1] + 20.0,
         ));
@@ -3785,11 +3707,11 @@ mod tests {
         (id, before)
     }
 
-    fn committed_appointments(disk: &MemoryHandles) -> Vec<Record<Appointment>> {
+    fn committed_appointments(disk: &(MemoryFile, MemoryFile)) -> Vec<Record<Appointment>> {
         store::list::<Appointment>(&MemoryStore::new(disk.clone()).unwrap()).unwrap()
     }
 
-    fn committed(disk: &MemoryHandles, id: u32) -> Record<Appointment> {
+    fn committed(disk: &(MemoryFile, MemoryFile), id: u32) -> Record<Appointment> {
         MemoryStore::new(disk.clone()).unwrap().decode(id).unwrap()
     }
 
@@ -3799,9 +3721,9 @@ mod tests {
         assert!(!handler.loaded());
         let (_, commands) = handler.initial_draw();
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(disk.count_committed(), 0);
+        assert_eq!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).count(), 0);
         import_saved(&mut handler);
-        assert_eq!(disk.count_committed(), 1128);
+        assert_eq!(MemoryStore::new(disk.clone()).unwrap().range(0, u32::MAX).count(), 1128);
         assert_eq!(pending(&handler), 0);
         assert!(!handler.dirty());
     }
@@ -3810,16 +3732,18 @@ mod tests {
     fn a_later_run_loads_from_the_store_without_fetching() {
         let (mut first, disk) = with_store();
         import_saved(&mut first);
-        let mut second = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut second =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         second.attach(MemoryStore::new(disk).unwrap());
         assert_eq!(appointments(&second).len(), 1116);
-        let (_, commands) = second.initial_draw();
+        let (_, mut commands) = second.initial_draw();
+        commands.extend(second.process_attached().1);
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
-        assert_eq!(text_of(&commands, &Target::LocationName(1).to_dom()).unwrap(), "Studio 1");
+        assert_eq!(text_of(&commands, &Tag::to_name::<LOCATION>(1)).unwrap(), "Studio 1");
         assert!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count()
                 > 0
         );
@@ -3841,7 +3765,8 @@ mod tests {
         assert_eq!(pending(&handler), 0);
         assert_eq!(committed(&disk, id).start, after);
 
-        let mut reloaded = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut reloaded =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         reloaded.attach(MemoryStore::new(disk).unwrap());
         assert_eq!(reloaded.appointment(id).unwrap().start, after);
     }
@@ -3851,7 +3776,8 @@ mod tests {
         let (mut handler, disk) = with_store();
         import_saved(&mut handler);
         let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
-        let mut reloaded = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut reloaded =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         reloaded.attach(MemoryStore::new(disk).unwrap());
         assert_eq!(reloaded.appointment(id).unwrap().start, before);
     }
@@ -3869,17 +3795,46 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [true]
         );
         assert!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count()
                 > 0
         );
+    }
+
+    #[test]
+    fn a_discard_to_an_empty_store_hides_every_drawn_card() {
+        let (mut handler, _) = with_store();
+        read_sample(&mut handler);
+        let drawn = handler.placed.borrow().len() as u16;
+        assert!(drawn > 0);
+        let commands = handler.discard_commands().1;
+        let cards: Vec<_> = page_states(&commands, Attribute::Hidden)
+            .into_iter()
+            .filter(|(page, _)| matches!(page, Page::Card(_)))
+            .collect();
+        assert_eq!(cards, (1..=drawn).map(|n| (Page::Card(n), true)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_discard_to_an_empty_store_hides_every_drawn_band() {
+        let (mut handler, _) = with_store();
+        read_sample(&mut handler);
+        handler.change_axis(Axis::Month);
+        let drawn = handler.bands.borrow().len() as u16;
+        assert!(drawn > 0);
+        let commands = handler.discard_commands().1;
+        let bands: Vec<_> = page_states(&commands, Attribute::Hidden)
+            .into_iter()
+            .filter(|(page, _)| matches!(page, Page::Band(_)))
+            .collect();
+        assert_eq!(bands, (1..=drawn).map(|n| (Page::Band(n), true)).collect::<Vec<_>>());
     }
 
     fn value_of(commands: &[Command], id: &Id) -> Option<String> {
@@ -3890,11 +3845,8 @@ mod tests {
     }
 
     fn field_value(commands: &[Command], field: Field) -> String {
-        let texts: Vec<String> = field
-            .controls()
-            .into_iter()
-            .map(|target| value_of(commands, &target.to_dom()).unwrap())
-            .collect();
+        let texts: Vec<String> =
+            field.to_dom::<LIST>().iter().map(|id| value_of(commands, id).unwrap()).collect();
         texts.join(&field.separator().map(String::from).unwrap_or_default())
     }
 
@@ -3912,18 +3864,18 @@ mod tests {
         assert_eq!(field_value(&commands, Field::Spatial), "1");
         assert_eq!(field_value(&commands, Field::Start), "10:00");
         assert!(
-            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Dialog.to_dom())
+            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Page::Dialog.to_dom())
         );
         assert!(!handler.dirty());
     }
 
-    fn tap_empty<S: Mount>(handler: &mut Handler<S>, column: f64, slot: f64) -> Vec<Command> {
+    fn tap_empty<S: FileStore>(handler: &mut Handler<S>, column: f64, slot: f64) -> Vec<Command> {
         let (ox, oy) = grid_origin();
         let (x, y) = (
             ox + (column + 0.5) * column_in_px(VIEWPORT, handler.columns(), REM),
             oy + (slot + 0.5) * ROW_PX,
         );
-        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
+        press_on(element_event(EventType::PointerDown, Page::Surface.to_dom(), x, y));
         process_gesture(handler, Gesture::Tap).1
     }
 
@@ -3965,7 +3917,7 @@ mod tests {
         assert_eq!(field_value(&commands, Field::Start), "10:00");
         assert_eq!(field_value(&commands, Field::End), "11:00");
         assert!(
-            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Target::Dialog.to_dom())
+            matches!(commands.last(), Some(Command::ShowModal { id }) if *id == Page::Dialog.to_dom())
         );
         assert!(matches!(handler.dialog, Some(object::Dialog::Entry(Entry::New(_)))));
     }
@@ -3979,12 +3931,12 @@ mod tests {
         let column = column_in_px(VIEWPORT, handler.columns(), REM);
         let at = |(c, s): (f64, f64)| (ox + (c + 0.5) * column, oy + (s + 0.5) * ROW_PX);
         let (x, y) = at(from);
-        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
+        press_on(element_event(EventType::PointerDown, Page::Surface.to_dom(), x, y));
         let (x, y) = at(to);
         let mid = drag(handler, x, y);
         assert!(
             mid.iter().any(
-                |c| matches!(c, Command::SetStyle { id, .. } if *id == Target::Preview.to_dom())
+                |c| matches!(c, Command::SetStyle { id, .. } if *id == Page::Preview.to_dom())
             )
         );
         drag_end(handler)
@@ -3994,7 +3946,7 @@ mod tests {
     fn a_drag_over_empty_cells_after_a_tap_starts_from_its_own_origin() {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 5.0, 20.0);
-        process_element(&mut handler, EventType::Close, Target::Dialog.to_dom(), "");
+        process_element(&mut handler, EventType::Close, Page::Dialog.to_dom(), "");
         let commands = create_drag(&mut handler, (2.0, 8.0), (2.0, 11.0));
         assert_eq!(field_value(&commands, Field::Start), "11:00");
         assert_eq!(field_value(&commands, Field::End), "12:00");
@@ -4013,7 +3965,7 @@ mod tests {
             display(base, Language::Ja, YEAR_DAY, Format::Iso)
         );
         assert!(commands.iter().any(|c| matches!(c,
-            Command::SetAttribute { id, attribute: Attribute::Hidden, .. } if *id == Target::Preview.to_dom())));
+            Command::SetAttribute { id, attribute: Attribute::Hidden, .. } if *id == Page::Preview.to_dom())));
         assert!(matches!(commands.last(), Some(Command::ShowModal { .. })));
     }
 
@@ -4025,8 +3977,14 @@ mod tests {
             panic!("no new form");
         };
         assert_eq!(cells.len(), 4);
-        assert_eq!(cells[0], Cell { day: base, spatial: Spatial(identifier(103)) });
-        assert_eq!(cells[3], Cell { day: after(base, 1), spatial: Spatial(identifier(102)) });
+        assert_eq!(
+            cells[0],
+            Cell { day: base, spatial: Spatial(Identifier(103u128.to_le_bytes())) }
+        );
+        assert_eq!(
+            cells[3],
+            Cell { day: after(base, 1), spatial: Spatial(Identifier(102u128.to_le_bytes())) }
+        );
         let query = form_query(
             "Span",
             &display(base, Language::Ja, YEAR_DAY, Format::Iso),
@@ -4034,7 +3992,7 @@ mod tests {
             "12:30",
             "14:30",
         );
-        process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &query);
+        process_element(&mut handler, EventType::Submit, Page::Form.to_dom(), &query);
         let all = appointments(&handler);
         let added = all.last().unwrap();
         assert_eq!(added.cells.len(), 4);
@@ -4054,14 +4012,14 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Target::Surface.to_dom(),
+            Page::Surface.to_dom(),
             ox + 10.0,
             oy + 10.0,
         ));
         drag(&mut handler, ox + 10.0, oy + 3.0 * ROW_PX);
         let (_, commands) = process_gesture(&mut handler, Gesture::DragCancel);
         assert!(commands.iter().any(|c| matches!(c,
-            Command::SetAttribute { id, attribute: Attribute::Hidden, .. } if *id == Target::Preview.to_dom())));
+            Command::SetAttribute { id, attribute: Attribute::Hidden, .. } if *id == Page::Preview.to_dom())));
         assert!(handler.create.is_none());
     }
 
@@ -4070,13 +4028,13 @@ mod tests {
         let (mut handler, _) = drag_fixture();
         let before = handler.placed.borrow()[0].base[1];
         let (_, commands) =
-            process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "3");
+            process_element(&mut handler, EventType::Input, Page::Zoom.to_dom(), "3");
         assert_eq!(
             grid_template(&commands, StyleProperty::GridTemplateRows),
             [
-                (Target::TimeAxis.to_dom(), String::from("var(--head-height) repeat(44, 3rem)")),
+                (Page::TimeAxis.to_dom(), String::from("var(--head-height) repeat(44, 3rem)")),
                 (
-                    Target::Surface.to_dom(),
+                    Page::Surface.to_dom(),
                     String::from("var(--head-title) var(--head-location) calc(3rem * 44)")
                 ),
             ]
@@ -4084,23 +4042,21 @@ mod tests {
         let after = handler.placed.borrow()[0].base[1];
         assert_eq!(after, before / ROW_IN_REM * 3.0);
         assert!(
-            process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "3")
-                .1
-                .is_empty()
+            process_element(&mut handler, EventType::Input, Page::Zoom.to_dom(), "3").1.is_empty()
         );
-        process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "9");
+        process_element(&mut handler, EventType::Input, Page::Zoom.to_dom(), "9");
         assert_eq!(handler.row_in_rem, ZOOM_MAX);
     }
 
     #[test]
     fn a_drag_after_zooming_still_snaps_to_slots() {
         let (mut handler, _) = drag_fixture();
-        process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "2.5");
+        process_element(&mut handler, EventType::Input, Page::Zoom.to_dom(), "2.5");
         let (ox, oy) = grid_origin();
         let slot = 2.5 * REM;
         press_on(element_event(
             EventType::PointerDown,
-            Target::Surface.to_dom(),
+            Page::Surface.to_dom(),
             ox + 10.0,
             oy + 5.0 * slot + 3.0,
         ));
@@ -4116,7 +4072,7 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Target::Surface.to_dom(),
+            Page::Surface.to_dom(),
             ox + 10.0,
             oy - 5.0,
         ));
@@ -4131,15 +4087,26 @@ mod tests {
         import_saved(&mut handler);
         let before = appointments(&handler).len();
         tap_empty(&mut handler, 0.0, 0.0);
-        let date = display(today(), Language::Ja, YEAR_DAY, Format::Iso);
+        let date =
+            display(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), Language::Ja, YEAR_DAY, Format::Iso);
         let (open, close) = (at(600), at(660));
         let (start, end) = (
-            display(add(today(), open).unwrap(), Language::Ja, HOUR_MINUTE, Format::Iso),
-            display(add(today(), close).unwrap(), Language::Ja, HOUR_MINUTE, Format::Iso),
+            display(
+                add(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), open).unwrap(),
+                Language::Ja,
+                HOUR_MINUTE,
+                Format::Iso,
+            ),
+            display(
+                add(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), close).unwrap(),
+                Language::Ja,
+                HOUR_MINUTE,
+                Format::Iso,
+            ),
         );
         let query = form_query("Neo", &date, 1, &start, &end);
         let commands =
-            process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &query).1;
+            process_element(&mut handler, EventType::Submit, Page::Form.to_dom(), &query).1;
         let all = appointments(&handler);
         assert_eq!(all.len(), before + 1);
         let added = all.last().unwrap();
@@ -4182,8 +4149,8 @@ mod tests {
         );
         let missing = query.replace("&8=n", "");
         let commands =
-            process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &missing).1;
-        assert_eq!(text_of(&commands, &Target::Message.to_dom()).unwrap(), "入力を読み取れません");
+            process_element(&mut handler, EventType::Submit, Page::Form.to_dom(), &missing).1;
+        assert_eq!(text_of(&commands, &Page::Message.to_dom()).unwrap(), "入力を読み取れません");
         assert_eq!(appointments(&handler).len(), 2);
         assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
     }
@@ -4193,15 +4160,13 @@ mod tests {
         let (mut handler, _) = drag_fixture();
         tap_empty(&mut handler, 0.0, 0.0);
         assert!(
-            process_element(&mut handler, EventType::Click, Target::Dialog.to_dom(), "")
-                .1
-                .is_empty()
+            process_element(&mut handler, EventType::Click, Page::Dialog.to_dom(), "").1.is_empty()
         );
         assert!(matches!(handler.dialog, Some(object::Dialog::Entry(_))));
     }
 
-    fn modal_closed<S: Mount>(handler: &mut Handler<S>) -> Vec<Command> {
-        let event = element_event(EventType::Close, Target::Dialog.to_dom(), 0.0, 0.0);
+    fn modal_closed<S: FileStore>(handler: &mut Handler<S>) -> Vec<Command> {
+        let event = element_event(EventType::Close, Page::Dialog.to_dom(), 0.0, 0.0);
         handler.process_element(&event).1
     }
 
@@ -4219,15 +4184,26 @@ mod tests {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
         tap_empty(&mut handler, 0.0, 0.0);
-        let date = display(today(), Language::Ja, YEAR_DAY, Format::Iso);
+        let date =
+            display(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), Language::Ja, YEAR_DAY, Format::Iso);
         let (start, end) = (
-            display(add(today(), at(600)).unwrap(), Language::Ja, HOUR_MINUTE, Format::Iso),
-            display(add(today(), at(660)).unwrap(), Language::Ja, HOUR_MINUTE, Format::Iso),
+            display(
+                add(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), at(600)).unwrap(),
+                Language::Ja,
+                HOUR_MINUTE,
+                Format::Iso,
+            ),
+            display(
+                add(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), at(660)).unwrap(),
+                Language::Ja,
+                HOUR_MINUTE,
+                Format::Iso,
+            ),
         );
         let commands = process_element(
             &mut handler,
             EventType::Submit,
-            Target::Form.to_dom(),
+            Page::Form.to_dom(),
             &form_query("Neo", &date, 1, &start, &end),
         )
         .1;
@@ -4248,11 +4224,8 @@ mod tests {
                 )
             })
             .collect();
-        let edits: Vec<Id> = Field::list()
-            .iter()
-            .flat_map(|&field| field.controls())
-            .map(|target| target.to_dom())
-            .collect();
+        let edits: Vec<Id> =
+            Field::list().iter().flat_map(|field| field.to_dom::<LIST>()).collect();
         let unlock_query = "email=a%40example.jp&password=passphrase&1=x&8=n";
         for seed in 0..10 {
             let mut rng = Rng::new(seed);
@@ -4265,9 +4238,9 @@ mod tests {
             for id in &edits {
                 dom.push((id.clone(), Attribute::Disabled, true));
             }
-            dom.push((Target::List.to_dom(), Attribute::Hidden, true));
-            dom.push((Target::Delete.to_dom(), Attribute::Hidden, true));
-            dom.push((Target::Delete.to_dom(), Attribute::Disabled, true));
+            dom.push((Page::List.to_dom(), Attribute::Hidden, true));
+            dom.push((Page::Delete.to_dom(), Attribute::Hidden, true));
+            dom.push((Page::Delete.to_dom(), Attribute::Disabled, true));
             let lookup = |dom: &[(Id, Attribute, bool)], id: &Id, attribute: Attribute| {
                 dom.iter().rev().find(|(i, a, _)| i == id && *a == attribute).is_some_and(|e| e.2)
             };
@@ -4281,7 +4254,7 @@ mod tests {
                 let commands = match (action, model) {
                     (0, 0) => {
                         let event =
-                            element_event(EventType::Change, Target::Unlock.to_dom(), 0.0, 0.0);
+                            element_event(EventType::Change, Page::Unlock.to_dom(), 0.0, 0.0);
                         let commands = handler.process_element(&event).1;
                         let shown = matches!(commands.last(), Some(Command::ShowModal { .. }));
                         assert_eq!(shown, !unlocked, "{seed} {step}");
@@ -4300,7 +4273,7 @@ mod tests {
                         let commands = process_element(
                             &mut handler,
                             EventType::Click,
-                            Target::Dialog.to_dom(),
+                            Page::Dialog.to_dom(),
                             "",
                         )
                         .1;
@@ -4315,7 +4288,7 @@ mod tests {
                         let commands = process_element(
                             &mut handler,
                             EventType::Submit,
-                            Target::Form.to_dom(),
+                            Page::Form.to_dom(),
                             unlock_query,
                         )
                         .1;
@@ -4328,7 +4301,7 @@ mod tests {
                                 unlocked = true;
                             }
                             1 => {
-                                assert!(text_of(&commands, &Target::Message.to_dom()).is_some())
+                                assert!(text_of(&commands, &Page::Message.to_dom()).is_some())
                             }
                             _ => assert!(commands.is_empty()),
                         }
@@ -4338,7 +4311,7 @@ mod tests {
                         let commands = process_element(
                             &mut handler,
                             EventType::Submit,
-                            Target::Form.to_dom(),
+                            Page::Form.to_dom(),
                             "1=x&8=n&email=a%40example.jp&create=on",
                         )
                         .1;
@@ -4358,16 +4331,16 @@ mod tests {
                 for command in &commands {
                     match command {
                         Command::SetAttribute { id, attribute: Attribute::Checked, .. }
-                            if *id == Target::Unlock.to_dom() =>
+                            if *id == Page::Unlock.to_dom() =>
                         {
                             checked = true;
                         }
                         Command::RemoveAttribute { id, attribute: Attribute::Checked }
-                            if *id == Target::Unlock.to_dom() =>
+                            if *id == Page::Unlock.to_dom() =>
                         {
                             checked = false;
                         }
-                        Command::SetText { id, value } if *id == Target::Submit.to_dom() => {
+                        Command::SetText { id, value } if *id == Page::Submit.to_dom() => {
                             submit_text = value.clone();
                         }
                         Command::SetAttribute { id, attribute, .. } => {
@@ -4399,9 +4372,9 @@ mod tests {
                 for id in &edits {
                     assert_eq!(lookup(&dom, id, Attribute::Disabled), unlock, "{seed} {step}");
                 }
-                let list = Target::List.to_dom();
+                let list = Page::List.to_dom();
                 assert_eq!(lookup(&dom, &list, Attribute::Hidden), unlock, "{seed} {step}");
-                let delete = Target::Delete.to_dom();
+                let delete = Page::Delete.to_dom();
                 assert_eq!(lookup(&dom, &delete, Attribute::Disabled), unlock, "{seed} {step}");
                 if unlock {
                     assert!(lookup(&dom, &delete, Attribute::Hidden), "{seed} {step}");
@@ -4415,15 +4388,14 @@ mod tests {
         let (mut handler, _) = with_store();
         import_saved(&mut handler);
         let (id, before) = drag_first_card_by(&mut handler, 2.0 * ROW_PX);
-        let commands =
-            process_element(&mut handler, EventType::Click, Target::Reload.to_dom(), "").1;
+        let commands = process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "").1;
         assert_eq!(handler.appointment(id).unwrap().start, before);
         assert_eq!(pending(&handler), 0);
         assert_eq!(
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [true]
         );
@@ -4441,6 +4413,7 @@ mod tests {
             [
                 Command::Error { error: Error::FileStore(FileStoreError::InvalidState(_)) },
                 Command::RemoveAttribute { attribute: Attribute::Checked, .. },
+                Command::RemoveAttribute { attribute: Attribute::Disabled, .. },
             ]
         ));
         assert!(handler.dirty());
@@ -4449,7 +4422,7 @@ mod tests {
             states(
                 &save_pressed(&mut handler).1,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [true]
         );
@@ -4469,28 +4442,31 @@ mod tests {
             [
                 Command::Error { error: Error::FileStore(FileStoreError::InvalidState(_)) },
                 Command::RemoveAttribute { attribute: Attribute::Checked, .. },
+                Command::RemoveAttribute { attribute: Attribute::Disabled, .. },
             ]
         ));
     }
 
     #[test]
     fn an_invalid_or_locked_handle_asks_for_a_new_one() {
-        let (events, commands) = store::failed(STORE, FileStoreError::InvalidState(String::new()));
+        let (events, commands) =
+            store::failed(STORE_IDENTIFIER, FileStoreError::InvalidState(String::new()));
         assert!(
-            matches!(events.as_slice(), [Event::StoreLost(id)] if id.name == "calendar" && id.version == STORE.version)
+            matches!(events.as_slice(), [Event::StoreLost(identifier)] if identifier.name == "calendar" && identifier.version == STORE_IDENTIFIER.version)
         );
         assert!(matches!(
             commands.as_slice(),
             [Command::Error { error: Error::FileStore(FileStoreError::InvalidState(_)) }]
         ));
         let (events, commands) =
-            store::failed(STORE, FileStoreError::NoModificationAllowed(String::new()));
+            store::failed(STORE_IDENTIFIER, FileStoreError::NoModificationAllowed(String::new()));
         assert!(matches!(events.as_slice(), [Event::StoreLost(_)]));
         assert!(matches!(
             commands.as_slice(),
             [Command::Error { error: Error::FileStore(FileStoreError::NoModificationAllowed(_)) }]
         ));
-        let (events, commands) = store::failed(STORE, FileStoreError::QuotaExceeded(String::new()));
+        let (events, commands) =
+            store::failed(STORE_IDENTIFIER, FileStoreError::QuotaExceeded(String::new()));
         assert!(events.is_empty());
         assert!(matches!(
             commands.as_slice(),
@@ -4500,28 +4476,81 @@ mod tests {
 
     #[test]
     fn a_locked_store_at_startup_is_opened_again_without_fetching() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let root_path = MemoryRoot::new();
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         handler
             .startup
             .push(Error::FileStore(FileStoreError::NoModificationAllowed(String::new())));
         let (events, commands) = handler.initial_draw();
-        assert!(matches!(events.as_slice(), [Event::StoreLost(id)] if id.name == STORE.name));
+        assert!(
+            matches!(events.as_slice(), [Event::StoreLost(identifier)] if identifier.name == STORE_IDENTIFIER.name)
+        );
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
         assert!(!handler.attached);
 
-        let opened = block_on(MemoryStore::open(STORE, true));
+        let opened =
+            MemoryStore::handles(&root_path, STORE_IDENTIFIER.name, STORE_IDENTIFIER.version).1;
         let (events, commands) = handler.process_opened(opened);
+        assert!(
+            matches!(events.as_slice(), [Event::StoreAttached(identifier)] if identifier.name == STORE_IDENTIFIER.name)
+        );
+        assert!(!handler.attached);
+        assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
+        let (events, commands) = handler.process_attached();
         assert!(events.is_empty());
         assert!(handler.attached);
         assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
     }
 
-    fn import_saved<S: Mount>(handler: &mut Handler<S>) {
+    #[test]
+    fn the_initial_draw_is_the_same_with_and_without_records() {
+        let (mut seeding, disk) = with_store();
+        import_saved(&mut seeding);
+        let mut stored =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
+        stored.attach(MemoryStore::new(disk).unwrap());
+        let mut bare =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
+        let drawn = stored.initial_draw().1;
+        assert_eq!(drawn, bare.initial_draw().1);
+    }
+
+    #[test]
+    fn a_store_attached_after_startup_draws_its_columns_and_locations() {
+        let (mut seeding, disk) = with_store();
+        import_saved(&mut seeding);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
+        handler
+            .startup
+            .push(Error::FileStore(FileStoreError::NoModificationAllowed(String::new())));
+        handler.initial_draw();
+        handler.process_opened(Ok(disk));
+        let (_, commands) = handler.process_attached();
+        let columns = handler.columns();
+        assert_eq!(columns, Day::Week.days() * seeding.locations);
+        assert!(commands.contains(&Command::SetStyle {
+            id:       Page::Surface.to_dom(),
+            property: StyleProperty::GridTemplateColumns,
+            value:    StyleValue::Text(format!(
+                "repeat({columns}, minmax(var(--column-width), 1fr))"
+            )),
+        }));
+        for n in 1..=columns {
+            assert!(commands.contains(&Command::RemoveAttribute {
+                id:        LOCATION_LIST.to_dom(n),
+                attribute: Attribute::Hidden,
+            }));
+        }
+    }
+
+    fn import_saved<S: FileStore>(handler: &mut Handler<S>) {
         read_sample(handler);
         save_pressed(handler);
     }
 
-    fn save_pressed<S: Mount>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
+    fn save_pressed<S: FileStore>(handler: &mut Handler<S>) -> (Vec<Event>, Vec<Command>) {
         let event = element_event(
             EventType::Change,
             Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
@@ -4541,11 +4570,25 @@ mod tests {
         handler.close();
         let (events, _) = save_pressed(&mut handler);
         assert!(matches!(events.as_slice(), [Event::StoreLost(_)]));
-        assert!(handler.process_lost().1.is_empty());
+        let controls = [
+            Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
+            Page::Import.to_dom(),
+            Page::Reload.to_dom(),
+        ];
+        let disabled = |commands: &[Command]| {
+            controls.clone().map(|id| states(commands, &id, Attribute::Disabled).last().copied())
+        };
+        assert_eq!(disabled(&handler.process_lost().1), [Some(true); 3]);
         assert!(save_pressed(&mut handler).1.is_empty());
 
         let reopened = handler.process_opened(Ok(disk.clone()));
-        assert!(reopened.0.is_empty() && reopened.1.is_empty());
+        assert!(
+            matches!(reopened.0.as_slice(), [Event::StoreAttached(_)]) && reopened.1.is_empty()
+        );
+        let attached = handler.process_attached();
+        assert!(attached.0.is_empty());
+        assert_eq!(disabled(&attached.1), [Some(false); 3]);
+        assert_eq!(attached.1.len(), 4);
         assert!(handler.dirty());
         save_pressed(&mut handler);
         assert!(!handler.dirty());
@@ -4573,33 +4616,43 @@ mod tests {
         let mut corrupting = MemoryStore::new(disk.clone()).unwrap();
         corrupting.set(seeding.appointment_ids()[0], b"{".to_vec());
         corrupting.save().unwrap();
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
-        handler.attach(MemoryStore::new(disk).unwrap());
-        let (_, commands) = handler.initial_draw();
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
+        handler.attach(MemoryStore::new(disk.clone()).unwrap());
+        let (events, commands) = handler.initial_draw();
+        assert!(matches!(events.as_slice(), [Event::StoreAttached(_)]));
+        assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
+        let reported = handler.process_attached().1;
         assert!(
-            commands
+            reported
                 .iter()
                 .any(|command| matches!(command, Command::JsFn { name: FnName::ShowToast, .. }))
         );
-        assert!(!commands.iter().any(|command| matches!(command, Command::Fetch { .. })));
+        assert!(!reported.iter().any(|command| matches!(command, Command::Fetch { .. })));
+
+        let mut late =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
+        late.startup.push(Error::FileStore(FileStoreError::NoModificationAllowed(String::new())));
+        late.initial_draw();
+        let (events, commands) = late.process_opened(Ok(disk));
+        assert!(matches!(events.as_slice(), [Event::StoreAttached(_)]) && commands.is_empty());
+        assert_eq!(late.process_attached().1, reported);
     }
 
     #[test]
     fn save_and_discard_without_a_store_do_nothing() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         assert!(save_pressed(&mut handler).1.is_empty());
         assert!(handler.discard_commands().1.is_empty());
     }
 
     fn month_fixture(appointments: Vec<(u32, Record<Appointment>)>) -> Handler<MemoryStore> {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         load(&mut handler, appointments);
-        process_element(&mut handler, EventType::Change, Target::Axis(Axis::Month).to_dom(), "");
+        process_element(&mut handler, EventType::Change, Page::Axis(Axis::Month).to_dom(), "");
         handler
-    }
-
-    fn month_first() -> Stamp {
-        pack(0, 0, 0, 0, 28, 9, 2026, 0, 0)
     }
 
     fn month_point(day: u16, row: Option<u16>) -> (f64, f64) {
@@ -4611,7 +4664,7 @@ mod tests {
         )
     }
 
-    fn placed_ids<S: Mount>(handler: &Handler<S>) -> Vec<(u32, [f64; 2])> {
+    fn placed_ids<S: FileStore>(handler: &Handler<S>) -> Vec<(u32, [f64; 2])> {
         handler
             .placed
             .borrow()
@@ -4629,25 +4682,22 @@ mod tests {
                 id,
                 property: StyleProperty::Background,
                 value: StyleValue::Text(text),
-            } if *id == Target::BandList.to_dom() => Some(text.clone()),
+            } if *id == Page::BandList.to_dom() => Some(text.clone()),
             _ => None,
         })
     }
 
     #[test]
     fn row_rules_follow_the_hour_in_day_views_and_the_day_in_the_month_view() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         load(&mut handler, vec![]);
         let (_, commands) = handler.initial_draw();
         let hour = ROW_IN_REM * CLOCK.units_per_hour() as f64;
         assert!(rule_of(&commands).unwrap().ends_with(&format!("transparent {hour}rem)")));
-        let commands = process_element(
-            &mut handler,
-            EventType::Change,
-            Target::Axis(Axis::Month).to_dom(),
-            "",
-        )
-        .1;
+        let commands =
+            process_element(&mut handler, EventType::Change, Page::Axis(Axis::Month).to_dom(), "")
+                .1;
         assert!(rule_of(&commands).unwrap().ends_with(&format!("transparent {ROW_IN_REM}rem)")));
         let commands = handler.zoom("3");
         assert!(rule_of(&commands).unwrap().ends_with("transparent 3rem)"));
@@ -4655,15 +4705,12 @@ mod tests {
 
     #[test]
     fn month_button_lays_out_weeks_inside_the_shared_frame() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         load(&mut handler, vec![]);
-        let commands = process_element(
-            &mut handler,
-            EventType::Change,
-            Target::Axis(Axis::Month).to_dom(),
-            "",
-        )
-        .1;
+        let commands =
+            process_element(&mut handler, EventType::Change, Page::Axis(Axis::Month).to_dom(), "")
+                .1;
         assert_eq!(handler.axis(), Axis::Month);
         assert_eq!(grid_template(&commands, StyleProperty::GridTemplateColumns), week_grid(7, 7));
         let count = Month::count();
@@ -4671,9 +4718,9 @@ mod tests {
         assert_eq!(
             grid_template(&commands, StyleProperty::GridTemplateRows),
             [
-                (Target::TimeAxis.to_dom(), axis),
+                (Page::TimeAxis.to_dom(), axis),
                 (
-                    Target::Surface.to_dom(),
+                    Page::Surface.to_dom(),
                     format!(
                         "var(--head-title) var(--head-location) calc({ROW_IN_REM}rem * {count})"
                     )
@@ -4681,30 +4728,30 @@ mod tests {
             ]
         );
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .into_iter()
-                .filter_map(|(target, hidden)| hidden.then_some(target))
+                .filter_map(|(page, hidden)| hidden.then_some(page))
                 .collect::<Vec<_>>(),
-            (1..=28).map(Target::Location).collect::<Vec<_>>()
+            (1..=28).map(Page::Location).collect::<Vec<_>>()
         );
-        let text = |target: Target| text_of(&commands, &target.to_dom()).unwrap();
-        assert_eq!(text(Target::DayTitle(1)), "月");
-        assert_eq!(text(Target::DayTitle(7)), "日");
-        assert_eq!(text(Target::Title), "28");
-        assert_eq!(text(Target::BandLabel(1)), "28");
-        assert_eq!(text(Target::BandLabel(4)), "10/1");
-        assert_eq!(text(Target::BandLabel(35)), "11/1");
-        assert_eq!(text(Target::AxisLabel(1, 2)), "9/28");
-        assert_eq!(text(Target::AxisLabel(2, 2 + Month::ROWS + 1)), "10/5");
-        assert_eq!(text(Target::AxisLabel(1, 3)), "");
+        let text = |page: Page| text_of(&commands, &page.to_dom()).unwrap();
+        assert_eq!(text(Page::DayTitle(1)), "月");
+        assert_eq!(text(Page::DayTitle(7)), "日");
+        assert_eq!(text(Page::Title), "28");
+        assert_eq!(text(Page::BandLabel(1)), "28");
+        assert_eq!(text(Page::BandLabel(4)), "10/1");
+        assert_eq!(text(Page::BandLabel(35)), "11/1");
+        assert_eq!(text(Page::AxisLabel(1, 2)), "9/28");
+        assert_eq!(text(Page::AxisLabel(2, 2 + Month::ROWS + 1)), "10/5");
+        assert_eq!(text(Page::AxisLabel(1, 3)), "");
         assert!(commands.iter().any(|command| matches!(command,
             Command::SetAttribute { id, attribute: Attribute::AriaCurrent, .. }
-                if *id == Target::Band(5).to_dom())));
+                if *id == Page::Band(5).to_dom())));
     }
 
     #[test]
     fn month_cards_stack_up_to_the_row_count_per_day_in_id_order() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let handler = month_fixture(vec![
             appointment(5, &[(base, 101)], 540, 600),
             appointment(2, &[(base, 102)], 900, 960),
@@ -4730,16 +4777,11 @@ mod tests {
 
     #[test]
     fn dragging_a_month_card_shifts_its_days_and_keeps_the_time_and_locations() {
-        let base = today();
+        let base = pack(0, 0, 0, 0, 2, 10, 2026, 0, 0);
         let mut handler =
             month_fixture(vec![appointment(1, &[(base, 101), (after(base, 1), 102)], 600, 660)]);
         let (x, y) = month_point(4, Some(0));
-        press_on(element_event(
-            EventType::PointerDown,
-            Target::CardPart(1, CardPart::Title).to_dom(),
-            x,
-            y,
-        ));
+        press_on(element_event(EventType::PointerDown, CardPart::Title.to_dom::<CARD>(1), x, y));
         let (x, y) = month_point(13, Some(2));
         drag(&mut handler, x, y);
         drag_end(&mut handler);
@@ -4747,8 +4789,14 @@ mod tests {
         assert_eq!(
             moved.cells.clone(),
             [
-                Cell { day: after(base, 9), spatial: Spatial(identifier(101)) },
-                Cell { day: after(base, 10), spatial: Spatial(identifier(102)) },
+                Cell {
+                    day:     after(base, 9),
+                    spatial: Spatial(Identifier(101u128.to_le_bytes())),
+                },
+                Cell {
+                    day:     after(base, 10),
+                    spatial: Spatial(Identifier(102u128.to_le_bytes())),
+                },
             ]
         );
         assert_eq!((moved.start, moved.end), (at(600), at(660)));
@@ -4760,7 +4808,7 @@ mod tests {
     fn tapping_an_empty_month_cell_opens_a_new_form_on_that_day() {
         let mut handler = month_fixture(vec![]);
         let (x, y) = month_point(10, Some(2));
-        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
+        press_on(element_event(EventType::PointerDown, Page::Surface.to_dom(), x, y));
         let commands = process_gesture(&mut handler, Gesture::Tap).1;
         let value = |field| field_value(&commands, field);
         assert_eq!(value(Field::Date), "2026-10-08");
@@ -4773,31 +4821,36 @@ mod tests {
     fn tapping_a_month_date_opens_its_day_and_restores_the_time_axis() {
         let mut handler = month_fixture(vec![]);
         let (x, y) = month_point(9, None);
-        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
+        press_on(element_event(EventType::PointerDown, Page::Surface.to_dom(), x, y));
         let commands = process_gesture(&mut handler, Gesture::Tap).1;
         assert_eq!(handler.axis(), Axis::Day(Day::Day));
-        assert_eq!(handler.base(), after(month_first(), 9));
-        assert_eq!(text_of(&commands, &Target::AxisLabel(1, 2).to_dom()).unwrap(), "09:00");
-        assert_eq!(text_of(&commands, &Target::AxisLabel(2, 45).to_dom()).unwrap(), "19:45");
+        assert_eq!(handler.base(), after(pack(0, 0, 0, 0, 28, 9, 2026, 0, 0), 9));
+        assert_eq!(text_of(&commands, &Page::AxisLabel(1, 2).to_dom()).unwrap(), "09:00");
+        assert_eq!(text_of(&commands, &Page::AxisLabel(2, 45).to_dom()).unwrap(), "19:45");
         assert!(commands.iter().any(|command| matches!(command,
             Command::SetAttribute { id, attribute: Attribute::Hidden, .. }
-                if *id == Target::Band(4).to_dom())));
+                if *id == Page::Band(4).to_dom())));
         assert!(handler.dialog.is_none());
     }
 
     #[test]
     fn the_zoom_slider_rescales_the_month_like_the_time_views() {
-        let mut handler = month_fixture(vec![appointment(1, &[(today(), 101)], 600, 660)]);
+        let mut handler = month_fixture(vec![appointment(
+            1,
+            &[(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), 101)],
+            600,
+            660,
+        )]);
         let before = card_box(&handler.card_commands(), 1).unwrap();
         let (_, commands) =
-            process_element(&mut handler, EventType::Input, Target::Zoom.to_dom(), "3");
+            process_element(&mut handler, EventType::Input, Page::Zoom.to_dom(), "3");
         let count = Month::count();
         assert_eq!(
             grid_template(&commands, StyleProperty::GridTemplateRows),
             [
-                (Target::TimeAxis.to_dom(), format!("var(--head-height) repeat({count}, 3rem)")),
+                (Page::TimeAxis.to_dom(), format!("var(--head-height) repeat({count}, 3rem)")),
                 (
-                    Target::Surface.to_dom(),
+                    Page::Surface.to_dom(),
                     format!("var(--head-title) var(--head-location) calc(3rem * {count})")
                 ),
             ]
@@ -4809,32 +4862,37 @@ mod tests {
         let (ox, oy) = grid_origin();
         let x = ox + (bx.base()[0].get() + 0.5) * column_in_px(VIEWPORT, Day::Week.days(), REM);
         let y = oy + (bx.base()[1].get() + 0.5) * 3.0 * REM;
-        press_on(element_event(EventType::PointerDown, Target::Surface.to_dom(), x, y));
+        press_on(element_event(EventType::PointerDown, Page::Surface.to_dom(), x, y));
         let commands = process_gesture(&mut handler, Gesture::Tap).1;
         assert_eq!(field_value(&commands, Field::Date), "2026-10-08");
     }
 
     #[test]
     fn page_steps_skip_the_span_of_each_view() {
-        let mut handler = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut handler =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         for (view, page) in
             [(Axis::Day(Day::Day), 1), (Axis::Day(Day::ThreeDays), 3), (Axis::Day(Day::Week), 7)]
         {
-            process_element(&mut handler, EventType::Change, Target::Axis(view).to_dom(), "");
+            process_element(&mut handler, EventType::Change, Page::Axis(view).to_dom(), "");
             process_element(
                 &mut handler,
                 EventType::Click,
-                Target::Step(StepButton::NextPage).to_dom(),
+                Page::Step(StepButton::NextPage).to_dom(),
                 "",
             );
-            assert_eq!(diff(today(), handler.base(), TimeUnit::Day), page, "{view:?}");
+            assert_eq!(
+                diff(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), handler.base(), TimeUnit::Day),
+                page,
+                "{view:?}"
+            );
             process_element(
                 &mut handler,
                 EventType::Click,
-                Target::Step(StepButton::PreviousPage).to_dom(),
+                Page::Step(StepButton::PreviousPage).to_dom(),
                 "",
             );
-            assert_eq!(handler.base(), today(), "{view:?}");
+            assert_eq!(handler.base(), pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), "{view:?}");
         }
     }
 
@@ -4844,50 +4902,59 @@ mod tests {
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::Step(StepButton::Next).to_dom(),
+            Page::Step(StepButton::Next).to_dom(),
             "",
         )
         .1;
-        assert_eq!(text_of(&commands, &Target::BandLabel(1).to_dom()).unwrap(), "5");
+        assert_eq!(text_of(&commands, &Page::BandLabel(1).to_dom()).unwrap(), "5");
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::Step(StepButton::NextPage).to_dom(),
+            Page::Step(StepButton::NextPage).to_dom(),
             "",
         )
         .1;
-        assert_eq!(text_of(&commands, &Target::BandLabel(1).to_dom()).unwrap(), "9");
+        assert_eq!(text_of(&commands, &Page::BandLabel(1).to_dom()).unwrap(), "9");
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::Step(StepButton::PreviousPage).to_dom(),
+            Page::Step(StepButton::PreviousPage).to_dom(),
             "",
         )
         .1;
-        assert_eq!(text_of(&commands, &Target::BandLabel(1).to_dom()).unwrap(), "5");
+        assert_eq!(text_of(&commands, &Page::BandLabel(1).to_dom()).unwrap(), "5");
         process_element(
             &mut handler,
             EventType::Change,
-            Target::Axis(Axis::Day(Day::Week)).to_dom(),
+            Page::Axis(Axis::Day(Day::Week)).to_dom(),
             "",
         );
         let commands = process_element(
             &mut handler,
             EventType::Click,
-            Target::Step(StepButton::NextPage).to_dom(),
+            Page::Step(StepButton::NextPage).to_dom(),
             "",
         )
         .1;
-        assert_eq!(text_of(&commands, &Target::DayTitle(1).to_dom()).unwrap(), "10/16(金)");
+        assert_eq!(text_of(&commands, &Page::DayTitle(1).to_dom()).unwrap(), "10/16(金)");
     }
 
     #[test]
     fn options_follow_the_loaded_statuses_and_locations() {
         let (mut handler, _) = with_store();
         let commands = read_sample(&mut handler).1;
-        assert_eq!(text_of(&commands, &Target::StatusOption(2).to_dom()).unwrap(), "Checked in");
-        assert_eq!(text_of(&commands, &Target::SpatialOption(4).to_dom()).unwrap(), "Studio 4");
-        assert_eq!(text_of(&commands, &Target::TypeOption(2).to_dom()).unwrap(), "Follow-up");
+        assert_eq!(
+            text_of(&commands, &Tag::to_option::<LIST>(Parent::Status, 2)).unwrap(),
+            "Checked in"
+        );
+        assert_eq!(
+            text_of(&commands, &Tag::to_option::<LIST>(Parent::Location, 4)).unwrap(),
+            "Studio 4"
+        );
+        assert_eq!(
+            text_of(&commands, &Tag::to_option::<LIST>(Parent::Type, 2)).unwrap(),
+            "Follow-up"
+        );
 
         let (handler, _) = drag_fixture();
         let commands = handler.option_commands();
@@ -4902,10 +4969,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let present = [Target::StatusOption(1), Target::TypeOption(1)]
+        let present = [(Parent::Status, 1), (Parent::Type, 1)]
             .into_iter()
-            .chain((1..=4).map(Target::SpatialOption));
-        assert_eq!(shown, present.map(Target::to_dom).collect::<Vec<_>>());
+            .chain((1..=4).map(|n| (Parent::Location, n)))
+            .map(|(parent, n)| Tag::to_option::<LIST>(parent, n));
+        assert_eq!(shown, present.collect::<Vec<_>>());
     }
 
     #[test]
@@ -4919,8 +4987,8 @@ mod tests {
         ] {
             tap_empty(&mut handler, 0.0, 6.0);
             let commands =
-                process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &query).1;
-            assert_eq!(text_of(&commands, &Target::Message.to_dom()).unwrap(), message);
+                process_element(&mut handler, EventType::Submit, Page::Form.to_dom(), &query).1;
+            assert_eq!(text_of(&commands, &Page::Message.to_dom()).unwrap(), message);
         }
         assert_eq!(appointments(&handler).len(), 2);
     }
@@ -4942,7 +5010,7 @@ mod tests {
                         process_element(
                             &mut handler,
                             EventType::Change,
-                            Target::Axis(views[rng.below(views.len())]).to_dom(),
+                            Page::Axis(views[rng.below(views.len())]).to_dom(),
                             "",
                         );
                     }
@@ -4950,7 +5018,7 @@ mod tests {
                         process_element(
                             &mut handler,
                             EventType::Click,
-                            Target::Step(StepButton::LIST[1 + rng.below(5)]).to_dom(),
+                            Page::Step(StepButton::LIST[1 + rng.below(5)]).to_dom(),
                             "",
                         );
                     }
@@ -4983,7 +5051,7 @@ mod tests {
                         let (x, y) = at(&mut rng);
                         press_on(element_event(
                             EventType::PointerDown,
-                            Target::Surface.to_dom(),
+                            Page::Surface.to_dom(),
                             x,
                             y,
                         ));
@@ -4992,7 +5060,8 @@ mod tests {
                         drag_end(&mut handler);
                     }
                     7 => {
-                        let day = after(today(), rng.below(21) as i64 - 10);
+                        let day =
+                            after(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), rng.below(21) as i64 - 10);
                         let titles = ["", "Neo", "x"];
                         let query = form_query(
                             titles[rng.below(titles.len())],
@@ -5004,7 +5073,7 @@ mod tests {
                         process_element(
                             &mut handler,
                             EventType::Submit,
-                            Target::Form.to_dom(),
+                            Page::Form.to_dom(),
                             &query,
                         );
                     }
@@ -5018,12 +5087,7 @@ mod tests {
                         );
                     }
                     9 => {
-                        process_element(
-                            &mut handler,
-                            EventType::Click,
-                            Target::Reload.to_dom(),
-                            "",
-                        );
+                        process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "");
                         assert!(!handler.dirty(), "{context}: still dirty after reload");
                     }
                     10 => {
@@ -5031,7 +5095,7 @@ mod tests {
                         process_element(
                             &mut handler,
                             EventType::Input,
-                            Target::Zoom.to_dom(),
+                            Page::Zoom.to_dom(),
                             &value,
                         );
                     }
@@ -5066,7 +5130,7 @@ mod tests {
         }
     }
 
-    fn open_first_card<S: Mount>(handler: &mut Handler<S>) -> (u32, Vec<Command>) {
+    fn open_first_card<S: FileStore>(handler: &mut Handler<S>) -> (u32, Vec<Command>) {
         handler.card_commands();
         let (id, base) = {
             let placed = handler.placed.borrow();
@@ -5075,7 +5139,7 @@ mod tests {
         let (ox, oy) = grid_origin();
         press_on(element_event(
             EventType::PointerDown,
-            Target::CardPart(1, CardPart::Title).to_dom(),
+            CardPart::Title.to_dom::<CARD>(1),
             ox + base[0] + 40.0,
             oy + base[1] + 20.0,
         ));
@@ -5089,24 +5153,17 @@ mod tests {
         import_saved(&mut handler);
         let (_, commands) = open_first_card(&mut handler);
         assert_eq!(
-            states(&commands, &Target::Delete.to_dom(), Attribute::Hidden).first().copied(),
+            states(&commands, &Page::Delete.to_dom(), Attribute::Hidden).first().copied(),
             Some(false)
         );
-        handler.process_element(&element_event(
-            EventType::Close,
-            Target::Dialog.to_dom(),
-            0.0,
-            0.0,
-        ));
+        handler.process_element(&element_event(EventType::Close, Page::Dialog.to_dom(), 0.0, 0.0));
         let commands = tap_empty(&mut handler, 0.0, 0.0);
         assert_eq!(
-            states(&commands, &Target::Delete.to_dom(), Attribute::Hidden).first().copied(),
+            states(&commands, &Page::Delete.to_dom(), Attribute::Hidden).first().copied(),
             Some(true)
         );
         assert!(
-            process_element(&mut handler, EventType::Click, Target::Delete.to_dom(), "")
-                .1
-                .is_empty()
+            process_element(&mut handler, EventType::Click, Page::Delete.to_dom(), "").1.is_empty()
         );
         assert!(
             matches!(handler.dialog, Some(object::Dialog::Entry(_))),
@@ -5121,14 +5178,13 @@ mod tests {
         import_saved(&mut handler);
         let before = appointments(&handler).len();
         let (id, _) = open_first_card(&mut handler);
-        let commands =
-            process_element(&mut handler, EventType::Click, Target::Delete.to_dom(), "").1;
+        let commands = process_element(&mut handler, EventType::Click, Page::Delete.to_dom(), "").1;
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         assert_eq!(
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [false]
         );
@@ -5147,7 +5203,8 @@ mod tests {
         assert!(
             MemoryStore::new(disk.clone()).unwrap().decode::<Record<Appointment>>(id).is_none()
         );
-        let mut reloaded = Handler::<MemoryStore>::new(VIEWPORT, today(), REM);
+        let mut reloaded =
+            Handler::<MemoryStore>::new(VIEWPORT, pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), REM);
         reloaded.attach(MemoryStore::new(disk).unwrap());
         assert_eq!(appointments(&reloaded).len(), before - 1);
     }
@@ -5158,9 +5215,8 @@ mod tests {
         import_saved(&mut handler);
         let before = appointments(&handler).len();
         let (id, _) = open_first_card(&mut handler);
-        process_element(&mut handler, EventType::Click, Target::Delete.to_dom(), "");
-        let commands =
-            process_element(&mut handler, EventType::Click, Target::Reload.to_dom(), "").1;
+        process_element(&mut handler, EventType::Click, Page::Delete.to_dom(), "");
+        let commands = process_element(&mut handler, EventType::Click, Page::Reload.to_dom(), "").1;
         assert!(handler.appointment(id).is_some());
         assert_eq!(appointments(&handler).len(), before);
         assert!(!handler.dirty());
@@ -5168,7 +5224,7 @@ mod tests {
             states(
                 &commands,
                 &Preservation::<{ Header::Preservation.number()[0] }>::to_dom(),
-                Attribute::Checked
+                Attribute::Disabled
             ),
             [true]
         );
@@ -5182,19 +5238,15 @@ mod tests {
         assert_eq!(shown, 2);
         press(1);
         process_gesture(&mut handler, Gesture::Tap);
-        let commands =
-            process_element(&mut handler, EventType::Click, Target::Delete.to_dom(), "").1;
+        let commands = process_element(&mut handler, EventType::Click, Page::Delete.to_dom(), "").1;
         assert_eq!(
-            target_states(&commands, Attribute::Hidden)
+            page_states(&commands, Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             1
         );
-        assert_eq!(
-            text_of(&commands, &Target::CardPart(1, CardPart::Title).to_dom()).unwrap(),
-            "t2"
-        );
+        assert_eq!(text_of(&commands, &CardPart::Title.to_dom::<CARD>(1)).unwrap(), "t2");
         assert_eq!(handler.placed.borrow().len(), 1);
     }
 
@@ -5210,18 +5262,18 @@ mod tests {
         assert_eq!(stored(&handler, 1), appointment_1, "the referrer is not rewritten");
         assert_eq!(appointments(&handler).len(), 2);
         assert_eq!(
-            target_states(&handler.card_commands(), Attribute::Hidden)
+            page_states(&handler.card_commands(), Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             1
         );
 
-        process_element(&mut handler, EventType::Change, Target::Axis(Axis::Month).to_dom(), "");
+        process_element(&mut handler, EventType::Change, Page::Axis(Axis::Month).to_dom(), "");
         assert_eq!(
-            target_states(&handler.card_commands(), Attribute::Hidden)
+            page_states(&handler.card_commands(), Attribute::Hidden)
                 .iter()
-                .filter(|(target, hidden)| !hidden && matches!(target, Target::Card(_)))
+                .filter(|(page, hidden)| !hidden && matches!(page, Page::Card(_)))
                 .count(),
             2,
             "the month view shows the days only"
@@ -5229,22 +5281,25 @@ mod tests {
 
         handler.edit_commands(1, 0);
         let commands = handler.edit_commands(1, 0);
-        assert_eq!(
-            value_of(&commands, &Target::Field(Field::Spatial).to_dom()),
-            Some(String::new())
-        );
+        assert_eq!(value_of(&commands, &Field::Spatial.to_dom::<LIST>()[0]), Some(String::new()));
         let query = form_query(
             "t1",
-            &display(today(), Language::Ja, YEAR_DAY, Format::Iso),
+            &display(pack(0, 0, 0, 0, 2, 10, 2026, 0, 0), Language::Ja, YEAR_DAY, Format::Iso),
             2,
             "10:00",
             "11:00",
         );
         let commands =
-            process_element(&mut handler, EventType::Submit, Target::Form.to_dom(), &query).1;
+            process_element(&mut handler, EventType::Submit, Page::Form.to_dom(), &query).1;
         assert!(commands.iter().any(|c| matches!(c, Command::Close { .. })));
         let cells = handler.appointment(1).unwrap().body.cells;
-        assert_eq!(cells, [Cell { day: today(), spatial: Spatial(identifier(103)) }]);
+        assert_eq!(
+            cells,
+            [Cell {
+                day:     pack(0, 0, 0, 0, 2, 10, 2026, 0, 0),
+                spatial: Spatial(Identifier(103u128.to_le_bytes())),
+            }]
+        );
     }
 
     #[test]
@@ -5254,17 +5309,11 @@ mod tests {
         handler.store.as_mut().unwrap().delete(STATUS_KEY);
         handler.store.as_mut().unwrap().delete(TYPE_KEY);
         let commands = handler.card_commands();
-        assert_eq!(
-            text_of(&commands, &Target::CardPart(1, CardPart::Status).to_dom()).unwrap(),
-            ""
-        );
-        assert_eq!(text_of(&commands, &Target::CardPart(1, CardPart::Type).to_dom()).unwrap(), "");
+        assert_eq!(text_of(&commands, &CardPart::Status.to_dom::<CARD>(1)).unwrap(), "");
+        assert_eq!(text_of(&commands, &CardPart::Type.to_dom::<CARD>(1)).unwrap(), "");
         assert_eq!(handler.store.as_ref().unwrap().get(1).map(<[u8]>::to_vec), stored);
         let commands = handler.edit_commands(1, 0);
-        assert_eq!(
-            value_of(&commands, &Target::Field(Field::Status).to_dom()),
-            Some(String::new())
-        );
-        assert_eq!(value_of(&commands, &Target::Field(Field::Type).to_dom()), Some(String::new()));
+        assert_eq!(value_of(&commands, &Field::Status.to_dom::<LIST>()[0]), Some(String::new()));
+        assert_eq!(value_of(&commands, &Field::Type.to_dom::<LIST>()[0]), Some(String::new()));
     }
 }

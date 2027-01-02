@@ -166,16 +166,16 @@ class Command {
                 break;
             }
             case Command.IDENTIFIER.SET_ATTRIBUTE: {
-                const name = find_name(ATTRIBUTE, u16.decode(frame));
-                set_attribute(element, name, str.decode(frame));
+                const attribute = find_name(ATTRIBUTE, u16.decode(frame));
+                set_attribute(element, attribute, str.decode(frame));
                 break;
             }
             case Command.IDENTIFIER.REMOVE_ATTRIBUTE: remove_attribute(element, find_name(ATTRIBUTE, u16.decode(frame))); break;
             case Command.IDENTIFIER.ADD_CLASS: element.classList.add(find_name(CLASS_NAME, u16.decode(frame))); break;
             case Command.IDENTIFIER.REMOVE_CLASS: element.classList.remove(find_name(CLASS_NAME, u16.decode(frame))); break;
             case Command.IDENTIFIER.SET_STYLE: {
-                const name = find_name(STYLE_PROPERTY, u16.decode(frame));
-                element.style.setProperty(name, style_value.decode(frame));
+                const property = find_name(STYLE_PROPERTY, u16.decode(frame));
+                element.style.setProperty(property, style_value.decode(frame));
                 break;
             }
             case Command.IDENTIFIER.REMOVE_STYLE: element.style.removeProperty(find_name(STYLE_PROPERTY, u16.decode(frame))); break;
@@ -193,7 +193,7 @@ class Command {
 }
 
 /**
- * Event to app. Mirrors `Input for host::Event`.
+ * Event to app. Mirrors `Input for Event`.
  */
 class Event {
     static IDENTIFIER = Object.freeze({
@@ -235,7 +235,7 @@ class Event {
                 u8.encode(frame, find_number(EVENT_TYPE, event.type));
                 id.encode(frame, event.target.id ?? "");
                 u8.encode(frame, key_number(event));
-                u8.encode(frame, key_flags(event));
+                u8.encode(frame, flags(event));
                 const value = TEXT_ENCODER.encode(event_value(event));
                 const value_max = frame.bytes.length - frame.offset - u16.size - 4 * f32.size - f64.size - u32.size;
                 if (value.length > value_max) {
@@ -251,29 +251,34 @@ class Event {
                 u32.encode(frame, event.pointerId ?? 0);
                 break;
             }
-            case Event.IDENTIFIER.WINDOW_RESIZE:
+            case Event.IDENTIFIER.WINDOW_RESIZE: {
+                const [width_in_px, height_in_px] = fields;
+                f32.encode(frame, width_in_px);
+                f32.encode(frame, height_in_px);
+                break;
+            }
             case Event.IDENTIFIER.WINDOW_SCROLL:
             case Event.IDENTIFIER.VISUAL_VIEWPORT_SCROLL: {
-                const [x, y] = fields;
-                f32.encode(frame, x);
-                f32.encode(frame, y);
+                const [x_in_px, y_in_px] = fields;
+                f32.encode(frame, x_in_px);
+                f32.encode(frame, y_in_px);
                 break;
             }
             case Event.IDENTIFIER.WINDOW_PAGE_HIDE: break;
             case Event.IDENTIFIER.WINDOW_VISIBILITY: u8.encode(frame, find_number(VISIBILITY_STATE, fields[0])); break;
             case Event.IDENTIFIER.WINDOW_FULLSCREEN: u8.encode(frame, find_number(FULLSCREEN_EVENT, fields[0])); break;
             case Event.IDENTIFIER.VISUAL_VIEWPORT_RESIZE: {
-                const [width, height, scale] = fields;
-                f32.encode(frame, width);
-                f32.encode(frame, height);
+                const [width_in_px, height_in_px, scale] = fields;
+                f32.encode(frame, width_in_px);
+                f32.encode(frame, height_in_px);
                 f32.encode(frame, scale);
                 break;
             }
             case Event.IDENTIFIER.FILE_PART: {
-                const [request, size, part] = fields;
+                const [request, size, file_bytes] = fields;
                 u32.encode(frame, request);
                 u32.encode(frame, size);
-                bytes.encode(frame, part);
+                bytes.encode(frame, file_bytes);
                 break;
             }
             case Event.IDENTIFIER.FILE_UNREADABLE: u32.encode(frame, fields[0]); break;
@@ -344,6 +349,8 @@ const FULLSCREEN_EVENT = [
 const ROOT = ["header", "main", "dialog", "form", "toast"]
     .map((name) => document.getElementById(name));
 
+const ROOTLESS = ["pointercancel", "pointermove", "pointerup"];
+
 /**
  * DOM event type.
  */
@@ -356,7 +363,6 @@ const EVENT_TYPE = [
     "contextmenu",
     "copy",
     "cut",
-    "drop",
     "focusin",
     "focusout",
     "input",
@@ -542,6 +548,7 @@ const ATTRIBUTE = [
     null,
     "aria-current",
     "checked",
+    "colspan",
     "content",
     "data-color-scheme",
     "data-inline-align",
@@ -650,29 +657,37 @@ const id = {
 };
 
 const style_value = {
+    IDENTIFIER: Object.freeze({
+        INTEGER: 1,
+        KEYWORD: 2,
+        LENGTH: 3,
+        LIST: 4,
+        NUMBER: 5,
+        TEXT: 6,
+    }),
     decode(frame) {
-        const tag = u8.decode(frame);
-        switch (tag) {
-            case 1:
+        const identifier = u8.decode(frame);
+        switch (identifier) {
+            case style_value.IDENTIFIER.INTEGER:
                 return String(i32.decode(frame));
-            case 2:
+            case style_value.IDENTIFIER.KEYWORD:
                 return find_name(KEYWORD, u16.decode(frame));
-            case 3: {
+            case style_value.IDENTIFIER.LENGTH: {
                 const value = f32.decode(frame);
                 return `${value}${find_name(UNIT, u8.decode(frame))}`;
             }
-            case 4: {
+            case style_value.IDENTIFIER.LIST: {
                 const count = u8.decode(frame);
-                const parts = [];
-                for (let index = 0; index < count; index++) parts.push(style_value.decode(frame));
-                return parts.join(" ");
+                const items = [];
+                for (let index = 0; index < count; index++) items.push(style_value.decode(frame));
+                return items.join(" ");
             }
-            case 5:
+            case style_value.IDENTIFIER.NUMBER:
                 return String(f32.decode(frame));
-            case 6:
+            case style_value.IDENTIFIER.TEXT:
                 return str.decode(frame);
             default:
-                throw new RangeError(`style value: ${tag}`);
+                throw new RangeError(`style value: ${identifier}`);
         }
     },
 };
@@ -956,7 +971,7 @@ async function main() {
 
     if (!WebAssembly.Module.imports(module).some((entry) => entry.kind === "memory")) {
         (async () => {
-            const { default: instantiate, Queue, arena_offset, initialize, process_event } =
+            const { default: instantiate, start, arena_offset, initialize, process_event } =
                 await import(new URL("app.js?v={version}", APP_DIRECTORY).href);
             const wasm = await instantiate({ module_or_path: module });
 
@@ -967,7 +982,7 @@ async function main() {
 
             host.process_event = process_event;
 
-            await Queue.start(...read_environment());
+            await start(...read_environment());
             bind();
             process_event();
             host.drain();
@@ -1145,18 +1160,18 @@ async function fetch_request(request, method, path, body) {
 async function read_file(request, offset, element) {
     const file = element.files?.[0];
     if (!file) return;
-    let part;
+    let file_bytes;
     try {
         if (file.size > 0xFFFFFFFF) throw new RangeError(`file size: ${file.size}`);
-        part = new Uint8Array(await file.slice(offset, offset + FILE_PART_SIZE_MAX).arrayBuffer());
+        file_bytes = new Uint8Array(await file.slice(offset, offset + FILE_PART_SIZE_MAX).arrayBuffer());
     } catch (error) {
         console.warn("[host] read_file:", error);
     }
-    const ended = part === undefined || offset + part.length >= file.size;
+    const ended = file_bytes === undefined || offset + file_bytes.length >= file.size;
     if (ended && element.files?.[0] === file) element.value = "";
-    await (part === undefined
+    await (file_bytes === undefined
         ? host.queue(Event.IDENTIFIER.FILE_UNREADABLE, request)
-        : host.queue(Event.IDENTIFIER.FILE_PART, request, file.size, part));
+        : host.queue(Event.IDENTIFIER.FILE_PART, request, file.size, file_bytes));
 }
 
 class Credential {
@@ -1273,12 +1288,13 @@ const JS_FN = {
  */
 function emit_element(event) {
     const root = root_of(event.target);
-    if (!root && !(event.type.startsWith("key") && [document.body, document.documentElement].includes(event.target))) return;
+    if (!root && !ROOTLESS.includes(event.type)
+        && !(event.type.startsWith("key") && [document.body, document.documentElement].includes(event.target))) return;
     if (event.type === "submit") event.preventDefault();
 
     const client_x = event.clientX ?? 0;
     const client_y = event.clientY ?? 0;
-    const rectangle = event.clientX === undefined ? null : root.getBoundingClientRect();
+    const rectangle = root && event.clientX !== undefined ? root.getBoundingClientRect() : null;
     host.emit(Event.IDENTIFIER.ELEMENT, event, client_x, client_y, rectangle ? client_x - rectangle.left : 0, rectangle ? client_y - rectangle.top : 0);
 }
 
@@ -1314,7 +1330,7 @@ function button_number(event) {
     return POINTER_BUTTON_RANK.indexOf(POINTER_BUTTON[event.button]) + 1;
 }
 
-function key_flags(event) {
+function flags(event) {
     return button_number(event)
         | (event.altKey ? 1 << 2 : 0)
         | (event.ctrlKey ? 1 << 3 : 0)

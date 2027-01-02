@@ -22,8 +22,6 @@ use crate::{
     host::{FETCH_SIZE_MAX, RESPONSE_SIZE_MAX},
 };
 
-// === ring ===
-
 #[derive(Clone, Copy)]
 pub struct Ring {
     start:     usize,
@@ -69,8 +67,6 @@ const _: () = {
     assert!(Ring::EVENT.record_size(Ring::EVENT.frame_max) * 2 <= Ring::EVENT.data_size);
     assert!(Ring::COMMAND.record_size(Ring::COMMAND.frame_max) * 2 <= Ring::COMMAND.data_size);
 };
-
-// === arena ===
 
 #[repr(C, align(64))]
 pub struct Arena {
@@ -244,8 +240,6 @@ impl Arena {
     }
 }
 
-// === public api ===
-
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub fn arena_offset() -> u32 {
     ARENA.bytes.get() as u32
@@ -255,8 +249,6 @@ pub fn arena_offset() -> u32 {
 pub fn initialize() {
     ARENA.initialize();
 }
-
-// === error ===
 
 #[derive(Debug, PartialEq)]
 pub enum ArenaError {
@@ -333,10 +325,6 @@ mod ring_tests {
             .counter_at(TEST_RING.start, Ring::COUNTER_READ_OFFSET)
             .store(0, Ordering::Relaxed);
         guard
-    }
-
-    fn frame_of(seed: u32, length: usize) -> Vec<u8> {
-        (0..length).map(|index| (seed as usize * 31 + index) as u8).collect()
     }
 
     fn js_number(object: &str, field: &str) -> usize {
@@ -460,7 +448,8 @@ mod ring_tests {
                 assert!(TEST_ARENA.write_ring(TEST_RING, &[]));
                 assert!(TEST_ARENA.read_ring(TEST_RING, <[u8]>::to_vec).is_some());
             }
-            let largest = frame_of(5, TEST_RING.frame_max);
+            let largest: Vec<u8> =
+                (0..TEST_RING.frame_max).map(|index| (5 * 31 + index) as u8).collect();
             let mut attempts = 0;
             while !TEST_ARENA.write_ring(TEST_RING, &largest) {
                 attempts += 1;

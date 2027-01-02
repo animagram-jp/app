@@ -1,3 +1,10 @@
+//! Call of Cthulhu 7th edition playing tool.
+//!
+//! # Rulebook
+//!
+//! Page numbers (`p.N`) refer to the Japanese translation of the 7th edition rulebook,
+//! 『新クトゥルフ神話TRPG ルールブック』 (KADOKAWA), second printing.
+
 pub mod handler;
 pub mod import;
 pub mod investigator;

@@ -410,15 +410,6 @@ mod tests {
         identifier
     }
 
-    pub(super) fn entry(number: u8, base: u64, ciphertext: &[u8]) -> Entry {
-        Entry {
-            identifier: identifier(number),
-            base,
-            flags: Flags::ZERO,
-            ciphertext: ciphertext.to_vec(),
-        }
-    }
-
     #[test]
     fn a_record_round_trips_through_the_wire() {
         let record = Record {
@@ -491,16 +482,22 @@ mod tests {
 mod collection_tests {
     use alloc::boxed::Box;
 
-    use super::{
-        tests::{entry, identifier},
-        *,
-    };
+    use super::{tests::identifier, *};
     use crate::{
-        Rng, VERSION, block_on,
-        file_store::{MemoryStore, StoreId, cases::mount},
+        Rng, VERSION,
+        file_store::{self, MemoryRoot, MemoryStore},
     };
 
     type State = BTreeMap<Identifier, (u64, bool, Vec<u8>)>;
+
+    fn entry(number: u8, base: u64, ciphertext: &[u8]) -> Entry {
+        Entry {
+            identifier: identifier(number),
+            base,
+            flags: Flags::ZERO,
+            ciphertext: ciphertext.to_vec(),
+        }
+    }
 
     fn tombstone(number: u8, base: u64) -> Entry {
         Entry {
@@ -513,10 +510,13 @@ mod collection_tests {
 
     #[test]
     fn push_assigns_versions_and_reports_conflicts() {
-        let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
-            name:    "user/1/push",
-            version: VERSION,
-        })))
+        let root_path = MemoryRoot::new();
+        let mut collection = Collection::new(
+            MemoryStore::handles(&root_path, "user/1/push", VERSION)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+        )
         .unwrap();
         let outcomes = collection
             .push(&[entry(1, 0, b"a1"), entry(2, 0, b"b1"), entry(1, 0, b"a2"), entry(3, 5, b"c1")])
@@ -556,10 +556,13 @@ mod collection_tests {
 
     #[test]
     fn push_rejects_an_oversized_ciphertext() {
-        let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
-            name:    "user/1/limits",
-            version: VERSION,
-        })))
+        let root_path = MemoryRoot::new();
+        let mut collection = Collection::new(
+            MemoryStore::handles(&root_path, "user/1/limits", VERSION)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+        )
         .unwrap();
         let oversized = Entry {
             identifier: identifier(1),
@@ -576,10 +579,13 @@ mod collection_tests {
 
     #[test]
     fn push_answers_the_leading_entries_up_to_the_size_limit() {
-        let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
-            name:    "user/1/outcomes",
-            version: VERSION,
-        })))
+        let root_path = MemoryRoot::new();
+        let mut collection = Collection::new(
+            MemoryStore::handles(&root_path, "user/1/outcomes", VERSION)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+        )
         .unwrap();
         let held = alloc::vec![7; CIPHERTEXT_SIZE_MAX / 2];
         collection.push(&[entry(1, 0, &held), entry(2, 0, &held), entry(3, 0, &held)]).unwrap();
@@ -597,10 +603,13 @@ mod collection_tests {
 
     #[test]
     fn the_largest_record_is_within_the_size_limit_in_each_direction() {
-        let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
-            name:    "user/1/largest",
-            version: VERSION,
-        })))
+        let root_path = MemoryRoot::new();
+        let mut collection = Collection::new(
+            MemoryStore::handles(&root_path, "user/1/largest", VERSION)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+        )
         .unwrap();
         let largest = entry(1, 0, &alloc::vec![7; CIPHERTEXT_SIZE_MAX]);
         assert!(core::slice::from_ref(&largest).to_bytes().len() <= BODY_SIZE_MAX);
@@ -620,10 +629,13 @@ mod collection_tests {
 
     #[test]
     fn pull_returns_records_in_version_order_up_to_the_size_limit() {
-        let mut collection = Collection::new(block_on(mount::<MemoryStore>(StoreId {
-            name:    "user/1/pull",
-            version: VERSION,
-        })))
+        let root_path = MemoryRoot::new();
+        let mut collection = Collection::new(
+            MemoryStore::handles(&root_path, "user/1/pull", VERSION)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+        )
         .unwrap();
         collection.push(&[entry(1, 0, b"a"), entry(2, 0, b"b"), entry(3, 0, b"c")]).unwrap();
         collection.push(&[entry(1, 1, b"a2")]).unwrap();
@@ -649,26 +661,54 @@ mod collection_tests {
 
     #[test]
     fn a_reopened_collection_keeps_records_and_rejects_corrupt_ones() {
-        let id = StoreId { name: "user/1/reopen", version: VERSION };
-        let mut collection = Collection::new(block_on(mount::<MemoryStore>(id))).unwrap();
+        let root_path = MemoryRoot::new();
+        let store_identifier =
+            file_store::Identifier { name: "user/1/reopen", version: VERSION };
+        let mut collection = Collection::new(
+            MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+        )
+        .unwrap();
         collection.push(&[entry(1, 0, b"a"), entry(2, 0, b"b")]).unwrap();
         collection.push(&[entry(2, 2, b"b2")]).unwrap();
         collection.save().unwrap();
 
-        let reopened = Collection::new(block_on(mount::<MemoryStore>(id))).unwrap();
+        let reopened = Collection::new(
+            MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(reopened.head(), 3);
         assert_eq!(reopened.get(&identifier(2)).unwrap().version, 3);
         assert_eq!(reopened.pull(1, usize::MAX).0.len(), 1);
 
-        let mut store = block_on(mount::<MemoryStore>(id));
+        let mut store =
+            MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap();
         store.set(9, alloc::vec![0]);
         store.save().unwrap();
         assert_eq!(
-            Collection::new(block_on(mount::<MemoryStore>(id))).err(),
+            Collection::new(
+                MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
+                    .1
+                    .and_then(MemoryStore::new)
+                    .unwrap()
+            )
+            .err(),
             Some(SyncError::Record(9))
         );
 
-        let mut store = block_on(mount::<MemoryStore>(id));
+        let mut store =
+            MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
+                .1
+                .and_then(MemoryStore::new)
+                .unwrap();
         store.delete(9);
         store.set(
             10,
@@ -682,20 +722,33 @@ mod collection_tests {
         );
         store.save().unwrap();
         assert_eq!(
-            Collection::new(block_on(mount::<MemoryStore>(id))).err(),
+            Collection::new(
+                MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
+                    .1
+                    .and_then(MemoryStore::new)
+                    .unwrap()
+            )
+            .err(),
             Some(SyncError::Record(10))
         );
     }
 
     #[test]
     fn two_devices_converge() {
+        let root_path = MemoryRoot::new();
         for seed in 0..60 {
             let mut rng = Rng::new(seed);
-            let id = StoreId {
+            let store_identifier = file_store::Identifier {
                 name:    Box::leak(format!("user/1/converge_{seed}").into_boxed_str()),
                 version: VERSION,
             };
-            let mut collection = Collection::new(block_on(mount::<MemoryStore>(id))).unwrap();
+            let mut collection = Collection::new(
+                MemoryStore::handles(&root_path, store_identifier.name, store_identifier.version)
+                    .1
+                    .and_then(MemoryStore::new)
+                    .unwrap(),
+            )
+            .unwrap();
             let mut oracle: State = BTreeMap::new();
             let mut devices: [(u64, State); 2] = [(0, BTreeMap::new()), (0, BTreeMap::new())];
             for step in 0..120 {
@@ -758,7 +811,17 @@ mod collection_tests {
                 }
                 if rng.chance(10) {
                     collection.save().unwrap();
-                    collection = Collection::new(block_on(mount::<MemoryStore>(id))).unwrap();
+                    collection = Collection::new(
+                        MemoryStore::handles(
+                            &root_path,
+                            store_identifier.name,
+                            store_identifier.version,
+                        )
+                        .1
+                        .and_then(MemoryStore::new)
+                        .unwrap(),
+                    )
+                    .unwrap();
                 }
             }
         }

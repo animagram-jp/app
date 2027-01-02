@@ -24,10 +24,15 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt::{self, Display, Formatter};
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use core::future::Future;
 #[cfg(all(target_arch = "wasm32", not(test)))]
 use core::panic::PanicInfo;
+
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+use arbitrary_int::{i10, traits::Integer, u9};
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+use serde_json::Value;
 
 #[cfg(feature = "credential")]
 use crate::credential::CredentialError;
@@ -236,10 +241,13 @@ impl Output for Error {
     }
 }
 
-pub trait Input<'a>: Sized {
-    fn decode(input: &mut &'a [u8]) -> Option<Self>;
+pub trait Input<'a, E: 'a = u8>: Sized {
+    fn decode(input: &mut &'a [E]) -> Option<Self>;
 
-    fn from_bytes(bytes: &'a [u8]) -> Result<Self, FrameError> {
+    fn from_bytes(bytes: &'a [u8]) -> Result<Self, FrameError>
+    where
+        Self: Input<'a>,
+    {
         parse(bytes).ok_or(FrameError::Decode)
     }
 }
@@ -277,6 +285,39 @@ macro_rules! scalar {
 }
 
 scalar!(u8, u16, u32, u64, u128, i8, i16, i32, f32, f64);
+
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+macro_rules! json_integer {
+    ($($type:ty),*) => {$(
+        impl Input<'_, Value> for $type {
+            fn decode(input: &mut &[Value]) -> Option<Self> {
+                let (head, tail) = input.split_first()?;
+                let number = head.as_number()?.as_i128()?;
+                *input = tail;
+                (<$type>::MIN.as_i128()..=<$type>::MAX.as_i128())
+                    .contains(&number)
+                    .then(|| <$type>::masked_new(number))
+            }
+        }
+    )*};
+}
+
+#[cfg(any(feature = "calendar", feature = "coc7th"))]
+json_integer!(u8, u16, i8, i16, u9, i10);
+
+impl<'a, E: 'a, A: Input<'a, E>, B: Input<'a, E>, C: Input<'a, E>> Input<'a, E> for (A, B, C) {
+    fn decode(input: &mut &'a [E]) -> Option<Self> {
+        Some((A::decode(input)?, B::decode(input)?, C::decode(input)?))
+    }
+}
+
+impl<A: Output, B: Output, C: Output> Output for (A, B, C) {
+    fn encode(&self, output: &mut Vec<u8>) {
+        self.0.encode(output);
+        self.1.encode(output);
+        self.2.encode(output);
+    }
+}
 
 macro_rules! wire_enum {
     ($($repr:ty: $($type:ty),+);+ $(;)?) => {$($(
@@ -447,6 +488,21 @@ pub const VERSION: Version = {
     };
     Version([patch, minor, major])
 };
+
+impl Version {
+    /// ```
+    /// # use app::Version;
+    /// let version = Version([5, 2, 1]);
+    /// let versions =
+    ///     [Version([9, 1, 1]), Version([3, 2, 1]), Version([7, 2, 1]), Version([8, 2, 2])];
+    /// assert_eq!(version.find(&versions), Version([7, 2, 1]));
+    /// assert_eq!(version.find(&versions[..1]), Version([5, 2, 1]));
+    /// assert_eq!(version.find(&[]), Version([5, 2, 1]));
+    /// ```
+    pub fn find(self, versions: &[Self]) -> Self {
+        versions.iter().copied().filter(|found| found.0[1..] == self.0[1..]).max().unwrap_or(self)
+    }
+}
 
 impl Input<'_> for Version {
     fn decode(input: &mut &[u8]) -> Option<Self> {
@@ -751,7 +807,7 @@ fn digest(bytes: &[u8]) -> u64 {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn block_on<F: Future>(future: F) -> F::Output {
     use core::{
         pin::pin,

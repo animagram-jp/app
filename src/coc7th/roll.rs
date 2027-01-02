@@ -144,7 +144,7 @@ pub enum DevelopedOrUndeveloped {
 }
 impl DevelopedOrUndeveloped {
     pub fn get(target: u8, rolled: u8) -> Self {
-        if rolled > 96 || target < rolled { Self::Developed } else { Self::Undeveloped }
+        if rolled >= 96 || target < rolled { Self::Developed } else { Self::Undeveloped }
     }
     pub fn display(self, language: Language) -> &'static str {
         match (self, language) {
@@ -228,8 +228,9 @@ pub fn roll_combined(target: (u8, u8), level: i8) -> (u8, (Difficulty, Difficult
     (rolled, (Difficulty::get(target.0, rolled), Difficulty::get(target.1, rolled)))
 }
 
-/// https://cthulhuwiki.chaosium.com/rules/sanity.html#bouts-of-madness-table
-/// Ja p.153
+/// <https://cthulhuwiki.chaosium.com/rules/sanity.html#bouts-of-madness-table>
+///
+/// [Rulebook](super#rulebook) p.153
 #[derive(Clone, Copy)]
 pub enum MadnessRealTime {
     Amnesia,
@@ -1106,5 +1107,14 @@ mod variant_tests {
             Mania::LIST[1..].iter().map(|v| v.display(Language::Ja)).collect();
         assert_eq!(phobias.len(), 100);
         assert_eq!(manias.len(), 100);
+    }
+
+    #[test]
+    fn a_skill_develops_above_its_value_and_from_96() {
+        let developed = |target, rolled| {
+            matches!(DevelopedOrUndeveloped::get(target, rolled), DevelopedOrUndeveloped::Developed)
+        };
+        assert_eq!((developed(50, 50), developed(50, 51)), (false, true));
+        assert_eq!((developed(99, 95), developed(99, 96), developed(99, 100)), (false, true, true));
     }
 }

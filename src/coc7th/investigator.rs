@@ -1,9 +1,4 @@
-use alloc::{
-    boxed::Box,
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{
     clone::Clone,
     cmp::{Eq, PartialEq},
@@ -14,15 +9,19 @@ use core::{
     primitive::{f64, i8, i16, i32, str, u8, u16, usize},
 };
 
-use arbitrary_int::{i10, traits::Integer, u9};
+use arbitrary_int::{i10, u9};
 
 use crate::{
     Input, Language, Output,
     bit::{self, Zero},
-    coc7th::{Dice, Kind, dice, page::MainSection},
-    host::dom::{Id, Tag},
-    object::Body,
+    coc7th::{Dice, Kind, dice},
+    host::{
+        Attribute, Command,
+        dom::{Id, Tag},
+    },
+    object::{Body, Created, Modified, Record},
     take,
+    time::{self, Format, Stamp, Unit},
 };
 
 pub const SKILL_COUNT: usize = 47;
@@ -87,6 +86,8 @@ impl Section {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Profile {
+    Created,
+    Modified,
     Name,
     Birthplace,
     Pronoun,
@@ -99,17 +100,23 @@ impl Profile {
     pub fn numbers(&self) -> &'static [u16] {
         const BASE: u16 = Section::Profile.number();
         match self {
-            Self::Name => &[BASE, BASE + 1],
-            Self::Birthplace => &[BASE + 2],
-            Self::Pronoun => &[BASE + 3],
-            Self::Occupation => &[BASE + 4, BASE + 5, BASE + 6],
-            Self::Residence => &[BASE + 7],
-            Self::Age => &[BASE + 8],
+            Self::Created => &[BASE],
+            Self::Modified => &[BASE + 1],
+            Self::Name => &[BASE + 2, BASE + 3],
+            Self::Birthplace => &[BASE + 4],
+            Self::Pronoun => &[BASE + 5],
+            Self::Occupation => &[BASE + 6, BASE + 7],
+            Self::Residence => &[BASE + 8],
+            Self::Age => &[BASE + 9],
         }
     }
 
     pub fn display(&self, language: Language) -> &'static str {
         match (self, language) {
+            (Self::Created, Language::En(_)) => "Created",
+            (Self::Created, Language::Ja) => "作成日",
+            (Self::Modified, Language::En(_)) => "Modified",
+            (Self::Modified, Language::Ja) => "更新日",
             (Self::Name, Language::En(_)) => "Name",
             (Self::Name, Language::Ja) => "名前",
             (Self::Birthplace, Language::En(_)) => "Birthplace",
@@ -126,13 +133,22 @@ impl Profile {
     }
 
     pub fn list() -> &'static [Self] {
-        &[Self::Name, Self::Birthplace, Self::Pronoun, Self::Occupation, Self::Residence, Self::Age]
+        &[
+            Self::Created,
+            Self::Modified,
+            Self::Name,
+            Self::Birthplace,
+            Self::Pronoun,
+            Self::Occupation,
+            Self::Residence,
+            Self::Age,
+        ]
     }
 }
 
+/// [Rulebook](super#rulebook) p.38
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OccupationKind {
-    // p.38
+pub enum Occupation {
     Activist = 1,
     Antiquarian,
     Artist,
@@ -164,158 +180,146 @@ pub enum OccupationKind {
     Custom,
 }
 
-impl OccupationKind {
+impl Occupation {
     pub fn detect(kind_id: u8) -> Self {
         match kind_id {
-            1 => OccupationKind::Activist,
-            2 => OccupationKind::Antiquarian,
-            3 => OccupationKind::Artist,
-            4 => OccupationKind::Athlete,
-            5 => OccupationKind::Author,
-            6 => OccupationKind::Clergy,
-            7 => OccupationKind::Criminal,
-            8 => OccupationKind::Dilettante,
-            9 => OccupationKind::Doctor,
-            10 => OccupationKind::Drifter,
-            11 => OccupationKind::Engineer,
-            12 => OccupationKind::Entertainer,
-            13 => OccupationKind::Farmer,
-            14 => OccupationKind::Hacker,
-            15 => OccupationKind::Journalist,
-            16 => OccupationKind::Lawyer,
-            17 => OccupationKind::Librarian,
-            18 => OccupationKind::MilitaryOfficer,
-            19 => OccupationKind::Missionary,
-            20 => OccupationKind::Musician,
-            21 => OccupationKind::Parapsychologist,
-            22 => OccupationKind::Pilot,
-            23 => OccupationKind::Police,
-            24 => OccupationKind::PoliceDetective,
-            25 => OccupationKind::PrivateInvestigator,
-            26 => OccupationKind::Professor,
-            27 => OccupationKind::Soldier,
-            28 => OccupationKind::TribeMember,
-            _ => OccupationKind::Custom,
+            1 => Self::Activist,
+            2 => Self::Antiquarian,
+            3 => Self::Artist,
+            4 => Self::Athlete,
+            5 => Self::Author,
+            6 => Self::Clergy,
+            7 => Self::Criminal,
+            8 => Self::Dilettante,
+            9 => Self::Doctor,
+            10 => Self::Drifter,
+            11 => Self::Engineer,
+            12 => Self::Entertainer,
+            13 => Self::Farmer,
+            14 => Self::Hacker,
+            15 => Self::Journalist,
+            16 => Self::Lawyer,
+            17 => Self::Librarian,
+            18 => Self::MilitaryOfficer,
+            19 => Self::Missionary,
+            20 => Self::Musician,
+            21 => Self::Parapsychologist,
+            22 => Self::Pilot,
+            23 => Self::Police,
+            24 => Self::PoliceDetective,
+            25 => Self::PrivateInvestigator,
+            26 => Self::Professor,
+            27 => Self::Soldier,
+            28 => Self::TribeMember,
+            _ => Self::Custom,
         }
     }
 
     pub fn id(&self) -> u8 {
         *self as u8
     }
-}
 
-pub struct Occupation;
-
-impl Occupation {
-    pub fn display(
-        kind: &OccupationKind,
-        custom_name: Option<&str>,
-        title: Option<&str>,
-        language: Language,
-    ) -> String {
-        let name = match (kind, language) {
-            (OccupationKind::Activist, Language::En(_)) => "Activist",
-            (OccupationKind::Activist, Language::Ja) => "活動家",
-            (OccupationKind::Antiquarian, Language::En(_)) => "Antiquarian",
-            (OccupationKind::Antiquarian, Language::Ja) => "古物研究家",
-            (OccupationKind::Artist, Language::En(_)) => "Artist",
-            (OccupationKind::Artist, Language::Ja) => "芸術家",
-            (OccupationKind::Athlete, Language::En(_)) => "Athlete",
-            (OccupationKind::Athlete, Language::Ja) => "スポーツ選手",
-            (OccupationKind::Author, Language::En(_)) => "Author",
-            (OccupationKind::Author, Language::Ja) => "作家",
-            (OccupationKind::Clergy, Language::En(_)) => "Clergy",
-            (OccupationKind::Clergy, Language::Ja) => "聖職者",
-            (OccupationKind::Criminal, Language::En(_)) => "Criminal",
-            (OccupationKind::Criminal, Language::Ja) => "犯罪者",
-            (OccupationKind::PoliceDetective, Language::En(_)) => "Police Detective",
-            (OccupationKind::PoliceDetective, Language::Ja) => "刑事",
-            (OccupationKind::Dilettante, Language::En(_)) => "Dilettante",
-            (OccupationKind::Dilettante, Language::Ja) => "ディレッタント",
-            (OccupationKind::Doctor, Language::En(_)) => "Doctor",
-            (OccupationKind::Doctor, Language::Ja) => "医師",
-            (OccupationKind::Drifter, Language::En(_)) => "Drifter",
-            (OccupationKind::Drifter, Language::Ja) => "放浪者",
-            (OccupationKind::Engineer, Language::En(_)) => "Engineer",
-            (OccupationKind::Engineer, Language::Ja) => "技術者",
-            (OccupationKind::Entertainer, Language::En(_)) => "Entertainer",
-            (OccupationKind::Entertainer, Language::Ja) => "エンターテイナー",
-            (OccupationKind::Farmer, Language::En(_)) => "Farmer",
-            (OccupationKind::Farmer, Language::Ja) => "農民",
-            (OccupationKind::Hacker, Language::En(_)) => "Hacker",
-            (OccupationKind::Hacker, Language::Ja) => "ハッカー",
-            (OccupationKind::Journalist, Language::En(_)) => "Journalist",
-            (OccupationKind::Journalist, Language::Ja) => "ジャーナリスト",
-            (OccupationKind::Lawyer, Language::En(_)) => "Lawyer",
-            (OccupationKind::Lawyer, Language::Ja) => "弁護士",
-            (OccupationKind::Librarian, Language::En(_)) => "Librarian",
-            (OccupationKind::Librarian, Language::Ja) => "司書",
-            (OccupationKind::MilitaryOfficer, Language::En(_)) => "Military Officer",
-            (OccupationKind::MilitaryOfficer, Language::Ja) => "士官",
-            (OccupationKind::Missionary, Language::En(_)) => "Missionary",
-            (OccupationKind::Missionary, Language::Ja) => "伝道者",
-            (OccupationKind::Musician, Language::En(_)) => "Musician",
-            (OccupationKind::Musician, Language::Ja) => "ミュージシャン",
-            (OccupationKind::Parapsychologist, Language::En(_)) => "Parapsychologist",
-            (OccupationKind::Parapsychologist, Language::Ja) => "超心理学者",
-            (OccupationKind::Pilot, Language::En(_)) => "Pilot",
-            (OccupationKind::Pilot, Language::Ja) => "パイロット",
-            (OccupationKind::Police, Language::En(_)) => "Police",
-            (OccupationKind::Police, Language::Ja) => "警察官",
-            (OccupationKind::PrivateInvestigator, Language::En(_)) => "Private Investigator",
-            (OccupationKind::PrivateInvestigator, Language::Ja) => "私立探偵",
-            (OccupationKind::Professor, Language::En(_)) => "Professor",
-            (OccupationKind::Professor, Language::Ja) => "教授",
-            (OccupationKind::Soldier, Language::En(_)) => "Soldier",
-            (OccupationKind::Soldier, Language::Ja) => "兵士",
-            (OccupationKind::TribeMember, Language::En(_)) => "Tribe Member",
-            (OccupationKind::TribeMember, Language::Ja) => "トライブ・メンバー",
-            (OccupationKind::Custom, _) => custom_name.unwrap_or(""),
-        };
-        match title {
-            Some(t) if !t.is_empty() => format!("{name} ({t})"),
-            _ => name.to_string(),
+    pub fn display(&self, language: Language) -> &'static str {
+        match (self, language) {
+            (Self::Activist, Language::En(_)) => "Activist",
+            (Self::Activist, Language::Ja) => "活動家",
+            (Self::Antiquarian, Language::En(_)) => "Antiquarian",
+            (Self::Antiquarian, Language::Ja) => "古物研究家",
+            (Self::Artist, Language::En(_)) => "Artist",
+            (Self::Artist, Language::Ja) => "芸術家",
+            (Self::Athlete, Language::En(_)) => "Athlete",
+            (Self::Athlete, Language::Ja) => "スポーツ選手",
+            (Self::Author, Language::En(_)) => "Author",
+            (Self::Author, Language::Ja) => "作家",
+            (Self::Clergy, Language::En(_)) => "Clergy",
+            (Self::Clergy, Language::Ja) => "聖職者",
+            (Self::Criminal, Language::En(_)) => "Criminal",
+            (Self::Criminal, Language::Ja) => "犯罪者",
+            (Self::PoliceDetective, Language::En(_)) => "Police Detective",
+            (Self::PoliceDetective, Language::Ja) => "刑事",
+            (Self::Dilettante, Language::En(_)) => "Dilettante",
+            (Self::Dilettante, Language::Ja) => "ディレッタント",
+            (Self::Doctor, Language::En(_)) => "Doctor",
+            (Self::Doctor, Language::Ja) => "医師",
+            (Self::Drifter, Language::En(_)) => "Drifter",
+            (Self::Drifter, Language::Ja) => "放浪者",
+            (Self::Engineer, Language::En(_)) => "Engineer",
+            (Self::Engineer, Language::Ja) => "技術者",
+            (Self::Entertainer, Language::En(_)) => "Entertainer",
+            (Self::Entertainer, Language::Ja) => "エンターテイナー",
+            (Self::Farmer, Language::En(_)) => "Farmer",
+            (Self::Farmer, Language::Ja) => "農民",
+            (Self::Hacker, Language::En(_)) => "Hacker",
+            (Self::Hacker, Language::Ja) => "ハッカー",
+            (Self::Journalist, Language::En(_)) => "Journalist",
+            (Self::Journalist, Language::Ja) => "ジャーナリスト",
+            (Self::Lawyer, Language::En(_)) => "Lawyer",
+            (Self::Lawyer, Language::Ja) => "弁護士",
+            (Self::Librarian, Language::En(_)) => "Librarian",
+            (Self::Librarian, Language::Ja) => "司書",
+            (Self::MilitaryOfficer, Language::En(_)) => "Military Officer",
+            (Self::MilitaryOfficer, Language::Ja) => "士官",
+            (Self::Missionary, Language::En(_)) => "Missionary",
+            (Self::Missionary, Language::Ja) => "伝道者",
+            (Self::Musician, Language::En(_)) => "Musician",
+            (Self::Musician, Language::Ja) => "ミュージシャン",
+            (Self::Parapsychologist, Language::En(_)) => "Parapsychologist",
+            (Self::Parapsychologist, Language::Ja) => "超心理学者",
+            (Self::Pilot, Language::En(_)) => "Pilot",
+            (Self::Pilot, Language::Ja) => "パイロット",
+            (Self::Police, Language::En(_)) => "Police",
+            (Self::Police, Language::Ja) => "警察官",
+            (Self::PrivateInvestigator, Language::En(_)) => "Private Investigator",
+            (Self::PrivateInvestigator, Language::Ja) => "私立探偵",
+            (Self::Professor, Language::En(_)) => "Professor",
+            (Self::Professor, Language::Ja) => "教授",
+            (Self::Soldier, Language::En(_)) => "Soldier",
+            (Self::Soldier, Language::Ja) => "兵士",
+            (Self::TribeMember, Language::En(_)) => "Tribe Member",
+            (Self::TribeMember, Language::Ja) => "トライブ・メンバー",
+            (Self::Custom, _) => "",
         }
     }
 
-    pub fn list() -> &'static [OccupationKind] {
+    pub fn list() -> &'static [Self] {
         &[
-            OccupationKind::Activist,
-            OccupationKind::Antiquarian,
-            OccupationKind::Artist,
-            OccupationKind::Athlete,
-            OccupationKind::Author,
-            OccupationKind::Clergy,
-            OccupationKind::Criminal,
-            OccupationKind::PoliceDetective,
-            OccupationKind::Dilettante,
-            OccupationKind::Doctor,
-            OccupationKind::Drifter,
-            OccupationKind::Engineer,
-            OccupationKind::Entertainer,
-            OccupationKind::Farmer,
-            OccupationKind::Hacker,
-            OccupationKind::Journalist,
-            OccupationKind::Lawyer,
-            OccupationKind::Librarian,
-            OccupationKind::MilitaryOfficer,
-            OccupationKind::Missionary,
-            OccupationKind::Musician,
-            OccupationKind::Parapsychologist,
-            OccupationKind::Pilot,
-            OccupationKind::Police,
-            OccupationKind::PrivateInvestigator,
-            OccupationKind::Professor,
-            OccupationKind::Soldier,
-            OccupationKind::TribeMember,
-            OccupationKind::Custom,
+            Self::Activist,
+            Self::Antiquarian,
+            Self::Artist,
+            Self::Athlete,
+            Self::Author,
+            Self::Clergy,
+            Self::Criminal,
+            Self::PoliceDetective,
+            Self::Dilettante,
+            Self::Doctor,
+            Self::Drifter,
+            Self::Engineer,
+            Self::Entertainer,
+            Self::Farmer,
+            Self::Hacker,
+            Self::Journalist,
+            Self::Lawyer,
+            Self::Librarian,
+            Self::MilitaryOfficer,
+            Self::Missionary,
+            Self::Musician,
+            Self::Parapsychologist,
+            Self::Pilot,
+            Self::Police,
+            Self::PrivateInvestigator,
+            Self::Professor,
+            Self::Soldier,
+            Self::TribeMember,
+            Self::Custom,
         ]
     }
 }
 
+/// [Rulebook](super#rulebook) p.28
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Characteristic {
-    // Characteristic {initial: u16, change: i16, modifier: i16} // p.28
+    // Characteristic {initial: u16, change: i16, modifier: i16}
     Strength = 1,
     Constitution,
     Size,
@@ -352,12 +356,13 @@ impl Characteristic {
         *self as usize - 1
     }
 
-    pub fn score(&self, investigator: &Investigator) -> Score {
-        investigator.characteristics[self.index()]
+    pub fn project(&self, investigator: &Investigator) -> [i32; 3] {
+        let (initial, change, modifier) = investigator.characteristics[self.index()];
+        [initial.into(), change.into(), modifier.into()]
     }
 
     pub fn sum(&self, investigator: &Investigator) -> i32 {
-        self.score(investigator).sum()
+        self.project(investigator).iter().sum()
     }
 
     pub fn target(&self, investigator: &Investigator) -> (i32, i32, i32) {
@@ -385,41 +390,6 @@ impl Characteristic {
             }
             _ => dice::roll(&[(3, 6, 0)]) as u16 * 5,
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Score {
-    pub initial:  u16,
-    pub change:   i16,
-    pub modifier: i16,
-}
-
-impl Zero for Score {
-    const ZERO: Self = Self { initial: 0, change: 0, modifier: 0 };
-}
-
-impl Score {
-    pub fn sum(&self) -> i32 {
-        (self.initial as i32 + self.change as i32 + self.modifier as i32).max(1)
-    }
-}
-
-impl Input<'_> for Score {
-    fn decode(input: &mut &[u8]) -> Option<Self> {
-        Some(Self {
-            initial:  u16::decode(input)?,
-            change:   i16::decode(input)?,
-            modifier: i16::decode(input)?,
-        })
-    }
-}
-
-impl Output for Score {
-    fn encode(&self, output: &mut Vec<u8>) {
-        self.initial.encode(output);
-        self.change.encode(output);
-        self.modifier.encode(output);
     }
 }
 
@@ -469,7 +439,7 @@ impl HitPoints {
     pub fn derive(investigator: &Investigator) -> u8 {
         let constitution = Characteristic::Constitution.sum(investigator);
         let size = Characteristic::Size.sum(investigator);
-        ((constitution + size) / 10) as u8
+        ((constitution + size) / 10).max(0) as u8
     }
 }
 
@@ -477,7 +447,7 @@ pub struct MagicPoints;
 
 impl MagicPoints {
     pub fn derive(investigator: &Investigator) -> u8 {
-        (Characteristic::Power.sum(investigator) / 5) as u8
+        (Characteristic::Power.sum(investigator) / 5).max(0) as u8
     }
 }
 
@@ -493,7 +463,8 @@ pub struct Sanity;
 
 impl Sanity {
     pub fn derive(investigator: &Investigator) -> u8 {
-        Characteristic::Power.score(investigator).initial as u8
+        let [initial, ..] = Characteristic::Power.project(investigator);
+        initial as u8
     }
 }
 
@@ -504,7 +475,7 @@ impl Build {
         let strength = Characteristic::Strength.sum(investigator);
         let size = Characteristic::Size.sum(investigator);
         match strength + size {
-            2..=64 => -2,
+            ..=64 => -2,
             65..=84 => -1,
             85..=124 => 0,
             125..=164 => 1,
@@ -521,13 +492,9 @@ impl Build {
 pub struct DamageBonus;
 
 impl DamageBonus {
-    pub fn display(investigator: &Investigator) -> String {
-        dice::display(&[Self::derive(investigator)])
-    }
-
-    pub fn derive(investigator: &Investigator) -> Dice {
-        match investigator.build {
-            i8::MIN..=-2 => (0, 0, -2),
+    pub fn derive(build: i32) -> Dice {
+        match build {
+            ..=-2 => (0, 0, -2),
             -1 => (0, 0, -1),
             0 => (0, 0, 0),
             1 => (1, 4, 0),
@@ -536,7 +503,7 @@ impl DamageBonus {
             4 => (3, 6, 0),
             5 => (4, 6, 0),
             6 => (5, 6, 0),
-            n => (n - 2, 6, 0),
+            n => ((n - 2) as i8, 6, 0),
         }
     }
 }
@@ -584,26 +551,27 @@ impl OccupationSkillPoints {
         }
     }
 
-    pub fn derive(investigator: &Investigator) -> (u16, u16) {
+    pub fn derive(investigator: &Investigator) -> (i32, i32) {
         let Some((c1, c2)) = investigator.occupation_skill_points else {
             return (0, 0);
         };
-        let used = 0u16;
-        let (c1, c2) = (c1.score(investigator), c2.score(investigator));
-        let total =
-            (c1.initial as i32 + c1.modifier as i32 + c2.initial as i32 + c2.modifier as i32) * 2;
-        (used, total.max(0) as u16)
+        let total = [c1, c2]
+            .iter()
+            .map(|characteristic| {
+                let [initial, _, modifier] = characteristic.project(investigator);
+                (initial + modifier) * 2
+            })
+            .sum();
+        (0, total)
     }
 }
 
 pub struct InterestSkillPoints;
 
 impl InterestSkillPoints {
-    pub fn derive(investigator: &Investigator) -> (u16, u16) {
-        let used = 0u16;
-        let score = Characteristic::Intelligence.score(investigator);
-        let total = ((score.initial as i32 + score.modifier as i32) * 2).max(0) as u16;
-        (used, total)
+    pub fn derive(investigator: &Investigator) -> (i32, i32) {
+        let [initial, _, modifier] = Characteristic::Intelligence.project(investigator);
+        (0, (initial + modifier) * 2)
     }
 }
 
@@ -711,7 +679,7 @@ impl Skill {
         ]
     }
 
-    pub const fn row(&self) -> u16 {
+    pub const fn number(&self) -> u16 {
         const BASE: u16 = Section::Skill.number();
         match self {
             Self::Accounting => BASE + 1, // 1 slot (minimum)
@@ -919,61 +887,23 @@ bit::field! {
 }
 
 bit::composite! {
-    struct SkillValue { OccupationPoints, InterestPoints, Change, Modifier }
+    pub struct SkillValue { OccupationPoints, InterestPoints, Change, Modifier }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Points {
-    pub occupation: u16,
-    pub interest:   u16,
-    pub change:     i16,
-    pub modifier:   i16,
-}
-
-impl Zero for Points {
-    const ZERO: Self = Self { occupation: 0, interest: 0, change: 0, modifier: 0 };
-}
-
-impl Points {
-    pub fn sum(&self, base: u16) -> i32 {
-        base as i32
-            + self.occupation as i32
-            + self.interest as i32
-            + self.change as i32
-            + self.modifier as i32
-    }
-
-    pub fn tuple(&self) -> (u16, u16, i16, i16) {
-        (self.occupation, self.interest, self.change, self.modifier)
-    }
-}
-
-impl From<(u16, u16, i16, i16)> for Points {
-    fn from((occupation, interest, change, modifier): (u16, u16, i16, i16)) -> Self {
-        Self { occupation, interest, change, modifier }
-    }
-}
-
-impl Input<'_> for Points {
+impl Input<'_> for SkillValue {
     fn decode(input: &mut &[u8]) -> Option<Self> {
-        let value = SkillValue::from_le_bytes(take(input, SkillValue::BYTES)?.try_into().ok()?);
-        Some(Self {
-            occupation: value.get::<OccupationPoints>().0.value(),
-            interest:   value.get::<InterestPoints>().0.value(),
-            change:     value.get::<Change>().0.value(),
-            modifier:   value.get::<Modifier>().0.value(),
-        })
+        Some(Self::from_le_bytes(take(input, Self::BYTES)?.try_into().ok()?))
     }
 }
 
-impl Output for Points {
-    fn encode(&self, output: &mut Vec<u8>) {
-        let mut value = SkillValue::ZERO;
-        value.set(OccupationPoints(u9::masked_new(self.occupation)));
-        value.set(InterestPoints(u9::masked_new(self.interest)));
-        value.set(Change(i10::masked_new(self.change)));
-        value.set(Modifier(i10::masked_new(self.modifier)));
-        value.encode(output);
+impl Input<'_, serde_json::Value> for SkillValue {
+    fn decode(input: &mut &[serde_json::Value]) -> Option<Self> {
+        let mut value = Self::ZERO;
+        value.set(OccupationPoints(u9::decode(input)?));
+        value.set(InterestPoints(u9::decode(input)?));
+        value.set(Change(i10::decode(input)?));
+        value.set(Modifier(i10::decode(input)?));
+        Some(value)
     }
 }
 
@@ -1119,7 +1049,13 @@ pub struct Specialization {
     pub specialty: Specialty,
     pub name:      String,
     pub base:      u8,
-    pub points:    Points,
+    pub points:    SkillValue,
+}
+
+impl Specialization {
+    pub fn display(&self, language: Language) -> &str {
+        if self.specialty.known() { self.specialty.display(language) } else { &self.name }
+    }
 }
 
 impl Input<'_> for Specialization {
@@ -1128,7 +1064,7 @@ impl Input<'_> for Specialization {
             specialty: Specialty::decode(input)?,
             name:      String::decode(input)?,
             base:      u8::decode(input)?,
-            points:    Points::decode(input)?,
+            points:    SkillValue::decode(input)?,
         })
     }
 }
@@ -1169,14 +1105,14 @@ impl Output for Memo {
 pub struct Investigator {
     pub name:                    String,
     pub pronunciation:           String,
-    pub occupation:              OccupationKind,
+    pub occupation:              Occupation,
     pub occupation_name:         String,
     pub title:                   String,
     pub birthplace:              String,
     pub pronoun:                 String,
     pub residence:               String,
     pub age:                     u16,
-    pub characteristics:         [Score; 8],
+    pub characteristics:         [(u16, i16, i16); 8],
     pub hit_points:              u8,
     pub magic_points:            u8,
     pub luck:                    u8,
@@ -1184,7 +1120,7 @@ pub struct Investigator {
     pub build:                   i8,
     pub move_rate:               u8,
     pub occupation_skill_points: Option<(Characteristic, Characteristic)>,
-    pub skills:                  [Points; SKILL_COUNT],
+    pub skills:                  [SkillValue; SKILL_COUNT],
     pub specializations:         Vec<Specialization>,
     pub key_connection:          Option<Backstory>,
     pub backstory:               [String; BACKSTORY_COUNT],
@@ -1195,14 +1131,14 @@ impl Zero for Investigator {
     const ZERO: Self = Self {
         name:                    String::new(),
         pronunciation:           String::new(),
-        occupation:              OccupationKind::Custom,
+        occupation:              Occupation::Custom,
         occupation_name:         String::new(),
         title:                   String::new(),
         birthplace:              String::new(),
         pronoun:                 String::new(),
         residence:               String::new(),
         age:                     0,
-        characteristics:         [Score::ZERO; 8],
+        characteristics:         [(0, 0, 0); 8],
         hit_points:              0,
         magic_points:            0,
         luck:                    0,
@@ -1210,39 +1146,12 @@ impl Zero for Investigator {
         build:                   0,
         move_rate:               0,
         occupation_skill_points: None,
-        skills:                  [Points::ZERO; SKILL_COUNT],
+        skills:                  [SkillValue::ZERO; SKILL_COUNT],
         specializations:         Vec::new(),
         key_connection:          None,
         backstory:               [const { String::new() }; BACKSTORY_COUNT],
         memos:                   Vec::new(),
     };
-}
-
-impl Investigator {
-    pub fn points(&self, skill: &Skill) -> Points {
-        self.skills[skill.index()]
-    }
-
-    pub fn points_mut(&mut self, skill: &Skill) -> &mut Points {
-        &mut self.skills[skill.index()]
-    }
-
-    pub fn known_specialization(&self, skill: &Skill) -> Option<&Specialization> {
-        self.specializations.iter().find(|s| {
-            s.specialty.skill() == *skill && s.specialty.known() && s.points != Points::ZERO
-        })
-    }
-
-    pub fn custom_specialization(&self, skill: &Skill, index: usize) -> Option<&Specialization> {
-        self.specializations
-            .iter()
-            .filter(|s| s.specialty.skill() == *skill && !s.specialty.known())
-            .nth(index)
-    }
-
-    pub fn text(&self, entry: &Backstory) -> &str {
-        entry.index().map_or("", |index| self.backstory[index].as_str())
-    }
 }
 
 impl Body for Investigator {
@@ -1255,7 +1164,7 @@ impl Input<'_> for Investigator {
         let mut investigator = Self {
             name: String::decode(input)?,
             pronunciation: String::decode(input)?,
-            occupation: OccupationKind::detect(u8::decode(input)?),
+            occupation: Occupation::detect(u8::decode(input)?),
             occupation_name: String::decode(input)?,
             title: String::decode(input)?,
             birthplace: String::decode(input)?,
@@ -1264,8 +1173,8 @@ impl Input<'_> for Investigator {
             age: u16::decode(input)?,
             ..Self::ZERO
         };
-        for score in &mut investigator.characteristics {
-            *score = Score::decode(input)?;
+        for characteristic in &mut investigator.characteristics {
+            *characteristic = Input::decode(input)?;
         }
         investigator.hit_points = u8::decode(input)?;
         investigator.magic_points = u8::decode(input)?;
@@ -1282,7 +1191,7 @@ impl Input<'_> for Investigator {
             )),
         };
         for points in &mut investigator.skills {
-            *points = Points::decode(input)?;
+            *points = SkillValue::decode(input)?;
         }
         investigator.specializations = Vec::decode(input)?;
         investigator.key_connection = match u8::decode(input)? {
@@ -1308,8 +1217,8 @@ impl Output for Investigator {
         self.pronoun.encode(output);
         self.residence.encode(output);
         self.age.encode(output);
-        for score in &self.characteristics {
-            score.encode(output);
+        for characteristic in &self.characteristics {
+            characteristic.encode(output);
         }
         self.hit_points.encode(output);
         self.magic_points.encode(output);
@@ -2115,7 +2024,7 @@ impl Weapon {
     }
 }
 
-// p.108
+/// [Rulebook](super#rulebook) p.108
 pub enum Armor {
     ThickLeatherJacket, // Thick Leather Jacket    1pt
     WwiHelmet,          // WWI Helmet              2pt
@@ -2268,7 +2177,6 @@ impl Backstory {
     }
 }
 
-const MANAGEMENT_SECTION: u16 = 1;
 pub const WEAPON_ROWS: u16 = 4;
 pub const WEAPON_COLUMNS: u16 = 8;
 pub const ARMOR_ROWS: u16 = 2;
@@ -2278,65 +2186,250 @@ pub const EQUIPMENT_DETAILS: u16 = 3;
 const EQUIPMENT_LIST: u16 = 1;
 const WEALTH_LIST: u16 = 2;
 
-pub fn sheet(part: u16) -> Vec<(Tag, u16)> {
-    Vec::from([
-        (Tag::Main, 0),
-        (Tag::Section, MainSection::Sheet.number().into()),
-        (Tag::Section, part),
-    ])
+fn sheet<const SECTION_NUMBER: u16>(part: u16) -> Vec<(Tag, u16)> {
+    Vec::from([(Tag::Main, 0), (Tag::Section, SECTION_NUMBER), (Tag::Section, part)])
 }
 
-pub fn join(mut path: Vec<(Tag, u16)>, tail: &[(Tag, u16)]) -> Id {
+fn join(mut path: Vec<(Tag, u16)>, tail: &[(Tag, u16)]) -> Id {
     path.extend_from_slice(tail);
     Id::new(&path)
 }
 
-fn entry(part: u16, tag: Tag, id: u16, tail: &[(Tag, u16)]) -> Id {
-    let mut path = sheet(part);
+fn entry<const SECTION_NUMBER: u16>(part: u16, tag: Tag, id: u16, tail: &[(Tag, u16)]) -> Id {
+    let mut path = sheet::<SECTION_NUMBER>(part);
     path.extend([(Tag::Dl, 0), (tag, id)]);
     join(path, tail)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Management {
-    Created,
-    Modified,
+fn head<const SECTION_NUMBER: u16>(section: Section, table: u16, column: u16) -> Id {
+    join(
+        sheet::<SECTION_NUMBER>(section.number()),
+        &[(Tag::Table, table), (Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, column)],
+    )
 }
 
-impl Management {
-    pub const fn number(&self) -> u16 {
-        match self {
-            Self::Created => 1,
-            Self::Modified => 2,
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Label {
+    InvestigatorSheet,
+    Pronunciation,
+    Title,
+    Initial,
+    Change,
+    Modifier,
+    Sum,
+    Specialization,
+    BasePercent,
+    OccupationPoints,
+    InterestPoints,
+    Name,
+    Damage,
+    UsesPerRound,
+    Range,
+    Ammunition,
+    Malfunction,
+    ArmorPoints,
+    Notes,
+}
 
-    pub fn from_number(number: u16) -> Option<Self> {
-        Self::list().iter().find(|m| m.number() == number).copied()
-    }
-
-    pub fn list() -> &'static [Self] {
-        &[Self::Created, Self::Modified]
-    }
-
+impl Label {
     pub fn display(&self, language: Language) -> &'static str {
         match (self, language) {
-            (Self::Created, Language::En(_)) => "Created",
-            (Self::Created, Language::Ja) => "作成日",
-            (Self::Modified, Language::En(_)) => "Modified",
-            (Self::Modified, Language::Ja) => "更新日",
+            (Self::InvestigatorSheet, Language::En(_)) => "Investigator Sheet",
+            (Self::InvestigatorSheet, Language::Ja) => "探索者シート",
+            (Self::Pronunciation, Language::En(_)) => "Pronunciation",
+            (Self::Pronunciation, Language::Ja) => "読み",
+            (Self::Title, Language::En(_)) => "Title",
+            (Self::Title, Language::Ja) => "肩書",
+            (Self::Initial, Language::En(_)) => "Initial",
+            (Self::Initial, Language::Ja) => "初期値",
+            (Self::Change, Language::En(_)) => "Change",
+            (Self::Change, Language::Ja) => "変動値",
+            (Self::Modifier, Language::En(_)) => "Modifier",
+            (Self::Modifier, Language::Ja) => "修正値",
+            (Self::Sum, Language::En(_)) => "Sum",
+            (Self::Sum, Language::Ja) => "合計",
+            (Self::Specialization, Language::En(_)) => "Specialization",
+            (Self::Specialization, Language::Ja) => "専門分野",
+            (Self::BasePercent, Language::En(_)) => "Base",
+            (Self::BasePercent, Language::Ja) => "基本値",
+            (Self::OccupationPoints, Language::En(_)) => "Occupation",
+            (Self::OccupationPoints, Language::Ja) => "職業PT",
+            (Self::InterestPoints, Language::En(_)) => "Interest",
+            (Self::InterestPoints, Language::Ja) => "興味PT",
+            (Self::Name, Language::En(_)) => "Name",
+            (Self::Name, Language::Ja) => "名称",
+            (Self::Damage, Language::En(_)) => "Damage",
+            (Self::Damage, Language::Ja) => "ダメージ",
+            (Self::UsesPerRound, Language::En(_)) => "Uses per Round",
+            (Self::UsesPerRound, Language::Ja) => "回数",
+            (Self::Range, Language::En(_)) => "Range",
+            (Self::Range, Language::Ja) => "射程",
+            (Self::Ammunition, Language::En(_)) => "Ammo",
+            (Self::Ammunition, Language::Ja) => "装弾数",
+            (Self::Malfunction, Language::En(_)) => "Malf.",
+            (Self::Malfunction, Language::Ja) => "故障",
+            (Self::ArmorPoints, Language::En(_)) => "Armor Points",
+            (Self::ArmorPoints, Language::Ja) => "装甲値",
+            (Self::Notes, Language::En(_)) => "Notes",
+            (Self::Notes, Language::Ja) => "備考",
         }
     }
 
-    pub fn section() -> Id {
-        Id::new(&sheet(MANAGEMENT_SECTION))
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
+        const CHARACTERISTIC: Section = Section::Characteristic;
+        const SKILL: Section = Section::Skill;
+        const POSSESSION: Section = Section::Possession;
+        const PROFILE: u16 = Section::Profile.number();
+        let (entry, head) = (entry::<SECTION_NUMBER>, head::<SECTION_NUMBER>);
+        match self {
+            Self::InvestigatorSheet => {
+                vec![Id::new(&[(Tag::Main, 0), (Tag::Section, SECTION_NUMBER), (Tag::H2, 0)])]
+            }
+            Self::Pronunciation => vec![entry(PROFILE, Tag::Dt, Profile::Name.numbers()[1], &[])],
+            Self::Title => vec![entry(PROFILE, Tag::Dt, Profile::Occupation.numbers()[1], &[])],
+            Self::Initial => vec![head(CHARACTERISTIC, 0, 2)],
+            Self::Change => vec![head(CHARACTERISTIC, 0, 3), head(SKILL, 0, 6)],
+            Self::Modifier => vec![head(CHARACTERISTIC, 0, 4), head(SKILL, 0, 7)],
+            Self::Sum => vec![head(CHARACTERISTIC, 0, 5), head(SKILL, 0, 8)],
+            Self::Specialization => vec![head(SKILL, 0, 2)],
+            Self::BasePercent => vec![head(SKILL, 0, 3)],
+            Self::OccupationPoints => vec![head(SKILL, 0, 4)],
+            Self::InterestPoints => vec![head(SKILL, 0, 5)],
+            Self::Name => vec![head(POSSESSION, 1, 1), head(POSSESSION, 2, 1)],
+            Self::Damage => vec![head(POSSESSION, 1, 4)],
+            Self::UsesPerRound => vec![head(POSSESSION, 1, 5)],
+            Self::Range => vec![head(POSSESSION, 1, 6)],
+            Self::Ammunition => vec![head(POSSESSION, 1, 7)],
+            Self::Malfunction => vec![head(POSSESSION, 1, 8)],
+            Self::ArmorPoints => vec![head(POSSESSION, 2, 3)],
+            Self::Notes => vec![head(POSSESSION, 2, 4)],
+        }
     }
 
-    pub fn dom(&self) -> [Id; 2] {
-        [
-            entry(MANAGEMENT_SECTION, Tag::Dt, self.number(), &[]),
-            entry(MANAGEMENT_SECTION, Tag::Dd, self.number(), &[]),
+    pub fn list() -> &'static [Label] {
+        &[
+            Self::InvestigatorSheet,
+            Self::Pronunciation,
+            Self::Title,
+            Self::Initial,
+            Self::Change,
+            Self::Modifier,
+            Self::Sum,
+            Self::Specialization,
+            Self::BasePercent,
+            Self::OccupationPoints,
+            Self::InterestPoints,
+            Self::Name,
+            Self::Damage,
+            Self::UsesPerRound,
+            Self::Range,
+            Self::Ammunition,
+            Self::Malfunction,
+            Self::ArmorPoints,
+            Self::Notes,
         ]
+    }
+}
+
+impl Investigator {
+    pub fn draw_option<const DIV_NUMBER: u16>(n: u16, record: Option<&Record<Self>>) -> Command {
+        Command::SetText {
+            id:    Id::new(&[(Tag::Header, 0), (Tag::Div, DIV_NUMBER), (Tag::Button, n)]),
+            value: record.map(|record| record.name.clone()).unwrap_or_default(),
+        }
+    }
+
+    pub fn draw<const BUTTON_NUMBER: u16, const SECTION_NUMBER: u16>(
+        record: &Record<Self>,
+        language: Language,
+    ) -> Vec<Command> {
+        let button = Id::new(&[(Tag::Header, 0), (Tag::Button, BUTTON_NUMBER)]);
+        let name = Command::SetText { id: button, value: record.name.clone() };
+        let mut commands: Vec<Command> = once(name)
+            .chain(
+                Profile::list()
+                    .iter()
+                    .flat_map(|field| field.draw::<SECTION_NUMBER>(record, language)),
+            )
+            .chain(Characteristic::list().iter().flat_map(|c| c.draw::<SECTION_NUMBER>(record)))
+            .chain(SecondaryAttribute::list().iter().map(|a| a.draw::<SECTION_NUMBER>(record)))
+            .collect();
+        commands.extend(
+            Skill::list()
+                .iter()
+                .filter(|skill| **skill != Skill::Custom)
+                .flat_map(|skill| skill.draw::<SECTION_NUMBER>(record, language)),
+        );
+        commands.extend(
+            Backstory::list().iter().flat_map(|entry| entry.draw::<SECTION_NUMBER>(record)),
+        );
+        commands
+            .extend((0..MEMO_SLOTS).flat_map(|slot| Memo::draw::<SECTION_NUMBER>(slot, record)));
+        commands
+    }
+
+    pub fn draw_label<const SECTION_NUMBER: u16>(language: Language) -> Vec<Command> {
+        let mut labels: Vec<(Id, &'static str)> = Label::list()
+            .iter()
+            .flat_map(|label| {
+                label.dom::<SECTION_NUMBER>().into_iter().map(|id| (id, label.display(language)))
+            })
+            .collect();
+        labels.extend([
+            (head::<SECTION_NUMBER>(Section::Skill, 0, 1), Section::Skill.display(language)),
+            (
+                head::<SECTION_NUMBER>(Section::Possession, 1, 2),
+                Possession::Weapon.display(language),
+            ),
+            (head::<SECTION_NUMBER>(Section::Possession, 1, 3), Section::Skill.display(language)),
+            (
+                head::<SECTION_NUMBER>(Section::Possession, 2, 2),
+                Possession::Armor.display(language),
+            ),
+        ]);
+        labels.extend(
+            Section::list()
+                .iter()
+                .map(|s| (s.dom::<SECTION_NUMBER>()[0].clone(), s.display(language))),
+        );
+        labels.extend(
+            Profile::list()
+                .iter()
+                .map(|p| (p.dom::<SECTION_NUMBER>()[0].clone(), p.display(language))),
+        );
+        labels.extend(
+            Characteristic::list()
+                .iter()
+                .map(|c| (c.dom::<SECTION_NUMBER>()[0].clone(), c.display(language))),
+        );
+        labels.extend(
+            SecondaryAttribute::list()
+                .iter()
+                .map(|a| (a.dom::<SECTION_NUMBER>()[0].clone(), a.display(language))),
+        );
+        labels.extend(
+            Possession::list()
+                .iter()
+                .map(|p| (p.dom::<SECTION_NUMBER>()[0].clone(), p.display(language))),
+        );
+        labels.extend(
+            WealthField::list()
+                .iter()
+                .map(|w| (w.dom::<SECTION_NUMBER>()[0].clone(), w.display(language))),
+        );
+        labels.extend(
+            Backstory::list()
+                .iter()
+                .map(|b| (b.dom::<SECTION_NUMBER>()[0].clone(), b.display(language))),
+        );
+        let mut commands: Vec<Command> = labels
+            .into_iter()
+            .map(|(id, label)| Command::SetText { id, value: String::from(label) })
+            .collect();
+        commands.extend(
+            Skill::list().iter().flat_map(|skill| skill.draw_label::<SECTION_NUMBER>(language)),
+        );
+        commands
     }
 }
 
@@ -2345,8 +2438,11 @@ impl Section {
         Self::list().iter().find(|part| part.number() == number).copied()
     }
 
-    pub fn dom(&self) -> [Id; 2] {
-        [join(sheet(self.number()), &[(Tag::H3, 0)]), Id::new(&sheet(self.number()))]
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
+        [
+            join(sheet::<SECTION_NUMBER>(self.number()), &[(Tag::H3, 0)]),
+            Id::new(&sheet::<SECTION_NUMBER>(self.number())),
+        ]
     }
 }
 
@@ -2359,28 +2455,107 @@ impl Profile {
         Self::list().iter().find(|field| field.numbers().contains(&number)).copied()
     }
 
-    pub fn dom(&self) -> Vec<Id> {
+    pub fn editable(&self) -> bool {
+        !matches!(self, Self::Created | Self::Modified)
+    }
+
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
         const PART: u16 = Section::Profile.number();
-        let input = |id| entry(PART, Tag::Dd, id, &[(Tag::Input, 0)]);
+        let input = |id| entry::<SECTION_NUMBER>(PART, Tag::Dd, id, &[(Tag::Input, 0)]);
         let ids = self.numbers();
-        let mut dom = Vec::from([entry(PART, Tag::Dt, ids[0], &[])]);
+        let mut dom = Vec::from([entry::<SECTION_NUMBER>(PART, Tag::Dt, ids[0], &[])]);
         match self {
+            Self::Created | Self::Modified => {
+                dom.push(entry::<SECTION_NUMBER>(PART, Tag::Dd, ids[0], &[]))
+            }
             Self::Name => dom.extend([input(ids[0]), input(ids[1])]),
-            Self::Occupation => dom.extend([input(ids[0]), input(ids[2])]),
+            Self::Occupation => dom.extend([input(ids[0]), input(ids[1])]),
             Self::Age => dom.extend([
-                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Input, 0)]),
-                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Button, 1)]),
-                entry(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Button, 2)]),
+                entry::<SECTION_NUMBER>(PART, Tag::Dd, ids[0], &[(Tag::Label, 0), (Tag::Input, 0)]),
+                entry::<SECTION_NUMBER>(
+                    PART,
+                    Tag::Dd,
+                    ids[0],
+                    &[(Tag::Label, 0), (Tag::Button, 1)],
+                ),
+                entry::<SECTION_NUMBER>(
+                    PART,
+                    Tag::Dd,
+                    ids[0],
+                    &[(Tag::Label, 0), (Tag::Button, 2)],
+                ),
             ]),
             _ => dom.push(input(ids[0])),
         }
         dom
     }
+
+    pub fn project(record: &Record<Investigator>) -> ([Stamp; 2], Occupation, [&str; 7], u16) {
+        (
+            [record.head.get::<Created>().0, record.head.get::<Modified>().0],
+            record.occupation,
+            [
+                &record.name,
+                &record.pronunciation,
+                &record.occupation_name,
+                &record.title,
+                &record.birthplace,
+                &record.pronoun,
+                &record.residence,
+            ],
+            record.age,
+        )
+    }
+
+    pub fn draw<const SECTION_NUMBER: u16>(
+        &self,
+        record: &Record<Investigator>,
+        language: Language,
+    ) -> Vec<Command> {
+        let (
+            [created, modified],
+            occupation,
+            [name, pronunciation, occupation_name, title, birthplace, pronoun, residence],
+            age,
+        ) = Self::project(record);
+        let date = |stamp| match stamp {
+            Stamp::ZERO => String::new(),
+            stamp => time::display(stamp, language, (Unit::Year, Unit::Day), Format::Iso),
+        };
+        let values = match self {
+            Self::Created => vec![date(created)],
+            Self::Modified => vec![date(modified)],
+            Self::Name => vec![String::from(name), String::from(pronunciation)],
+            Self::Birthplace => vec![String::from(birthplace)],
+            Self::Pronoun => vec![String::from(pronoun)],
+            Self::Occupation => {
+                let occupation = match occupation {
+                    Occupation::Custom => occupation_name,
+                    occupation => occupation.display(language),
+                };
+                vec![String::from(occupation), String::from(title)]
+            }
+            Self::Residence => vec![String::from(residence)],
+            Self::Age => vec![format!("{age}")],
+        };
+        self.dom::<SECTION_NUMBER>()
+            .into_iter()
+            .skip(1)
+            .zip(values)
+            .map(|(id, value)| {
+                if self.editable() {
+                    Command::SetValue { id, value }
+                } else {
+                    Command::SetText { id, value }
+                }
+            })
+            .collect()
+    }
 }
 
 impl Characteristic {
-    pub fn dom(&self) -> [Id; 5] {
-        let mut path = sheet(Section::Characteristic.number());
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 5] {
+        let mut path = sheet::<SECTION_NUMBER>(Section::Characteristic.number());
         path.extend([(Tag::Table, 0), (Tag::Tbody, 0), (Tag::Tr, self.number())]);
         let cell = |column, input: bool| {
             let mut tail = Vec::from([(Tag::Td, column)]);
@@ -2395,6 +2570,18 @@ impl Characteristic {
             cell(2, true),
             cell(3, true),
             cell(4, false),
+        ]
+    }
+
+    pub fn draw<const SECTION_NUMBER: u16>(&self, investigator: &Investigator) -> [Command; 4] {
+        let [_, initial, change, modifier, sum] = self.dom::<SECTION_NUMBER>();
+        let numbers = self.project(investigator).map(|number| format!("{number}"));
+        let [initial_value, change_value, modifier_value] = numbers;
+        [
+            Command::SetValue { id: initial, value: initial_value },
+            Command::SetValue { id: change, value: change_value },
+            Command::SetValue { id: modifier, value: modifier_value },
+            Command::SetText { id: sum, value: format!("{}", self.sum(investigator)) },
         ]
     }
 }
@@ -2422,47 +2609,82 @@ impl SecondaryAttribute {
         matches!(self, Self::Luck | Self::Sanity)
     }
 
-    pub fn dom(&self) -> [Id; 2] {
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
         const PART: u16 = Section::SecondaryAttribute.number();
         let tail: &[(Tag, u16)] = if self.editable() { &[(Tag::Input, 0)] } else { &[] };
-        [entry(PART, Tag::Dt, self.number(), &[]), entry(PART, Tag::Dd, self.number(), tail)]
+        [
+            entry::<SECTION_NUMBER>(PART, Tag::Dt, self.number(), &[]),
+            entry::<SECTION_NUMBER>(PART, Tag::Dd, self.number(), tail),
+        ]
+    }
+
+    pub fn project(&self, investigator: &Investigator) -> i32 {
+        match self {
+            Self::HitPoints => investigator.hit_points.into(),
+            Self::MagicPoints => investigator.magic_points.into(),
+            Self::Luck => investigator.luck.into(),
+            Self::Sanity => investigator.sanity.into(),
+            Self::Build | Self::DamageBonus => investigator.build.into(),
+            Self::MoveRate => investigator.move_rate.into(),
+            Self::OccupationSkillPoints => OccupationSkillPoints::derive(investigator).1,
+            Self::InterestSkillPoints => InterestSkillPoints::derive(investigator).1,
+        }
+    }
+
+    pub fn draw<const SECTION_NUMBER: u16>(&self, investigator: &Investigator) -> Command {
+        let [_, id] = self.dom::<SECTION_NUMBER>();
+        let number = self.project(investigator);
+        let value = match self {
+            Self::DamageBonus => dice::display(&[DamageBonus::derive(number)]),
+            _ => format!("{number}"),
+        };
+        if self.editable() {
+            Command::SetValue { id, value }
+        } else {
+            Command::SetText { id, value }
+        }
     }
 }
 
-pub struct SkillCells {
-    pub name:           Id,
-    pub specialization: Id,
-    pub base:           Id,
-    pub occupation:     Id,
-    pub interest:       Id,
-    pub change:         Id,
-    pub modifier:       Id,
-    pub sum:            Id,
+enum SpecializationCell {
+    Input(Id),
+    Hidden(Id),
+}
+
+struct SkillCells {
+    name:           Id,
+    specialization: SpecializationCell,
+    base:           Id,
+    occupation:     Id,
+    interest:       Id,
+    change:         Id,
+    modifier:       Id,
+    sum:            Id,
 }
 
 impl Skill {
     pub fn free_row(&self) -> Option<u16> {
         match self {
-            Self::ArtAndCraft => Some(self.row() + ArtAndCraft::Custom.number()),
-            Self::Fighting => Some(self.row() + Fighting::Custom.number()),
-            Self::Firearms => Some(self.row() + Firearms::Custom.number()),
-            Self::LanguageOther => Some(self.row() + 1),
-            Self::Pilot => Some(self.row() + Pilot::Custom.number()),
-            Self::Science => Some(self.row() + Science::Custom.number()),
-            Self::Survival => Some(self.row() + Survival::Custom.number()),
+            Self::ArtAndCraft => Some(self.number() + ArtAndCraft::Custom.number()),
+            Self::Fighting => Some(self.number() + Fighting::Custom.number()),
+            Self::Firearms => Some(self.number() + Firearms::Custom.number()),
+            Self::LanguageOther => Some(self.number() + 1),
+            Self::Pilot => Some(self.number() + Pilot::Custom.number()),
+            Self::Science => Some(self.number() + Science::Custom.number()),
+            Self::Survival => Some(self.number() + Survival::Custom.number()),
             _ => None,
         }
     }
 
     pub fn rows(&self) -> Vec<u16> {
-        let mut rows = Vec::from([self.row()]);
+        let mut rows = Vec::from([self.number()]);
         rows.extend(self.free_row());
         rows
     }
 
     pub fn from_row(row: u16) -> Option<(Self, bool)> {
         Self::list().iter().find_map(|skill| {
-            if skill.row() == row {
+            if skill.number() == row {
                 Some((skill.clone(), false))
             } else if skill.free_row() == Some(row) {
                 Some((skill.clone(), true))
@@ -2472,16 +2694,14 @@ impl Skill {
         })
     }
 
-    fn row_path(row: u16) -> Vec<(Tag, u16)> {
-        let mut path = sheet(Section::Skill.number());
+    fn row_path<const SECTION_NUMBER: u16>(row: u16) -> Vec<(Tag, u16)> {
+        let mut path = sheet::<SECTION_NUMBER>(Section::Skill.number());
         path.extend([(Tag::Table, 0), (Tag::Tbody, 0), (Tag::Tr, row)]);
         path
     }
 
-    pub fn cells(row: u16) -> SkillCells {
-        let path = Self::row_path(row);
-        let listbox =
-            matches!(Self::from_row(row), Some((skill, false)) if skill.free_row().is_some());
+    fn cells<const SECTION_NUMBER: u16>(row: u16) -> SkillCells {
+        let path = Self::row_path::<SECTION_NUMBER>(row);
         let cell = |column, input: bool| {
             let mut tail = Vec::from([(Tag::Td, column)]);
             if input {
@@ -2489,10 +2709,15 @@ impl Skill {
             }
             join(path.clone(), &tail)
         };
-        let specialization = if listbox {
-            join(path.clone(), &[(Tag::Td, 1), (Tag::Label, 0), (Tag::Input, 0)])
-        } else {
-            cell(1, true)
+        let specialization = match Self::from_row(row) {
+            Some((Self::LanguageOwn | Self::Custom, _) | (_, true)) => {
+                SpecializationCell::Input(cell(1, true))
+            }
+            Some((skill, false)) if skill.free_row().is_some() => SpecializationCell::Input(join(
+                path.clone(),
+                &[(Tag::Td, 1), (Tag::Label, 0), (Tag::Input, 0)],
+            )),
+            _ => SpecializationCell::Hidden(cell(1, false)),
         };
         SkillCells {
             name: join(path.clone(), &[(Tag::Th, 0)]),
@@ -2506,13 +2731,118 @@ impl Skill {
         }
     }
 
-    pub fn option(row: u16, n: u16) -> Id {
-        join(Self::row_path(row), &[(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)])
+    fn derive(&self, investigator: &Investigator) -> i32 {
+        match self {
+            Self::Dodge => Characteristic::Dexterity.target(investigator).1,
+            Self::LanguageOwn => Characteristic::Education.sum(investigator),
+            _ => self.base_percent().into(),
+        }
     }
 
-    pub fn options(&self, language: Language) -> Vec<(Id, String)> {
-        let row = self.row();
-        let named = |n: u16, name: &str| (Self::option(row, n), String::from(name));
+    pub fn project<'a>(
+        &self,
+        investigator: &'a Investigator,
+    ) -> Vec<(Option<&'a Specialization>, [i32; 5])> {
+        let (known, custom): (Vec<_>, Vec<_>) = investigator
+            .specializations
+            .iter()
+            .filter(|found| found.specialty.skill() == *self)
+            .partition(|found| found.specialty.known());
+        let mut known = known.into_iter().filter(|found| found.points != SkillValue::ZERO);
+        let mut custom = custom.into_iter();
+        let first = if self.free_row().is_some() && *self != Self::LanguageOther {
+            known.next()
+        } else {
+            custom.next()
+        };
+        self.rows()
+            .into_iter()
+            .zip([first, custom.next()])
+            .map(|(_, specialization)| {
+                let (base, points) = specialization.map_or_else(
+                    || (self.derive(investigator), investigator.skills[self.index()]),
+                    |found| (i32::from(found.base), found.points),
+                );
+                let numbers = [
+                    base,
+                    points.get::<OccupationPoints>().0.value().into(),
+                    points.get::<InterestPoints>().0.value().into(),
+                    points.get::<Change>().0.value().into(),
+                    points.get::<Modifier>().0.value().into(),
+                ];
+                (specialization, numbers)
+            })
+            .collect()
+    }
+
+    pub fn sum(&self, investigator: &Investigator) -> Vec<i32> {
+        self.project(investigator).into_iter().map(|(_, numbers)| numbers.iter().sum()).collect()
+    }
+
+    pub fn draw<const SECTION_NUMBER: u16>(
+        &self,
+        investigator: &Investigator,
+        language: Language,
+    ) -> Vec<Command> {
+        let mut commands = Vec::new();
+        for ((row, (specialization, numbers)), sum) in
+            self.rows().into_iter().zip(self.project(investigator)).zip(self.sum(investigator))
+        {
+            let [base, occupation, interest, change, modifier] =
+                numbers.map(|number| format!("{number}"));
+            let cells = Self::cells::<SECTION_NUMBER>(row);
+            if let SpecializationCell::Input(id) = cells.specialization {
+                let value = specialization.map_or("", |found| found.display(language));
+                commands.push(Command::SetValue { id, value: String::from(value) });
+            }
+            commands.extend([
+                Command::SetText { id: cells.base, value: base },
+                Command::SetValue { id: cells.occupation, value: occupation },
+                Command::SetValue { id: cells.interest, value: interest },
+                Command::SetValue { id: cells.change, value: change },
+                Command::SetValue { id: cells.modifier, value: modifier },
+                Command::SetText { id: cells.sum, value: format!("{sum}") },
+            ]);
+        }
+        commands
+    }
+
+    pub fn draw_label<const SECTION_NUMBER: u16>(&self, language: Language) -> Vec<Command> {
+        let mut commands = Vec::new();
+        for row in self.rows() {
+            let cells = Self::cells::<SECTION_NUMBER>(row);
+            commands.push(Command::SetText {
+                id:    cells.name.clone(),
+                value: String::from(self.display(language)),
+            });
+            if let SpecializationCell::Hidden(id) = cells.specialization {
+                commands.extend([
+                    Command::SetAttribute {
+                        id:        cells.name,
+                        attribute: Attribute::Colspan,
+                        value:     String::from("2"),
+                    },
+                    Command::SetAttribute {
+                        id,
+                        attribute: Attribute::Hidden,
+                        value: String::new(),
+                    },
+                ]);
+            }
+        }
+        commands.extend(
+            self.options::<SECTION_NUMBER>(language)
+                .into_iter()
+                .map(|(id, value)| Command::SetText { id, value }),
+        );
+        commands
+    }
+
+    fn options<const SECTION_NUMBER: u16>(&self, language: Language) -> Vec<(Id, String)> {
+        let named = |n: u16, name: &str| {
+            let tail = [(Tag::Td, 1), (Tag::Div, 0), (Tag::Button, n)];
+            (join(Self::row_path::<SECTION_NUMBER>(self.number()), &tail), String::from(name))
+        };
         match self {
             Self::ArtAndCraft => ArtAndCraft::list()
                 .iter()
@@ -2558,7 +2888,7 @@ impl Possession {
         &[Self::Weapon, Self::Armor, Self::Equipment, Self::Wealth]
     }
 
-    pub fn dom(&self) -> [Id; 2] {
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
         const PART: u16 = Section::Possession.number();
         let tail: &[(Tag, u16)] = match self {
             Self::Weapon => &[(Tag::Table, 1)],
@@ -2566,15 +2896,18 @@ impl Possession {
             Self::Equipment => &[(Tag::Dl, EQUIPMENT_LIST)],
             Self::Wealth => &[(Tag::Dl, WEALTH_LIST)],
         };
-        [join(sheet(PART), &[(Tag::P, self.number())]), join(sheet(PART), tail)]
+        [
+            join(sheet::<SECTION_NUMBER>(PART), &[(Tag::P, self.number())]),
+            join(sheet::<SECTION_NUMBER>(PART), tail),
+        ]
     }
 
-    pub fn cells(&self) -> Vec<Id> {
+    pub fn cells<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
         let (rows, columns) = match self {
             Self::Weapon => (WEAPON_ROWS, WEAPON_COLUMNS),
             Self::Armor => (ARMOR_ROWS, ARMOR_COLUMNS),
             Self::Equipment => {
-                let [_, list] = self.dom();
+                let [_, list] = self.dom::<SECTION_NUMBER>();
                 return (1..=EQUIPMENT_ROWS)
                     .flat_map(|row| {
                         let list = list.clone();
@@ -2590,39 +2923,26 @@ impl Possession {
                     .collect();
             }
             Self::Wealth => {
-                return WealthField::list().iter().flat_map(WealthField::dom).collect();
+                return WealthField::list()
+                    .iter()
+                    .flat_map(WealthField::dom::<SECTION_NUMBER>)
+                    .collect();
             }
         };
-        let [_, table] = self.dom();
-        (1..=rows)
+        let [_, table] = self.dom::<SECTION_NUMBER>();
+        (0..=rows)
             .flat_map(|row| {
                 let table = table.clone();
                 (1..=columns).map(move |column| {
-                    let mut path: Vec<_> = table.0.iter().map(|s| (s.tag, s.n)).collect();
-                    path.extend([
-                        (Tag::Tbody, 0),
-                        (Tag::Tr, row),
-                        (Tag::Td, column),
-                        (Tag::Input, 0),
-                    ]);
-                    Id::new(&path)
+                    let path = table.0.iter().map(|s| (s.tag, s.n)).collect();
+                    match row {
+                        0 => join(path, &[(Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, column)]),
+                        _ => join(
+                            path,
+                            &[(Tag::Tbody, 0), (Tag::Tr, row), (Tag::Td, column), (Tag::Input, 0)],
+                        ),
+                    }
                 })
-            })
-            .collect()
-    }
-
-    pub fn heads(&self) -> Vec<Id> {
-        let columns = match self {
-            Self::Weapon => WEAPON_COLUMNS,
-            Self::Armor => ARMOR_COLUMNS,
-            _ => return Vec::new(),
-        };
-        let [_, table] = self.dom();
-        (1..=columns)
-            .map(|column| {
-                let mut path: Vec<_> = table.0.iter().map(|s| (s.tag, s.n)).collect();
-                path.extend([(Tag::Thead, 0), (Tag::Tr, 0), (Tag::Th, column)]);
-                Id::new(&path)
             })
             .collect()
     }
@@ -2645,8 +2965,8 @@ impl WealthField {
         &[Self::SpendingLevel, Self::Cash, Self::Assets]
     }
 
-    pub fn dom(&self) -> [Id; 2] {
-        let mut path = sheet(Section::Possession.number());
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> [Id; 2] {
+        let mut path = sheet::<SECTION_NUMBER>(Section::Possession.number());
         path.push((Tag::Dl, WEALTH_LIST));
         [
             join(path.clone(), &[(Tag::Dt, self.number())]),
@@ -2675,27 +2995,75 @@ impl Backstory {
         ]
     }
 
-    pub fn dom(&self) -> Vec<Id> {
+    pub fn dom<const SECTION_NUMBER: u16>(&self) -> Vec<Id> {
         const PART: u16 = Section::Backstory.number();
         match self {
-            Self::KeyConnection(target) => {
-                Vec::from([entry(PART, Tag::Dt, target.number(), &[(Tag::Input, 0)])])
-            }
+            Self::KeyConnection(target) => Vec::from([entry::<SECTION_NUMBER>(
+                PART,
+                Tag::Dt,
+                target.number(),
+                &[(Tag::Input, 0)],
+            )]),
             entry_ => Vec::from([
-                entry(PART, Tag::Dt, entry_.number(), &[(Tag::Label, 0)]),
-                entry(PART, Tag::Dd, entry_.number(), &[(Tag::Textarea, 0)]),
+                entry::<SECTION_NUMBER>(PART, Tag::Dt, entry_.number(), &[(Tag::Label, 0)]),
+                entry::<SECTION_NUMBER>(PART, Tag::Dd, entry_.number(), &[(Tag::Textarea, 0)]),
             ]),
         }
+    }
+
+    pub fn project<'a>(&self, investigator: &'a Investigator) -> (&'a str, bool) {
+        (
+            self.index().map_or("", |index| investigator.backstory[index].as_str()),
+            investigator.key_connection.as_ref() == Some(self),
+        )
+    }
+
+    pub fn draw<const SECTION_NUMBER: u16>(&self, investigator: &Investigator) -> [Command; 2] {
+        let (text, key) = self.project(investigator);
+        let checkbox =
+            Self::KeyConnection(Box::new(self.clone())).dom::<SECTION_NUMBER>().swap_remove(0);
+        [
+            Command::SetValue {
+                id:    self.dom::<SECTION_NUMBER>().swap_remove(1),
+                value: String::from(text),
+            },
+            if key {
+                Command::SetAttribute {
+                    id:        checkbox,
+                    attribute: Attribute::Checked,
+                    value:     String::new(),
+                }
+            } else {
+                Command::RemoveAttribute { id: checkbox, attribute: Attribute::Checked }
+            },
+        ]
     }
 }
 
 impl Memo {
-    pub fn dom(slot: usize) -> [Id; 2] {
+    pub fn dom<const SECTION_NUMBER: u16>(slot: usize) -> [Id; 2] {
         const PART: u16 = Section::Memo.number();
         let number = PART + slot as u16;
         [
-            entry(PART, Tag::Dt, number, &[(Tag::Input, 0)]),
-            entry(PART, Tag::Dd, number, &[(Tag::Textarea, 0)]),
+            entry::<SECTION_NUMBER>(PART, Tag::Dt, number, &[(Tag::Input, 0)]),
+            entry::<SECTION_NUMBER>(PART, Tag::Dd, number, &[(Tag::Textarea, 0)]),
+        ]
+    }
+
+    pub fn project(slot: usize, investigator: &Investigator) -> Option<&Self> {
+        investigator.memos.get(slot)
+    }
+
+    pub fn draw<const SECTION_NUMBER: u16>(
+        slot: usize,
+        investigator: &Investigator,
+    ) -> [Command; 2] {
+        let (title, body) = Self::project(slot, investigator)
+            .map_or(("", ""), |memo| (memo.title.as_str(), memo.body.as_str()));
+        let [title_dom, body_dom] = Self::dom::<SECTION_NUMBER>(slot);
+        [
+            Command::SetValue { id: title_dom, value: String::from(title) },
+            Command::SetValue { id: body_dom, value: String::from(body) },
         ]
     }
 }
@@ -2712,19 +3080,22 @@ impl Skill {
     }
 }
 
-pub fn every_dom() -> Vec<Id> {
-    let mut ids = Vec::from([Management::section()]);
-    ids.extend(Management::list().iter().flat_map(Management::dom));
-    ids.extend(Section::list().iter().flat_map(Section::dom));
-    ids.extend(Profile::list().iter().flat_map(Profile::dom));
-    ids.extend(Characteristic::list().iter().flat_map(Characteristic::dom));
-    ids.extend(SecondaryAttribute::list().iter().flat_map(SecondaryAttribute::dom));
+pub fn every_dom<const SECTION_NUMBER: u16>() -> Vec<Id> {
+    let mut ids: Vec<Id> =
+        Section::list().iter().flat_map(Section::dom::<SECTION_NUMBER>).collect();
+    ids.extend(Profile::list().iter().flat_map(Profile::dom::<SECTION_NUMBER>));
+    ids.extend(Characteristic::list().iter().flat_map(Characteristic::dom::<SECTION_NUMBER>));
+    ids.extend(
+        SecondaryAttribute::list().iter().flat_map(SecondaryAttribute::dom::<SECTION_NUMBER>),
+    );
     for skill in Skill::list() {
         for row in skill.rows() {
-            let cells = Skill::cells(row);
+            let cells = Skill::cells::<SECTION_NUMBER>(row);
+            let (SpecializationCell::Input(specialization)
+            | SpecializationCell::Hidden(specialization)) = cells.specialization;
             ids.extend([
                 cells.name,
-                cells.specialization,
+                specialization,
                 cells.base,
                 cells.occupation,
                 cells.interest,
@@ -2733,19 +3104,24 @@ pub fn every_dom() -> Vec<Id> {
                 cells.sum,
             ]);
         }
-        ids.extend(skill.options(Language::Ja).into_iter().map(|(id, _)| id));
+        ids.extend(skill.options::<SECTION_NUMBER>(Language::Ja).into_iter().map(|(id, _)| id));
     }
     for possession in Possession::list() {
-        ids.extend(possession.dom());
-        ids.extend(possession.heads());
-        ids.extend(possession.cells());
+        ids.extend(possession.dom::<SECTION_NUMBER>());
+        ids.extend(possession.cells::<SECTION_NUMBER>());
     }
     for entry in Backstory::list() {
-        ids.extend(Backstory::KeyConnection(Box::new(entry.clone())).dom());
-        ids.extend(entry.dom());
+        ids.extend(Backstory::KeyConnection(Box::new(entry.clone())).dom::<SECTION_NUMBER>());
+        ids.extend(entry.dom::<SECTION_NUMBER>());
     }
-    ids.extend((0..MEMO_SLOTS).flat_map(Memo::dom));
+    ids.extend((0..MEMO_SLOTS).flat_map(Memo::dom::<SECTION_NUMBER>));
     ids
+}
+
+#[cfg(test)]
+fn points(occupation: i32, interest: i32, change: i32, modifier: i32) -> SkillValue {
+    let numbers = [occupation, interest, change, modifier].map(serde_json::Value::from);
+    SkillValue::decode(&mut numbers.as_slice()).unwrap()
 }
 
 #[cfg(test)]
@@ -2754,7 +3130,13 @@ mod dom_tests {
     use std::fs;
 
     use super::*;
-    use crate::host::dom::html_id;
+    use crate::host::{
+        dom::{html_id, opening_tag},
+        states,
+    };
+
+    const BUTTON: u16 = 1;
+    const SHEET: u16 = 1;
 
     #[test]
     fn every_item_has_a_home_in_the_html() {
@@ -2763,7 +3145,7 @@ mod dom_tests {
             "/distribution/coc7th/index.html"
         ))
         .unwrap();
-        for id in every_dom() {
+        for id in every_dom::<SHEET>() {
             let id = html_id(&id);
             assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
         }
@@ -2771,7 +3153,7 @@ mod dom_tests {
 
     #[test]
     fn every_item_has_a_distinct_home() {
-        let ids = every_dom();
+        let ids = every_dom::<SHEET>();
         for (i, a) in ids.iter().enumerate() {
             for b in &ids[i + 1..] {
                 assert_ne!(a, b, "{a:?}");
@@ -2797,9 +3179,203 @@ mod dom_tests {
         for entry in Backstory::list() {
             assert_eq!(Backstory::from_number(entry.number()), Some(entry));
         }
-        assert_eq!(Management::from_number(1), Some(Management::Created));
         assert_eq!(Section::from_number(40), Some(Section::Skill));
         assert_eq!(WealthField::from_number(2), Some(WealthField::Cash));
+    }
+
+    #[test]
+    fn a_specialization_cell_is_hidden_where_the_html_disables_its_input() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        for row in Skill::list().iter().flat_map(Skill::rows) {
+            let (input, hidden) = match Skill::cells::<SHEET>(row).specialization {
+                SpecializationCell::Input(input) => (input, false),
+                SpecializationCell::Hidden(cell) => {
+                    let path = cell.0.iter().map(|segment| (segment.tag, segment.n)).collect();
+                    (join(path, &[(Tag::Input, 0)]), true)
+                }
+            };
+            assert_eq!(opening_tag(&html, &input).ends_with(" disabled"), hidden, "{row}");
+        }
+    }
+
+    #[test]
+    fn a_skill_name_takes_the_column_of_a_hidden_specialization() {
+        for skill in Skill::list() {
+            let commands = skill.draw_label::<SHEET>(Language::Ja);
+            for row in skill.rows() {
+                let cells = Skill::cells::<SHEET>(row);
+                let columns: Vec<_> = commands
+                    .iter()
+                    .filter_map(|command| match command {
+                        Command::SetAttribute { id, attribute: Attribute::Colspan, value }
+                            if *id == cells.name =>
+                        {
+                            Some(value.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let (id, expected): (_, (&[_], &[_])) = match cells.specialization {
+                    SpecializationCell::Input(id) => (id, (&[], &[])),
+                    SpecializationCell::Hidden(id) => (id, (&["2"], &[true])),
+                };
+                assert_eq!(columns, expected.0, "{row}");
+                assert_eq!(states(&commands, &id, Attribute::Hidden), expected.1, "{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_skill_draws_the_base_and_the_sum_of_its_projection() {
+        let mut investigator = Investigator::ZERO;
+        investigator.characteristics[Characteristic::Dexterity.index()] = (45, 0, 0);
+        investigator.characteristics[Characteristic::Education.index()] = (75, 5, 0);
+        investigator.skills[Skill::Dodge.index()] = points(48, 0, 0, 0);
+        investigator.specializations.push(Specialization {
+            specialty: Specialty::Fighting(Fighting::Sword),
+            name:      String::new(),
+            base:      20,
+            points:    points(60, 0, 0, 0),
+        });
+        for (skill, specialization, base, occupation, sum) in [
+            (Skill::Dodge, None, "22", "48", "70"),
+            (Skill::Fighting, Some(Fighting::Sword.display(Language::Ja)), "20", "60", "80"),
+            (Skill::LanguageOwn, Some(""), "80", "0", "80"),
+            (Skill::Accounting, None, "5", "0", "5"),
+        ] {
+            let commands = skill.draw::<SHEET>(&investigator, Language::Ja);
+            let shown = |id: &Id| {
+                commands.iter().find_map(|command| match command {
+                    Command::SetText { id: target, value }
+                    | Command::SetValue { id: target, value }
+                        if target == id =>
+                    {
+                        Some(value.as_str())
+                    }
+                    _ => None,
+                })
+            };
+            let cells = Skill::cells::<SHEET>(skill.number());
+            let (SpecializationCell::Input(id) | SpecializationCell::Hidden(id)) =
+                &cells.specialization;
+            assert_eq!(shown(id), specialization, "{skill:?}");
+            assert_eq!(shown(&cells.base), Some(base), "{skill:?}");
+            assert_eq!(shown(&cells.occupation), Some(occupation), "{skill:?}");
+            assert_eq!(shown(&cells.sum), Some(sum), "{skill:?}");
+        }
+    }
+
+    #[test]
+    fn a_sum_and_what_it_derives_reach_zero_and_below_without_a_floor() {
+        let mut investigator = Investigator::ZERO;
+        investigator.characteristics = [(50, 0, -60); 8];
+        investigator.occupation_skill_points =
+            Some((Characteristic::Education, Characteristic::Education));
+        investigator.skills[Skill::Accounting.index()] = points(0, 0, -10, 0);
+        assert_eq!(Characteristic::Strength.sum(&investigator), -10);
+        assert_eq!(OccupationSkillPoints::derive(&investigator), (0, -40));
+        assert_eq!(InterestSkillPoints::derive(&investigator), (0, -20));
+        assert_eq!(Skill::Accounting.sum(&investigator), [-5]);
+        assert_eq!(Skill::Dodge.sum(&investigator), [-5]);
+        assert_eq!(Skill::LanguageOwn.sum(&investigator), [-10]);
+        let investigator = Investigator::ZERO;
+        let [.., Command::SetText { value, .. }] =
+            Characteristic::Strength.draw::<SHEET>(&investigator)
+        else {
+            panic!("the sum is the last");
+        };
+        assert_eq!(value, "0");
+    }
+
+    #[test]
+    fn the_derived_attributes_accept_a_sum_of_zero_and_below() {
+        let derived = |initial, change| {
+            let mut investigator = Investigator::ZERO;
+            investigator.characteristics = [(initial, change, 0); 8];
+            (
+                HitPoints::derive(&investigator),
+                MagicPoints::derive(&investigator),
+                Build::derive(&investigator),
+            )
+        };
+        assert_eq!(derived(0, 0), (0, 0, -2));
+        assert_eq!(derived(10, -40), (0, 0, -2));
+        assert_eq!(derived(32, 0), (6, 6, -2));
+        assert_eq!(derived(50, 0), (10, 10, 0));
+    }
+
+    #[test]
+    fn the_profile_shows_the_head_dates_and_nothing_before_a_stamp() {
+        let shown = |investigator: &Record<Investigator>, field: Profile| {
+            Investigator::draw::<BUTTON, SHEET>(investigator, Language::Ja).into_iter().find_map(
+                |command| match command {
+                    Command::SetText { id, value } if id == field.dom::<SHEET>()[1] => Some(value),
+                    _ => None,
+                },
+            )
+        };
+        let mut investigator = Record::new(Investigator::ZERO);
+        assert_eq!(shown(&investigator, Profile::Created), Some(String::new()));
+        assert_eq!(shown(&investigator, Profile::Modified), Some(String::new()));
+        investigator.head.stamp(946684800000);
+        investigator.head.touch(946771200000);
+        assert_eq!(shown(&investigator, Profile::Created), Some(String::from("2000-01-01")));
+        assert_eq!(shown(&investigator, Profile::Modified), Some(String::from("2000-01-02")));
+    }
+
+    #[test]
+    fn every_drawn_element_exists_in_the_html() {
+        let html = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/distribution/coc7th/index.html"
+        ))
+        .unwrap();
+        let mut commands = Investigator::draw_label::<SHEET>(Language::Ja);
+        commands.extend(Investigator::draw::<BUTTON, SHEET>(
+            &Record::new(Investigator::ZERO),
+            Language::Ja,
+        ));
+        for command in commands {
+            let (Command::SetText { id, .. }
+            | Command::SetValue { id, .. }
+            | Command::SetAttribute { id, .. }
+            | Command::RemoveAttribute { id, .. }) = &command
+            else {
+                panic!("{command:?}");
+            };
+            let id = html_id(id);
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id}");
+        }
+    }
+
+    #[test]
+    fn every_drawn_element_is_placed_by_the_given_numbers() {
+        let mut commands = Investigator::draw_label::<7>(Language::Ja);
+        commands.extend(Investigator::draw::<5, 7>(&Record::new(Investigator::ZERO), Language::Ja));
+        commands.push(Investigator::draw_option::<6>(2, None));
+        for command in commands {
+            let (Command::SetText { id, .. }
+            | Command::SetValue { id, .. }
+            | Command::SetAttribute { id, .. }
+            | Command::RemoveAttribute { id, .. }) = &command
+            else {
+                panic!("{command:?}");
+            };
+            let path: Vec<_> = id.0.iter().map(|segment| (&segment.tag, segment.n)).collect();
+            assert!(
+                matches!(
+                    path.as_slice(),
+                    [(Tag::Main, 0), (Tag::Section, 7), ..]
+                        | [(Tag::Header, 0), (Tag::Button, 5)]
+                        | [(Tag::Header, 0), (Tag::Div, 6), (Tag::Button, 2)]
+                ),
+                "{path:?}"
+            );
+        }
     }
 
     #[test]
@@ -2819,7 +3395,7 @@ mod record_tests {
     use super::*;
     use crate::{
         Rng,
-        coc7th::handler::CHARACTER_STORE,
+        coc7th::handler::CHARACTER_STORE_IDENTIFIER,
         digest,
         object::{Identifier, Record},
         parse,
@@ -2829,7 +3405,7 @@ mod record_tests {
         let mut investigator = Investigator {
             name: "鏖".to_string(),
             pronunciation: "じん".to_string(),
-            occupation: OccupationKind::Soldier,
+            occupation: Occupation::Soldier,
             title: "Sergeant".to_string(),
             age: 39,
             build: -1,
@@ -2838,20 +3414,19 @@ mod record_tests {
             memos: vec![Memo { title: "Scenarios".to_string(), body: "A\nB".to_string() }],
             ..Investigator::ZERO
         };
-        investigator.characteristics[Characteristic::Strength.index()] =
-            Score { initial: 75, change: -5, modifier: 10 };
-        *investigator.points_mut(&Skill::Dodge) = Points::from((48, 0, 0, 0));
+        investigator.characteristics[Characteristic::Strength.index()] = (75, -5, 10);
+        investigator.skills[Skill::Dodge.index()] = points(48, 0, 0, 0);
         investigator.specializations.push(Specialization {
             specialty: Specialty::Fighting(Fighting::Sword),
             name:      String::new(),
             base:      20,
-            points:    Points::from((60, 0, -512, 511)),
+            points:    points(60, 0, -512, 511),
         });
         investigator.specializations.push(Specialization {
             specialty: Specialty::ArtAndCraft(ArtAndCraft::Custom),
             name:      "Origami".to_string(),
             base:      5,
-            points:    Points::from((0, 10, 0, 0)),
+            points:    points(0, 10, 0, 0),
         });
         investigator.backstory[Backstory::Trait.index().unwrap()] = "低音声".to_string();
         investigator
@@ -2861,7 +3436,7 @@ mod record_tests {
     fn the_stored_layout_is_frozen_for_the_store_version() {
         let mut record = Record::new(sample());
         record.head.set(Identifier::from(7u128.to_le_bytes()));
-        let [_, minor, major] = CHARACTER_STORE.version.0;
+        let [_, minor, major] = CHARACTER_STORE_IDENTIFIER.version.0;
         assert_eq!(
             ([major, minor], record.to_bytes().len(), digest(&record.to_bytes())),
             ([0, 0], 435, 15_916_452_930_583_874_551)
@@ -2911,15 +3486,21 @@ mod record_tests {
                 1 => high,
                 _ => low + rng.below((high - low + 1) as usize) as i32,
             };
-            let points = Points::from((
-                extreme(&mut rng, 0, 511) as u16,
-                extreme(&mut rng, 0, 511) as u16,
-                extreme(&mut rng, -512, 511) as i16,
-                extreme(&mut rng, -512, 511) as i16,
-            ));
+            let numbers = [
+                extreme(&mut rng, 0, 511),
+                extreme(&mut rng, 0, 511),
+                extreme(&mut rng, -512, 511),
+                extreme(&mut rng, -512, 511),
+            ];
+            let [occupation, interest, change, modifier] = numbers;
+            let points = points(occupation, interest, change, modifier);
             let bytes = points.to_bytes();
             assert_eq!(bytes.len(), SkillValue::BYTES);
-            assert_eq!(parse::<Points>(&bytes), Some(points), "seed {seed}");
+            assert_eq!(parse::<SkillValue>(&bytes), Some(points), "seed {seed}");
+            let mut investigator = Investigator::ZERO;
+            investigator.skills[Skill::Dodge.index()] = points;
+            let (_, [_, read @ ..]) = Skill::Dodge.project(&investigator)[0];
+            assert_eq!(read, numbers, "seed {seed}");
         }
     }
 

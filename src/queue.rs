@@ -7,9 +7,6 @@ use core::{
     sync::atomic::Ordering,
 };
 
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::prelude::wasm_bindgen;
-
 #[cfg(feature = "calendar")]
 use crate::calendar::handler::Handler;
 #[cfg(all(feature = "coc7th", not(feature = "calendar")))]
@@ -22,33 +19,30 @@ use crate::event::{
 use crate::{
     ColorScheme, Error, FrameError, Input,
     event::{
-        Event, Handler as _, Opened, WindowEvent,
+        Event, Handler as _, WindowEvent,
         gesture::{Pointer, Thresholds, detect_device},
         store,
     },
-    file_store::{FileStoreError, StoreId},
-    host::{Command, EventType, PointerButton, QUEUE, RUNNING, VisibilityState},
+    file_store::{self, FileStoreError, Opened},
+    host::{Command, EventType, PointerButton, QUEUE, RUNNING, Store, VisibilityState},
 };
 
-#[cfg(all(feature = "file_store", not(test)))]
-pub(crate) type Store = crate::file_store::OpfsStore;
-#[cfg(not(all(feature = "file_store", not(test))))]
-pub(crate) type Store = crate::file_store::MemoryStore;
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct Queue {
     pointer:    Pointer,
     thresholds: Thresholds,
     events:     VecDeque<Event>,
     handler:    Handler<Store>,
     commands:   Vec<Command>,
-    reopen:     Option<StoreId>,
-    awaited:    Option<StoreId>,
-    vacant:     Option<StoreId>,
+    reopen:     Option<file_store::Identifier>,
+    awaited:    Option<file_store::Identifier>,
+    vacant:     Option<file_store::Identifier>,
     visibility: VisibilityState,
 }
 
 impl Queue {
+    pub(crate) const IDENTIFIER: file_store::Identifier =
+        <Handler<Store> as crate::event::Handler>::IDENTIFIER;
+
     pub(crate) fn new(pointer_coarse: bool, handler: Handler<Store>) -> Self {
         Self {
             pointer: Pointer::NONE,
@@ -61,6 +55,47 @@ impl Queue {
             vacant: None,
             visibility: VisibilityState::Visible,
         }
+    }
+
+    pub(crate) fn start(
+        identifier: file_store::Identifier,
+        opened: Opened<Store>,
+        pointer_coarse: bool,
+        viewport_width_in_px: f64,
+        viewport_height_in_px: f64,
+        rem_in_px: f64,
+        now_in_ms: u64,
+        timezone_offset_minutes: i32,
+        color_scheme: String,
+        query: String,
+        visibility_state: u8,
+    ) {
+        let handler = Handler::ready(
+            identifier,
+            opened,
+            viewport_width_in_px,
+            viewport_height_in_px,
+            rem_in_px,
+            now_in_ms,
+            timezone_offset_minutes,
+            ColorScheme::from_name(&color_scheme).unwrap_or(ColorScheme::Light),
+            query,
+        );
+        let mut queue = Queue::new(pointer_coarse, handler);
+
+        queue.visibility = VisibilityState::from(visibility_state);
+
+        let (events, commands) = queue.handler.initial_draw();
+        queue.commands.extend(commands);
+        for event in events {
+            queue.run(now_in_ms, event);
+        }
+
+        RUNNING.store(true, Ordering::Relaxed);
+        let slot: *mut Option<Queue> = &raw mut QUEUE;
+        // SAFETY: `start` runs once on the single app thread before `process_event` /
+        // `serve` start reading `QUEUE`, so no other reference exists.
+        unsafe { *slot = Some(queue) };
     }
 
     fn dispatch(&mut self, event: Event) -> (Vec<Event>, Vec<Command>) {
@@ -118,14 +153,15 @@ impl Queue {
                 handler.process_session(&response)
             }
             Event::Response(response) => handler.process_response(&response),
-            Event::StoreLost(id) => {
-                self.reopen = Some(id);
+            Event::StoreLost(identifier) => {
+                self.reopen = Some(identifier);
                 handler.process_lost()
             }
+            Event::StoreAttached(_) => handler.process_attached(),
             Event::Persistent => handler.process_persistent(),
             Event::BestEffort => handler.process_best_effort(),
             Event::Vacancy { name } => {
-                if self.awaited.is_some_and(|id| store::tenancy(id) == name) {
+                if self.awaited.is_some_and(|identifier| store::tenancy(identifier) == name) {
                     self.vacant = self.awaited.take();
                 }
                 self.claim();
@@ -139,9 +175,9 @@ impl Queue {
 
     fn claim(&mut self) {
         if self.visibility == VisibilityState::Visible
-            && let Some(id) = self.vacant.take()
+            && let Some(identifier) = self.vacant.take()
         {
-            self.reopen = Some(id);
+            self.reopen = Some(identifier);
         }
     }
 
@@ -171,12 +207,17 @@ impl Queue {
         not(any(test, all(target_arch = "wasm32", target_feature = "atomics"))),
         expect(dead_code, reason = "only `serve` drives the reopen flow")
     )]
-    pub(crate) fn opened(&mut self, now_in_ms: u64, id: StoreId, opened: Opened<Store>) {
+    pub(crate) fn opened(
+        &mut self,
+        now_in_ms: u64,
+        identifier: file_store::Identifier,
+        opened: Opened<Store>,
+    ) {
         match &opened {
-            Ok(_) => self.commands.push(store::occupancy(id)),
+            Ok(_) => self.commands.push(store::occupancy(identifier)),
             Err(FileStoreError::NoModificationAllowed(_)) => {
-                self.awaited = Some(id);
-                self.commands.push(store::vacancy(id));
+                self.awaited = Some(identifier);
+                self.commands.push(store::vacancy(identifier));
             }
             Err(_) => {}
         }
@@ -192,55 +233,12 @@ impl Queue {
         not(any(test, all(target_arch = "wasm32", target_feature = "atomics"))),
         expect(dead_code, reason = "only `serve` drives the reopen flow")
     )]
-    pub(crate) fn reopen_wanted(&mut self) -> Option<StoreId> {
+    pub(crate) fn reopen_wanted(&mut self) -> Option<file_store::Identifier> {
         self.reopen.take()
     }
 
     pub fn take_commands(&mut self) -> Vec<Command> {
         mem::take(&mut self.commands)
-    }
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
-impl Queue {
-    pub async fn start(
-        pointer_coarse: bool,
-        viewport_width_in_px: f64,
-        viewport_height_in_px: f64,
-        rem_in_px: f64,
-        now_in_ms: u64,
-        timezone_offset_minutes: i32,
-        color_scheme: String,
-        query: String,
-        visibility_state: u8,
-    ) {
-        let mut queue = Queue::new(
-            pointer_coarse,
-            Handler::ready(
-                viewport_width_in_px,
-                viewport_height_in_px,
-                rem_in_px,
-                now_in_ms,
-                timezone_offset_minutes,
-                ColorScheme::from_name(&color_scheme).unwrap_or(ColorScheme::Light),
-                query,
-            )
-            .await,
-        );
-
-        queue.visibility = VisibilityState::from(visibility_state);
-
-        let (events, commands) = queue.handler.initial_draw();
-        queue.commands.extend(commands);
-        for event in events {
-            queue.run(now_in_ms, event);
-        }
-
-        RUNNING.store(true, Ordering::Relaxed);
-        let slot: *mut Option<Queue> = &raw mut QUEUE;
-        // SAFETY: `start` runs once on the single app thread before `process_event` /
-        // `serve` start reading `QUEUE`, so no other reference exists.
-        unsafe { *slot = Some(queue) };
     }
 }
 
@@ -252,33 +250,35 @@ mod tests {
 
     use super::*;
     use crate::{
-        Output, Rng, VERSION, block_on,
+        Output, Rng, VERSION,
         event::gesture::Gesture,
-        file_store::Mount,
+        file_store::MemoryRoot,
         host::{dom, js},
     };
     #[cfg(feature = "calendar")]
     use crate::{
-        calendar::target::Target,
-        file_store::{FileStore, MemoryHandles},
+        calendar::page::Page,
+        file_store::{FileStore, MemoryFile},
     };
 
-    const POINTER_DOWN: u8 = 16;
-    const POINTER_UP: u8 = 18;
+    const POINTER_DOWN: u8 = 15;
+    const POINTER_UP: u8 = 17;
 
     fn new_queue() -> Queue {
-        Queue::new(
-            false,
-            block_on(Handler::<Store>::ready(
-                0.0,
-                0.0,
-                16.0,
-                0,
-                0,
-                ColorScheme::Light,
-                String::new(),
-            )),
-        )
+        let (version, opened) =
+            Store::handles(&MemoryRoot::new(), Queue::IDENTIFIER.name, Queue::IDENTIFIER.version);
+        let handler = Handler::<Store>::ready(
+            file_store::Identifier { version, ..Queue::IDENTIFIER },
+            opened,
+            0.0,
+            0.0,
+            16.0,
+            0,
+            0,
+            ColorScheme::Light,
+            String::new(),
+        );
+        Queue::new(false, handler)
     }
 
     fn section(n: u16) -> dom::Id {
@@ -443,11 +443,11 @@ mod tests {
         let file =
             fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/reference/calendar.json")).unwrap();
         let mut queue = new_queue();
-        queue.handler.attach(Store::new(MemoryHandles::new()).unwrap());
+        queue.handler.attach(Store::new((MemoryFile::new(), MemoryFile::new())).unwrap());
         queue.take_commands();
 
         const CHANGE: u8 = 2;
-        let import = Target::Import.to_dom();
+        let import = Page::Import.to_dom();
         queue.process(0, &button_frame(CHANGE, &import, 0.0, 0, 0.0, PointerButton::Main));
         let request = match queue.take_commands().as_slice() {
             [Command::ReadFile { id, request, offset: 0 }] if *id == import => *request,
@@ -521,11 +521,15 @@ mod tests {
     fn a_lost_store_is_remembered_once_for_the_serve_loop() {
         let mut queue = new_queue();
         assert!(queue.reopen_wanted().is_none());
-        let id = StoreId { name: "x", version: VERSION };
-        queue.run(0, Event::StoreLost(id));
-        assert_eq!(queue.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", VERSION)));
+        let identifier = file_store::Identifier { name: "x", version: VERSION };
+        queue.run(0, Event::StoreLost(identifier));
+        assert_eq!(queue.reopen_wanted().map(|i| (i.name, i.version)), Some(("x", VERSION)));
         assert!(queue.reopen_wanted().is_none());
-        queue.opened(0, id, block_on(Store::open(id, true)));
+        queue.opened(
+            0,
+            identifier,
+            Store::handles(&MemoryRoot::new(), identifier.name, identifier.version).1,
+        );
         assert!(queue.events.is_empty());
     }
 
@@ -534,42 +538,48 @@ mod tests {
         let visibility = |state| Event::Window(WindowEvent::Visibility { state });
         let mut queue = new_queue();
         queue.take_commands();
-        let id = StoreId { name: "x", version: VERSION };
+        let identifier = file_store::Identifier { name: "x", version: VERSION };
 
-        queue.opened(0, id, Err(FileStoreError::NoModificationAllowed(String::new())));
-        assert!(queue.take_commands().contains(&store::vacancy(id)));
+        queue.opened(0, identifier, Err(FileStoreError::NoModificationAllowed(String::new())));
+        assert!(queue.take_commands().contains(&store::vacancy(identifier)));
         assert!(queue.reopen_wanted().is_none());
 
         queue.run(
             0,
-            Event::Vacancy { name: store::tenancy(StoreId { name: "y", version: VERSION }) },
+            Event::Vacancy {
+                name: store::tenancy(file_store::Identifier { name: "y", version: VERSION }),
+            },
         );
         assert!(queue.reopen_wanted().is_none());
 
         queue.run(0, visibility(VisibilityState::Hidden));
-        queue.run(0, Event::Vacancy { name: store::tenancy(id) });
+        queue.run(0, Event::Vacancy { name: store::tenancy(identifier) });
         assert!(queue.reopen_wanted().is_none());
         queue.run(0, visibility(VisibilityState::Visible));
-        assert_eq!(queue.reopen_wanted().map(|id| (id.name, id.version)), Some(("x", VERSION)));
+        assert_eq!(queue.reopen_wanted().map(|i| (i.name, i.version)), Some(("x", VERSION)));
         queue.run(0, visibility(VisibilityState::Hidden));
         queue.run(0, visibility(VisibilityState::Visible));
-        queue.run(0, Event::Vacancy { name: store::tenancy(id) });
+        queue.run(0, Event::Vacancy { name: store::tenancy(identifier) });
         assert!(queue.reopen_wanted().is_none());
 
         queue.take_commands();
-        queue.opened(0, id, block_on(Store::open(id, true)));
-        assert!(queue.take_commands().contains(&store::occupancy(id)));
+        queue.opened(
+            0,
+            identifier,
+            Store::handles(&MemoryRoot::new(), identifier.name, identifier.version).1,
+        );
+        assert!(queue.take_commands().contains(&store::occupancy(identifier)));
     }
 
     #[test]
     fn a_store_that_fails_for_another_reason_is_not_awaited() {
         let mut queue = new_queue();
         queue.take_commands();
-        let id = StoreId { name: "x", version: VERSION };
+        let identifier = file_store::Identifier { name: "x", version: VERSION };
 
-        queue.opened(0, id, Err(FileStoreError::InvalidState(String::new())));
-        assert!(!queue.take_commands().contains(&store::vacancy(id)));
-        queue.run(0, Event::Vacancy { name: store::tenancy(id) });
+        queue.opened(0, identifier, Err(FileStoreError::InvalidState(String::new())));
+        assert!(!queue.take_commands().contains(&store::vacancy(identifier)));
+        queue.run(0, Event::Vacancy { name: store::tenancy(identifier) });
         assert!(queue.reopen_wanted().is_none());
     }
 }
