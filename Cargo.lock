@@ -32,6 +32,7 @@ dependencies = [
  "libm",
  "rand",
  "rectgrid",
+ "serde_core",
  "serde_json",
  "sha2",
  "spinning_top",

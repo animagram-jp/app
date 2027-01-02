@@ -168,7 +168,9 @@ sh reference/build.sh
 appとserverは`lib.rs::{Input::decode, Output::encode}`を共有し、HTTP本文(`application/octet-stream`)、hostへのフレーム、同期レコードの暗号化前の本体はすべてこの規約を守る。
 以下、全てlittle endian。
 
-`Input<'a, E = u8>`の`E`は入力の要素である。JSONの取り込みは、数値の並び(`[serde_json::Value]`)を同じ`Input::decode`に渡す。整数は型の範囲に入らない数値を`None`にするので、取り込み側で範囲を検査しない。
+`Input<'a, E = u8>`の`E`は入力の要素である。JSONの取り込みは、値の並び(`[serde_json::Value]`)を同じ`Input::decode`に渡す。整数は型の範囲に入らない数値を`None`にするので、取り込み側で範囲を検査しない。`Identifier`は32桁の16進文字列から読む。
+
+`json::parse`は、JSONを`serde_json::Value`にする。文字列とキーのバイト数、配列の要素数、オブジェクトの項目数がu16に入らないJSONは、読み進める途中で`serde_json::Error`として拒否する。文字列とキーは`String`にする前に検査する。取り込み側が連結して作る文字列は、取り込み側で検査する。
 
 | 型 | 表現 |
 |-|-|
@@ -213,6 +215,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `enumerate!` | `crate::bit` | `LIST`を持ち、`Bits`と`Zero`を実装するenumを定義する。 |
 | | | `Version::find, VERSION, Language, En, ColorScheme` | - | アプリの版、言語、配色。`Version::find`は、渡された版のうちmajorとminorが同じ版の最大のものを返す。 |
 | | | `ALLOCATOR, panic` | `crate::{arena, host}` | wasm32だけ。`panic`は`Error::Panic`と`Command::Reload`を書き出す。 |
+| | `json` | `parse` | - | feature `calendar`または`coc7th`. 長さがu16に入るJSONだけを`serde_json::Value`にする。[Wire format](#wire-format) |
 | bit.rs | `bit` | `Unit::{Bit, Byte, boundary, valid}, bits, fill, read, write, read_bytes, write_bytes` | - | `Field`の実装と、`field!` / `composite!`の展開が使う部品。 |
 | | | `Bits, Field, Composite, Zero, field!, composite!, bytes` | - | Building types with fixed memory layouts. |
 | time.rs | `time` | `Stamp, Centisecond, Second, Minute, Hour, Day, Month, Year, IsUtc, Zone, pack, unpack, from_unix_timestamp_in_ms` | `crate::bit` | タイムゾーンとセンチ秒に対応したu64の時刻。 |
@@ -261,7 +264,7 @@ Pathは`src/`を起点とする。Dependencyは、`lib.rs`直下の項目と、�
 | | | `Section, Profile, Occupation, Characteristic, SecondaryAttribute, Skill, Backstory, ArtAndCraft, Fighting, Firearms, Pilot, Survival, Science, Possession, WealthField, Label` | `crate::{coc7th::dice, host::{self, dom}, object, time}` | 言語別の`display`とDOM idの`number` / `dom`を定義するenum。シート内の見出しは`Label`。シートに値を出すenumは、要求に必要な保存データを数値と参照の組で返す`project`(`SkillValue`は返さない)と、それを呼んで`Command`を返す`draw`を定義し、`Investigator::{draw, draw_label, draw_option}`がそれらを束ねる。 |
 | | | `HitPoints, MagicPoints, Luck, Sanity, Build, DamageBonus, MoveRate, OccupationSkillPoints, InterestSkillPoints` | `crate::coc7th::{self, dice}` | 能力値から導く値と、`Luck`のロール。 |
 | | | `Weapon, Armor, Wealth, StandardOfLiving` | `crate::coc7th` | 装備と財産の語彙。 |
-| coc7th/import.rs | `coc7th::import` | `import, Imported, ImportError` | `crate::{bit, coc7th::investigator, object}` | JSONから`Record<Investigator>`を組む。読めない項目は`Imported::skipped`に入れる。 |
+| coc7th/import.rs | `coc7th::import` | `import, Imported, ImportError` | `crate::{bit, coc7th::investigator, json, object}` | `json::parse`で読んだJSONから`Record<Investigator>`を組む。読めない項目と、連結した本文がu16に入らない`Memo`は`Imported::skipped`に入れる。 |
 | coc7th/page.rs | `coc7th::page` | `Page::{to_dom, from_dom, draw_label}, Header, Dialog, MainSection, Label, INVESTIGATOR_OPTIONS` | `crate::{coc7th, host::{self, dom}, object}` | `Header`, `Dialog`, `MainSection`の位置番号、シート外の見出しの`Label`、`dom::Id`と対応する`Page`。 |
 | coc7th/roll.rs | `coc7th::roll` | `Roll, SuccessLevel, Difficulty, roll_skill, roll_combined` | `crate::coc7th::dice` | ロール種別と成功度。 |
 | | | `BoutOfMadness, MadnessRealTime, MadnessSummary, PhobiaAndMania, Phobia, Mania, FailedCasting, FailedCastingMinor, FailedCastingMajor, FailureOrSuccess, SaneOrInsane, DevelopedOrUndeveloped` | - | ロールの結果の語彙と表。 |

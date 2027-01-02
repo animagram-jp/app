@@ -102,8 +102,8 @@ pub fn import(body: &[u8], now_in_ms: u64) -> Result<Imported, ImportError> {
             .ok_or_else(|| shape("type"))?
             .iter()
             .map(|value| {
-                let text = value.as_str().ok_or_else(|| shape("type"))?;
-                text.parse().map_err(|_| format_error("type", text))
+                Identifier::decode(&mut from_ref(value))
+                    .ok_or_else(|| format_error("type", &value.to_string()))
             })
             .collect::<Result<Vec<Identifier>, ImportError>>()?;
         u16::try_from(types.len())
@@ -193,8 +193,8 @@ fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, ImportError> {
 }
 
 fn identifier(value: &Value, key: &str) -> Result<Identifier, ImportError> {
-    let text = text(value, key)?;
-    text.parse().map_err(|_| format_error(key, text))
+    let value = field(value, key)?;
+    Identifier::decode(&mut from_ref(value)).ok_or_else(|| format_error(key, &value.to_string()))
 }
 
 fn day(value: &Value, key: &str) -> Result<Stamp, ImportError> {
